@@ -10,6 +10,7 @@ import {
   speciesStackKey,
   CONTRACT_BOARD_SIZE,
   EVENT_AUTO_DISMISS_SEC,
+  formatCredits,
   getAvailableBodies,
   getContractReward,
   getGlobalStat,
@@ -546,6 +547,44 @@ export class Game {
     this.state.settings.autoSell = enabled;
     this.save();
   }
+  setHoverMine(enabled: boolean) {
+    if (this.state.settings.hoverMine === enabled) return;
+    this.state.settings.hoverMine = enabled;
+    if (!enabled) this.tools.hovering = false;
+    this.bus.emit('ui:changed', { overlay: this.overlay });
+    this.save();
+  }
+  unclaimedStipends(scope: 'all' | 'materials' | 'bodies' | 'traits' = 'all'): string[] {
+    const s = this.state;
+    const claimed = new Set(s.claimedStipends);
+    const pool =
+      scope === 'materials'
+        ? s.discoveredMaterials
+        : scope === 'bodies'
+          ? s.completedTemplates
+          : scope === 'traits'
+            ? s.seenAlienTraits
+            : [...s.discoveredMaterials, ...s.completedTemplates, ...s.seenAlienTraits];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const id of pool) {
+      if (!claimed.has(id) && !seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+    return out;
+  }
+  private awardStipends(ids: string[]) {
+    if (!ids.length) return 0;
+    const each = RESEARCH_STIPEND * getPriceIndexForLicense(this.licenseLevel);
+    const total = each * ids.length;
+    this.state.claimedStipends.push(...ids);
+    this.credits(total, 'bounty');
+    this.bus.emit('stipend:claimed', { ids, credits: total });
+    this.save();
+    return total;
+  }
   claimStipend(id: string) {
     const s = this.state;
     if (
@@ -553,9 +592,17 @@ export class Game {
       s.claimedStipends.includes(id)
     )
       return false;
-    s.claimedStipends.push(id);
-    this.credits(RESEARCH_STIPEND * getPriceIndexForLicense(this.licenseLevel), 'bounty');
-    this.save();
+    this.awardStipends([id]);
+    return true;
+  }
+  claimAllStipends(scope: 'all' | 'materials' | 'bodies' | 'traits' = 'all') {
+    const ids = this.unclaimedStipends(scope);
+    if (!ids.length) return false;
+    const total = this.awardStipends(ids);
+    this.bus.emit('toast', {
+      textKo: `조사 수당 ${ids.length}건 수령 · +${formatCredits(total)} Cr`,
+      tone: 'good',
+    });
     return true;
   }
   selectTool(id: ToolId) {

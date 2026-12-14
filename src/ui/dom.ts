@@ -58,6 +58,7 @@ export function meter(cls = '') {
   track.append(fill);
   return {
     track,
+    fill,
     set(ratio: number) {
       fill.style.transform = 'scaleX(' + Math.max(0, Math.min(1, ratio)) + ')';
     },

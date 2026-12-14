@@ -108,10 +108,49 @@ export function makeShop(game: Game, s: UiState, selected: ToolId, browse: (id: 
   }
   return { root, update: (st: UiState) => updates.forEach((fn) => fn(st)) };
 }
-export function makeMarket(game: Game) {
+type MarketQtyMode = 1 | 10 | 100 | 'half' | 'all';
+const MARKET_QTY_MODES: ReadonlyArray<{ mode: MarketQtyMode; label: string }> = [
+  { mode: 1, label: '×1' },
+  { mode: 10, label: '×10' },
+  { mode: 100, label: '×100' },
+  { mode: 'half', label: '50%' },
+  { mode: 'all', label: '전량' },
+];
+function resolveSellCount(ownedFloor: number, mode: MarketQtyMode): number {
+  if (ownedFloor < 1) return 0;
+  if (mode === 'all') return ownedFloor;
+  if (mode === 'half') return Math.max(1, Math.floor(ownedFloor / 2));
+  return Math.min(mode, ownedFloor);
+}
+export function makeMarket(game: Game, refresh: () => void) {
   const root = hook(el('section', 'drawer-body'), 'market'),
     banner = el('p', 'market-status');
-  const auto = button(UI_TEXT.autoSell, () => game.setAutoSell(!game.state.settings.autoSell), 'minor');
+  const auto = button(
+    UI_TEXT.autoSell,
+    () => {
+      game.setAutoSell(!game.state.settings.autoSell);
+      refresh();
+    },
+    'minor',
+  );
+  let qtyMode: MarketQtyMode = 1;
+  let lastState: UiState | null = null;
+  const qtyBar = el('nav', 'market-qty chips');
+  qtyBar.setAttribute('aria-label', '거래 수량 선택');
+  const qtyButtons = MARKET_QTY_MODES.map(({ mode, label }) => {
+    const b = button(
+      label,
+      () => {
+        qtyMode = mode;
+        if (lastState) update(lastState);
+      },
+      'filter',
+    );
+    b.dataset.qty = String(mode);
+    stateButton(b, qtyMode === mode);
+    qtyBar.append(b);
+    return { mode, b };
+  });
   root.append(
     banner,
     el(
@@ -120,17 +159,41 @@ export function makeMarket(game: Game) {
       '단가는 면허 등급에 따라 변동됩니다. 매입가는 판매가의 ' + RESOURCE_RESALE_MULT * 100 + '%입니다.',
     ),
     auto,
+    qtyBar,
   );
   const rows = MATERIAL_CATEGORIES.map((c) => {
     const row = el('article', 'inventory-card'),
       head = el('div', 'spread'),
+      tagWrap = el('div', 'chips'),
+      surgeTag = el('span', 'chip market-surge-chip', '시세 ×1.5'),
       balance = hook(el('b'), 'resource');
     balance.dataset.category = c;
-    head.append(chip(CATEGORY_INFO[c].nameKo, CATEGORY_INFO[c].colorHex), balance);
-    const buy = button('', () => game.buyResource(c, 1), 'minor', 'exchange-buy');
+    surgeTag.hidden = true;
+    tagWrap.append(chip(CATEGORY_INFO[c].nameKo, CATEGORY_INFO[c].colorHex), surgeTag);
+    head.append(tagWrap, balance);
+    const buy = button(
+      '',
+      () => {
+        const n = typeof qtyMode === 'number' ? qtyMode : 1;
+        const price = game.exchangePrice(c);
+        if (price * n <= game.state.credits && game.buyResource(c, n)) refresh();
+      },
+      'minor',
+      'exchange-buy',
+    );
     buy.dataset.category = c;
-    const sell = button('', () => game.sellResource(c, 1), 'minor'),
+    const sell = button(
+        '',
+        () => {
+          const liveOwned = Math.floor(game.state.resources[c]);
+          const n = resolveSellCount(liveOwned, qtyMode);
+          if (n > 0 && game.sellResource(c, n)) refresh();
+        },
+        'minor',
+        'exchange-sell',
+      ),
       actions = el('div', 'chips');
+    sell.dataset.category = c;
     actions.append(buy, sell);
     row.append(
       head,
@@ -144,26 +207,45 @@ export function makeMarket(game: Game) {
       actions,
     );
     root.append(row);
-    return { c, balance, buy, sell };
+    return { c, row, surgeTag, balance, buy, sell };
   });
-  return {
-    root,
-    update(s: UiState) {
-      put(
-        banner,
-        s.market.category
-          ? CATEGORY_INFO[s.market.category].nameKo + ' 시세 ×1.5 · ' + Math.ceil(s.market.remainingSec) + '초'
-          : '거래소 개장 · 기준 시세',
-      );
-      stateButton(auto, s.settings.autoSell);
-      for (const r of rows) {
-        const price = game.exchangePrice(r.c);
-        readout(r.balance, s.resources[r.c], Math.floor(s.resources[r.c]).toLocaleString('ko-KR') + '개');
-        put(r.buy, '1개 구매 · ' + priceLabel(price) + ' Cr');
-        r.buy.disabled = s.credits < price;
-        put(r.sell, '1개 매각 · ' + priceLabel(price * RESOURCE_RESALE_MULT) + ' Cr');
-        r.sell.disabled = s.resources[r.c] < 1;
-      }
-    },
-  };
+  function update(s: UiState) {
+    lastState = s;
+    put(
+      banner,
+      s.market.category
+        ? CATEGORY_INFO[s.market.category].nameKo + ' 시세 ×1.5 · ' + Math.ceil(s.market.remainingSec) + '초'
+        : '거래소 개장 · 기준 시세',
+    );
+    stateButton(auto, s.settings.autoSell);
+    for (const q of qtyButtons) stateButton(q.b, qtyMode === q.mode);
+    const buyQty = typeof qtyMode === 'number' ? qtyMode : 1;
+    for (const r of rows) {
+      const price = game.exchangePrice(r.c);
+      const owned = Math.floor(s.resources[r.c]);
+      const surging = s.market.category === r.c;
+      r.row.dataset.surge = String(surging);
+      r.surgeTag.hidden = !surging;
+      readout(r.balance, owned, owned.toLocaleString('ko-KR') + '개');
+      const buyTotal = price * buyQty;
+      put(r.buy, buyQty + '개 구매 · ' + priceLabel(buyTotal) + ' Cr');
+      r.buy.disabled = s.credits < buyTotal;
+      const sellQty = resolveSellCount(owned, qtyMode);
+      const displayQty = sellQty || (typeof qtyMode === 'number' ? qtyMode : 0);
+      const sellPayout = price * displayQty * RESOURCE_RESALE_MULT;
+      const sellLabel =
+        qtyMode === 'all'
+          ? owned >= 1
+            ? '전량(' + owned.toLocaleString('ko-KR') + ') 매각 · ' + priceLabel(sellPayout) + ' Cr'
+            : '전량 매각 · 0 Cr'
+          : qtyMode === 'half'
+            ? sellQty >= 1
+              ? sellQty.toLocaleString('ko-KR') + '개(50%) 매각 · ' + priceLabel(sellPayout) + ' Cr'
+              : '50% 매각 · 0 Cr'
+            : displayQty.toLocaleString('ko-KR') + '개 매각 · ' + priceLabel(sellPayout) + ' Cr';
+      put(r.sell, sellLabel);
+      r.sell.disabled = sellQty < 1;
+    }
+  }
+  return { root, update };
 }

@@ -3,7 +3,8 @@ import type { AudioManager } from '../audio/AudioManager.ts';
 import type { AssetLoader } from '../render/AssetLoader.ts';
 import type { Renderer } from '../render/Renderer.ts';
 import type { ToolId } from '../data/index.ts';
-import { ACHIEVEMENT_BY_ID, getToolByHotkeyCode } from '../data/index.ts';
+import { ACHIEVEMENT_BY_ID, formatHp, getToolByHotkeyCode } from '../data/index.ts';
+import { HOVER_MINE_TOOLS } from '../tools/ToolSystem.ts';
 import { UiStore, siteKey, type UiState } from './UiStore.ts';
 import { makeHud } from './Hud.ts';
 import { makeToolbar } from './Toolbar.ts';
@@ -20,7 +21,7 @@ import { settings } from './Settings.ts';
 import { makeEventPopup } from './EventPopup.ts';
 import { speechBubbles } from './SpeechBubbles.ts';
 import { makeToasts } from './Toast.ts';
-import { button, el, hook, put, sheet, stateButton } from './dom.ts';
+import { button, el, hook, meter, put, sheet, stateButton } from './dom.ts';
 import { icon } from './icons.ts';
 
 const tabs = { shop: '업그레이드', bay: '생물 보관함', market: '자원 시장', telemetry: '천문 분석', policies: '사내 규정' } as const;
@@ -75,22 +76,63 @@ export function mountUi(
     return b;
   });
   drawer.append(handle, nav, pane);
-  const hover = el('div', 'hover-readout glass'),
+  const hudStack = el('div', 'hud-stack'),
+    topStack = el('div', 'top-stack');
+  const targetPlate = hook(el('aside', 'target-plate glass'), 'target-hp'),
+    targetHead = el('div', 'target-head'),
+    targetSwatch = el('i', 'voxel-swatch'),
+    targetName = el('b', 'target-name'),
+    targetFormula = el('small', 'target-formula'),
+    targetHpText = el('span', 'target-hp-text'),
+    targetBar = meter('target-hp-bar'),
+    targetWarn = el('small', 'target-warn');
+  targetHead.append(targetSwatch, targetName, targetFormula, targetHpText);
+  targetPlate.append(targetHead, targetBar.track, targetWarn);
+  targetPlate.hidden = true;
+  topStack.append(targetPlate, hud.guidance, toasts.chain);
+  hudStack.append(hud.root, topStack);
+  const fieldDock = el('div', 'field-dock'),
+    hoverToggle = button(
+      '',
+      () => game.setHoverMine(!game.state.settings.hoverMine),
+      'hover-toggle glass',
+      'hover-mine-toggle',
+    ),
     hint = el('aside', 'field-hint', '좌클릭 채굴 · 우클릭 회전 · 휠 확대');
+  fieldDock.append(hoverToggle, hint);
   const overlay = hook(el('div', 'modal-back'), 'modal');
   overlay.setAttribute('role', 'dialog');
   overlay.setAttribute('aria-modal', 'true');
   overlay.tabIndex = -1;
   const field = el('div', 'field');
-  field.append(hud.root, toolbar.root, drawer, popup.root, hover, hint);
-  root.replaceChildren(speech.root, field, toasts.chain, overlay, toasts.root);
+  field.append(hudStack, fieldDock, toolbar.root, drawer, popup.root);
+  root.replaceChildren(speech.root, field, overlay, toasts.root);
   let panel: { root: HTMLElement; update: (s: UiState) => void } | null = null,
     drawerKey = '',
-    modalKey = '';
+    modalKey = '',
+    prevModalKind = '',
+    guideTab = 0,
+    prevGuideTab = 0,
+    boardTier = 0,
+    lastTargetKey = '';
   let lastFocus: HTMLElement | null = null;
   function refreshModal() {
     store.refresh();
   }
+  const isGuideKind = (k: string) => k === 'compendium' || k === 'medals' || k === 'guide';
+  function placePopup(s: UiState, tab: Tab | null) {
+    const narrow = window.innerWidth <= 780;
+    if (narrow && tab && s.site && s.popup) {
+      if (popup.root.parentElement !== drawer) drawer.insertBefore(popup.root, pane);
+    } else if (popup.root.parentElement !== field) {
+      field.append(popup.root);
+    }
+  }
+  const onResize = () => {
+    const s = store.getState();
+    placePopup(s, isTab(s.overlay) ? s.overlay : null);
+  };
+  window.addEventListener('resize', onResize);
   let receiptModifiers: NonNullable<UiState['site']>['modifiers'] = [];
   function update(s: UiState) {
     if (s.site) receiptModifiers = s.site.modifiers;
@@ -135,7 +177,7 @@ export function mountUi(
               store.refresh();
             })
           : tab === 'market'
-            ? makeMarket(game)
+            ? makeMarket(game, refreshModal)
             : tab === 'policies' ? makePolicies(game)
             : tab === 'bay'
               ? makeBay(game, s, toolbar.cycle)
@@ -147,27 +189,59 @@ export function mountUi(
       tabRefs.forEach((b, i) => stateButton(b, Object.keys(tabs)[i] === tab));
     }
     panel?.update(s);
-    // Both panels share the same edge and scroll budget when a dispatch arrives.
-    if (tab && s.site && s.popup) {
-      if (popup.root.parentElement !== pane) {
-        pane.prepend(popup.root);
-        pane.scrollTop = 0;
-      }
-    } else if (popup.root.parentElement !== field) field.append(popup.root);
+    placePopup(s, tab);
     const sample = s.site?.hover;
-    hover.hidden = !sample;
-    if (sample)
-      put(
-        hover,
-        sample.nameKo +
-          ' · ' +
-          sample.formula +
-          '  /  HP ' +
-          Math.round(100 * sample.hpRatio) +
-          '%' +
-          (sample.warningKo ? ' · ' + sample.warningKo : ''),
-      );
-    hint.hidden = !s.site || !!sample;
+    targetPlate.hidden = !sample;
+    if (sample) {
+      const changed = sample.targetKey !== lastTargetKey;
+      lastTargetKey = sample.targetKey;
+      targetSwatch.style.backgroundColor = sample.colorHex;
+      put(targetName, sample.nameKo);
+      put(targetFormula, sample.formula);
+      const pct = sample.hp > 0 ? Math.max(1, Math.min(100, Math.round(100 * sample.hpRatio))) : 0;
+      put(targetHpText, formatHp(sample.hp) + ' / ' + formatHp(sample.maxHp) + ' (' + pct + '%)');
+      const tone =
+        sample.kind === 'alien'
+          ? 'alien'
+          : !sample.frozen
+            ? 'warn'
+            : sample.state !== 'solid'
+              ? 'frozen'
+              : 'normal';
+      targetBar.track.dataset.tone = tone;
+      targetBar.fill.style.transition = changed ? 'none' : 'transform 0.06s linear';
+      targetBar.set(sample.hpRatio);
+      targetWarn.hidden = !sample.warningKo;
+      if (sample.warningKo) put(targetWarn, sample.warningKo);
+    } else {
+      lastTargetKey = '';
+    }
+    const activeTool = s.tools.find((t) => t.selected)?.id ?? 'pickaxe';
+    const hoverSupported = HOVER_MINE_TOOLS.has(activeTool);
+    const hoverState = !s.settings.hoverMine ? 'off' : hoverSupported ? 'active' : 'standby';
+    fieldDock.hidden = !s.site;
+    hoverToggle.dataset.state = hoverState;
+    stateButton(hoverToggle, s.settings.hoverMine);
+    put(
+      hoverToggle,
+      hoverState === 'active'
+        ? '호버 채굴 ON [H]'
+        : hoverState === 'standby'
+          ? '호버 대기 [H]'
+          : '호버 채굴 OFF [H]',
+    );
+    hoverToggle.title =
+      hoverState === 'standby'
+        ? '곡괭이·드릴 선택 시 마우스 올리기로 자동 채굴됩니다 (Shift 일시정지)'
+        : '마우스를 올리기만 해도 곡괭이·드릴로 채굴합니다 (Shift 일시정지)';
+    put(
+      hint,
+      hoverState === 'active'
+        ? '마우스 올리기 채굴 · Shift 일시정지 · 우클릭 회전 · 휠 확대'
+        : hoverState === 'standby'
+          ? '좌클릭 사용 (호버는 곡괭이·드릴 전용) · 우클릭 회전 · 휠 확대'
+          : '좌클릭 채굴 · 우클릭 회전 · 휠 확대',
+    );
     const kind =
       (tab && s.phase === 'board' ? 'terminal' : tab ? null : s.overlay) ??
       s.modal?.kind ??
@@ -175,16 +249,51 @@ export function mountUi(
     let details = '';
     switch (kind) {
       case 'board':
-        details = [s.board.map(o => o.seed), s.license.level, s.credits >= s.rerollCost, s.unclaimedAchievementsCount].join('|');
+        details = [
+          s.board.map((o) => o.seed),
+          s.license.level,
+          s.credits >= s.rerollCost,
+          s.unclaimedAchievementsCount,
+          s.unclaimedStipends.total,
+        ].join('|');
         break;
       case 'promotion': details = String(s.promotion?.level); break;
       case 'ending': details = String(s.endingTier); break;
-      case 'medals': details = [s.claimedAchievements, s.unlockedAchievements].join('|'); break;
+      case 'compendium':
+      case 'guide':
+      case 'medals':
+        details = [
+          s.claimedAchievements,
+          s.unlockedAchievements,
+          s.discovered.claimed.length,
+          s.unclaimedStipends.total,
+        ].join('|');
+        break;
       case 'prestige': details = [s.prestigeShares, s.prestige, s.license.level].join('|'); break;
     }
     const mk = [kind, s.phase, details].join('|');
     if (mk === modalKey) return;
+    const sameModal = !!kind && (kind === prevModalKind || (isGuideKind(kind) && isGuideKind(prevModalKind)));
+    if (kind === 'medals' && prevModalKind !== 'medals') {
+      guideTab = 3;
+    } else if (isGuideKind(kind) && !isGuideKind(prevModalKind)) {
+      guideTab =
+        s.unclaimedStipends.materials > 0
+          ? 0
+          : s.unclaimedStipends.bodies > 0
+            ? 1
+            : s.unclaimedStipends.traits > 0
+              ? 2
+              : 0;
+    }
+    if (kind !== 'board') boardTier = 0;
+    const sameCatalog = sameModal && (!isGuideKind(kind) || guideTab === prevGuideTab);
+    const savedOverlayScroll = sameModal ? overlay.scrollTop : 0;
+    const savedSheetScroll = sameModal ? (overlay.querySelector<HTMLElement>('.sheet')?.scrollTop ?? 0) : 0;
+    const savedCatalogScroll = sameCatalog ? (overlay.querySelector<HTMLElement>('.catalog')?.scrollTop ?? 0) : 0;
     modalKey = mk;
+    prevModalKind = kind;
+    prevGuideTab = guideTab;
     if (kind && overlay.hidden) lastFocus = document.activeElement as HTMLElement;
     let content: HTMLElement | null = null;
     switch (kind) {
@@ -199,12 +308,17 @@ export function mountUi(
         content.append(button('계약 게시판으로', () => game.openModal(null), 'primary'));
         break;
       case 'board':
-        content = makeBoard(game, s, logo);
+        content = makeBoard(game, s, logo, boardTier, (t) => {
+          boardTier = t;
+        });
         break;
       case 'compendium':
       case 'medals':
       case 'guide':
-        content = guide(game, s, refreshModal);
+        content = guide(game, s, guideTab, (t, switchingModal) => {
+          guideTab = t;
+          if (!switchingModal) prevGuideTab = t;
+        });
         break;
       case 'prestige':
         content = prestige(game, s);
@@ -238,11 +352,17 @@ export function mountUi(
     field.inert = !!content;
     overlay.dataset.kind = kind;
     overlay.replaceChildren(...(content ? [content] : []));
-    overlay.scrollTop = 0;
+    overlay.scrollTop = savedOverlayScroll;
+    if (sameModal) {
+      const sheetEl = overlay.querySelector<HTMLElement>('.sheet');
+      if (sheetEl) sheetEl.scrollTop = savedSheetScroll;
+      const catalogEl = overlay.querySelector<HTMLElement>('.catalog');
+      if (catalogEl) catalogEl.scrollTop = savedCatalogScroll;
+    }
     if (content) {
       overlay.setAttribute('aria-label', content.querySelector('h1')?.textContent ?? '현장 서류');
       renderer.rig.cancel();
-      overlay.focus({ preventScroll: true });
+      if (!sameModal || !overlay.contains(document.activeElement)) overlay.focus({ preventScroll: true });
     } else if (lastFocus?.isConnected) {
       lastFocus.focus({ preventScroll: true });
       lastFocus = null;
@@ -314,6 +434,7 @@ export function mountUi(
       speech.update();
     },
     dispose() {
+      window.removeEventListener('resize', onResize);
       document.removeEventListener('keydown', keys);
       offMedal();
       off();

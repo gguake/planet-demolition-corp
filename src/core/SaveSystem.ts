@@ -232,6 +232,7 @@ export class SaveSystem {
       state.stats.endingSeen = st.endingSeen === true;
       const prefs = record(raw.settings);
       for (const k of ['reducedMotion', 'music', 'autoSell'] as const) state.settings[k] = prefs[k] === true;
+      state.settings.hoverMine = prefs.hoverMine !== false;
       state.settings.sfxVolume = Math.min(1, positive(prefs.sfxVolume, state.settings.sfxVolume));
       for (const value of Object.values(record(raw.bay))) {
         const s = record(value);

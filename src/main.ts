@@ -8,6 +8,8 @@ import { installGameDebug } from './debug/GameDebug.ts';
 import { AssetLoader } from './render/AssetLoader.ts';
 import { entityPose } from './render/EntityRenderer.ts';
 import { Renderer } from './render/Renderer.ts';
+import { HOVER_MINE_TOOLS } from './tools/ToolSystem.ts';
+import { FLAG_FROZEN } from './world/VoxelGrid.ts';
 import { UiStore } from './ui/UiStore.ts';
 import { mountUi } from './ui/UIRoot.ts';
 import { el, hook, picture } from './ui/dom.ts';
@@ -44,15 +46,32 @@ async function boot(app: HTMLElement) {
   );
   const store = new UiStore(game);
   const view = mountUi(ui, game, store, assets, renderer, audio);
+  let checkOcclusion = false;
+  let shiftPaused = false;
+  let hoverDwellSec = 0;
+  let lastHoverTool = game.tools.selected;
+  const HOVER_DWELL_SEC = 0.13;
   const off = bus.on('phase:changed', () => {
     renderer.setSite(game.site);
     if (game.site) bus.emit('tool:selected', { toolId: game.tools.selected });
+    checkOcclusion = true;
+    hoverDwellSec = 0;
     renderNow();
   });
-  const offUi = bus.on('ui:changed', () => renderNow());
+  const offUi = bus.on('ui:changed', () => {
+    checkOcclusion = true;
+    renderNow();
+  });
+  const offEventShown = bus.on('event:shown', () => {
+    checkOcclusion = true;
+  });
+  const offEventResolved = bus.on('event:resolved', () => {
+    checkOcclusion = true;
+  });
   const debug = installGameDebug(game, renderer, assets, errors, () => store.getState(), renderNow);
   renderer.rig.onToolDown = (p) => {
     if (game.blockingOverlay) return;
+    hoverDwellSec = HOVER_DWELL_SEC;
     game.camera = renderer.cameraData();
     game.pick = p;
     game.tools.pointerDown(p);
@@ -64,8 +83,47 @@ async function boot(app: HTMLElement) {
   function renderNow(dt = 0) {
     renderer.rig.update(Math.min(dt, 0.1));
     game.camera = renderer.cameraData();
+    if (checkOcclusion) {
+      checkOcclusion = false;
+      if (renderer.rig.pointer) {
+        const topEl = document.elementFromPoint(renderer.rig.pointer.x, renderer.rig.pointer.y);
+        if (topEl !== null && topEl !== canvas) renderer.rig.pointer = null;
+      }
+    }
     const pointer = renderer.rig.pointer;
     game.pick = pointer && !game.blockingOverlay ? renderer.pick(pointer.x, pointer.y) : null;
+    if (game.tools.selected !== lastHoverTool) {
+      lastHoverTool = game.tools.selected;
+      hoverDwellSec = 0;
+    }
+    const hoveredEntity = game.pick?.entityId !== undefined ? game.entities?.get(game.pick.entityId) : undefined;
+    const isDeployedAlien = hoveredEntity?.kind === 'alien' && hoveredEntity.origin === 'deployed';
+    const hoveredVoxelImmune =
+      game.tools.selected === 'pickaxe' &&
+      game.pick !== null &&
+      game.pick.entityId === undefined &&
+      game.pick.index >= 0 &&
+      !!game.site &&
+      !!game.site.grid.materialDef(game.pick.index)?.requiresFreeze &&
+      !(game.site.grid.flags[game.pick.index] & FLAG_FROZEN);
+    const canHover =
+      state.settings.hoverMine &&
+      !shiftPaused &&
+      !!pointer &&
+      !!game.pick &&
+      !isDeployedAlien &&
+      !hoveredVoxelImmune &&
+      !game.blockingOverlay &&
+      !renderer.rig.isOrbiting &&
+      renderer.rig.pointerType !== 'touch' &&
+      HOVER_MINE_TOOLS.has(game.tools.selected);
+    if (canHover) {
+      hoverDwellSec = Math.min(HOVER_DWELL_SEC, hoverDwellSec + Math.min(dt, 0.1));
+      game.tools.hovering = hoverDwellSec >= HOVER_DWELL_SEC;
+    } else {
+      hoverDwellSec = 0;
+      game.tools.hovering = false;
+    }
     if (dt > 0) game.update(dt);
     renderer.reducedMotion = state.settings.reducedMotion;
     renderer.setEntities(
@@ -87,6 +145,9 @@ async function boot(app: HTMLElement) {
   function visibility() {
     cancelAnimationFrame(frame);
     renderer.rig.cancel();
+    shiftPaused = false;
+    hoverDwellSec = 0;
+    game.tools.hovering = false;
     last = performance.now();
     if (document.hidden) {
       game.save();
@@ -96,6 +157,50 @@ async function boot(app: HTMLElement) {
   const events = new AbortController(),
     options = { signal: events.signal };
   const hiddenInput = () => { if (document.hidden) renderNow(); };
+  window.addEventListener(
+    'keydown',
+    (e) => {
+      shiftPaused = e.shiftKey;
+      if (
+        e.code === 'KeyH' &&
+        !e.repeat &&
+        !e.isComposing &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        game.phase === 'site' &&
+        !game.blockingOverlay &&
+        !(
+          e.target instanceof HTMLElement &&
+          (e.target.isContentEditable || e.target.closest('input,textarea,select'))
+        )
+      ) {
+        const next = !state.settings.hoverMine;
+        game.setHoverMine(next);
+        bus.emit('toast', {
+          textKo: next ? '호버 채굴 켜짐 (곡괭이·드릴)' : '호버 채굴 꺼짐 (좌클릭 채굴)',
+          tone: 'info',
+        });
+      }
+    },
+    options,
+  );
+  window.addEventListener(
+    'keyup',
+    (e) => {
+      shiftPaused = e.shiftKey;
+    },
+    options,
+  );
+  window.addEventListener(
+    'blur',
+    () => {
+      shiftPaused = false;
+      hoverDwellSec = 0;
+      game.tools.hovering = false;
+    },
+    options,
+  );
   document.addEventListener('keydown', hiddenInput, options);
   document.addEventListener('click', hiddenInput, options);
   document.addEventListener('visibilitychange', visibility, options);
@@ -110,6 +215,8 @@ async function boot(app: HTMLElement) {
       events.abort();
       off();
       offUi();
+      offEventShown();
+      offEventResolved();
       view.dispose();
       audio.dispose();
       renderer.dispose();

@@ -112,7 +112,7 @@ export class GameState {
     introSeen: false,
     endingSeen: false,
   };
-  settings = { reducedMotion: false, sfxVolume: 0.5, music: false, autoSell: false };
+  settings = { reducedMotion: false, sfxVolume: 0.5, music: false, autoSell: false, hoverMine: true };
   discoveredMaterials: MaterialId[] = [];
   completedTemplates: string[] = [];
   seenAlienTraits: AlienTraitId[] = [];

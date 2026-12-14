@@ -50,10 +50,17 @@ export function uiSnapshot(
   const hover =
     s && alien?.kind === 'alien'
       ? {
+          kind: 'alien' as const,
+          targetKey: 'a:' + alien.id,
           nameKo: alien.species.nameKo,
           formula: alien.traits.map((t) => `${t.glyph} ${t.epithetKo}`).join(' · '),
-          hpRatio: Math.max(0, alien.hp / alien.maxHp),
+          hp: Math.max(0, alien.hp),
+          maxHp: alien.maxHp,
+          hpRatio: Math.max(0, Math.min(1, alien.hp / alien.maxHp)),
+          colorHex: alien.traits[0]?.colorHex ?? '#ff9ec9',
           frozen: true,
+          requiresFreeze: false,
+          state: 'solid' as const,
           warningKo: traitWarning || (
             s.elapsedSec < alien.fleeUntil
               ? '도망치는 중'
@@ -70,18 +77,39 @@ export function uiSnapshot(
                         : '토착 방해 생물'),
         }
       : s && m
-        ? {
-            nameKo: (frozen && m.frozenNameKo) || m.nameKo,
-            formula: m.formula,
-            hpRatio: s.grid.hp[i] / getVoxelMaxHp(m, frozen, s.hpScale),
-            frozen,
-            warningKo: frozen
-              ? null
-              : m.requiresFreeze
-                ? UI_TEXT.requiresFreezeWarning
-                : UI_TEXT.unfrozenWarning,
-          }
+        ? (() => {
+            const maxHp = getVoxelMaxHp(m, frozen, s.hpScale);
+            const palette = s.template.paletteOverrides?.[m.id];
+            const colorHex =
+              (frozen && m.state !== 'solid'
+                ? (palette?.frozenColorHex ?? m.frozenColorHex)
+                : palette?.colorHex) ?? m.colorHex;
+            return {
+              kind: 'voxel' as const,
+              targetKey: 'v:' + i,
+              nameKo: (frozen && m.frozenNameKo) || m.nameKo,
+              formula: m.formula,
+              hp: Math.max(0, s.grid.hp[i]),
+              maxHp,
+              hpRatio: Math.max(0, Math.min(1, s.grid.hp[i] / maxHp)),
+              colorHex,
+              frozen,
+              requiresFreeze: m.requiresFreeze,
+              state: m.state,
+              warningKo: frozen
+                ? null
+                : m.requiresFreeze
+                  ? UI_TEXT.requiresFreezeWarning
+                  : UI_TEXT.unfrozenWarning,
+            };
+          })()
         : null;
+  const unclaimedStipends = {
+    materials: game.unclaimedStipends('materials').length,
+    bodies: game.unclaimedStipends('bodies').length,
+    traits: game.unclaimedStipends('traits').length,
+    total: game.unclaimedStipends('all').length,
+  };
   const selectedStack = state.bayStack(tools.selectedBayKey);
   const buffs = state.buffs;
   return structuredClone({
@@ -166,6 +194,7 @@ export function uiSnapshot(
     claimedAchievements: state.claimedAchievements,
     unlockedAchievements,
     unclaimedAchievementsCount: unlockedAchievements.length,
+    unclaimedStipends,
     prestigeShares: state.prestigeShares,
     prestigePerks: state.prestigePerks,
     buffs,
@@ -234,7 +263,7 @@ export class UiStore {
       'event:shown',
       'event:resolved',
       'market:changed',
-      'policy:bought', 'achievement:unlocked', 'achievement:claimed',
+      'policy:bought', 'achievement:unlocked', 'achievement:claimed', 'stipend:claimed',
       'prestige:spinoff', 'prestige:perk', 'board:changed', 'alien:fused',
     ] as const)
       this.off.push(game.bus.on(e, () => this.refresh()));

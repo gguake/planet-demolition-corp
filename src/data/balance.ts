@@ -564,6 +564,17 @@ export function formatCredits(n: number): string {
   return `${sign}${trim1(v / 1e16)}경`;
 }
 
+/** 체력 표기: 살아 있는 블럭이 0으로 표시되지 않도록 10 미만은 소수 1자리 올림 */
+export function formatHp(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0';
+  if (n < 10) return (Math.ceil(n * 10) / 10).toLocaleString('ko-KR', { maximumFractionDigits: 1 });
+  if (n < 100000) return Math.ceil(n).toLocaleString('ko-KR');
+  if (n < 1e8) return `${trim1(n / 1e4)}만`;
+  if (n < 1e12) return `${trim1(n / 1e8)}억`;
+  if (n < 1e16) return `${trim1(n / 1e12)}조`;
+  return `${trim1(n / 1e16)}경`;
+}
+
 function trim1(x: number): string {
   if (x >= 100) return Math.floor(x).toLocaleString('ko-KR');
   return (Math.floor(x * 10) / 10).toLocaleString('ko-KR', { maximumFractionDigits: 1 });

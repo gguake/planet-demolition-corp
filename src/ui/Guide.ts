@@ -12,15 +12,23 @@ import {
 import type { Game } from '../core/Game.ts';
 import type { UiState } from './UiStore.ts';
 import { el, button, chip, meter, sheet, stateButton } from './dom.ts';
-export function guide(game: Game, s: UiState, refresh: () => void) {
+export function guide(
+  game: Game,
+  s: UiState,
+  initialTab = game.overlay === 'medals' ? 3 : 0,
+  onTabChange?: (tab: number, switchingModal: boolean) => void,
+) {
   const root = sheet('은하 도감', '은하 건설교통부  /  표본 기록실', 'guide-sheet'),
     nav = el('nav', 'chips'),
     list = el('div', 'catalog');
   const groups = [
     {
+      scope: 'materials' as const,
       label: '재질/원소',
       seen: s.discovered.materials as readonly string[],
-      items: MATERIALS.map((m) => ({
+      unclaimed: s.unclaimedStipends.materials,
+      items: MATERIALS.map((m, idx) => ({
+        specimenNo: idx + 1,
         id: m.id,
         name: m.nameKo,
         tag: m.formula,
@@ -32,9 +40,12 @@ export function guide(game: Game, s: UiState, refresh: () => void) {
       })),
     },
     {
+      scope: 'bodies' as const,
       label: '천체 유형',
       seen: s.discovered.bodies,
-      items: CELESTIAL_BODIES.map((t) => ({
+      unclaimed: s.unclaimedStipends.bodies,
+      items: CELESTIAL_BODIES.map((t, idx) => ({
+        specimenNo: idx + 1,
         id: t.id,
         name: t.nameKo,
         tag: t.spectralCode,
@@ -45,9 +56,12 @@ export function guide(game: Game, s: UiState, refresh: () => void) {
       })),
     },
     {
+      scope: 'traits' as const,
       label: '외계 생물 특성',
       seen: s.discovered.traits as readonly string[],
-      items: ALIEN_TRAITS.map((t) => ({
+      unclaimed: s.unclaimedStipends.traits,
+      items: ALIEN_TRAITS.map((t, idx) => ({
+        specimenNo: idx + 1,
         id: t.id,
         name: t.nameKo,
         tag: t.epithetKo,
@@ -59,17 +73,47 @@ export function guide(game: Game, s: UiState, refresh: () => void) {
     },
   ];
   const paid = new Set(s.discovered.claimed);
-  function show(i: number) {
+  const stipendEach = RESEARCH_STIPEND * getPriceIndexForLicense(s.license.level);
+  function show(i: number, notify = false) {
+    if (notify) {
+      onTabChange?.(i, false);
+      list.scrollTop = 0;
+    }
     nav.replaceChildren();
     list.replaceChildren();
     const group = groups[i];
     groups.forEach((g, j) => {
-      const b = button(g.label + '  ' + g.seen.length + '/' + g.items.length, () => show(j), 'filter');
+      const text =
+        g.label +
+        '  ' +
+        g.seen.length +
+        '/' +
+        g.items.length +
+        (g.unclaimed > 0 ? ' · 대기 ' + g.unclaimed : '');
+      const b = button(
+        text,
+        () => {
+          if (game.overlay === 'medals') {
+            onTabChange?.(j, true);
+            game.openModal('compendium');
+          } else show(j, true);
+        },
+        'filter',
+      );
       stateButton(b, i === j);
       nav.append(b);
     });
-    const medals = button('공로 훈장 · 대기 ' + s.unclaimedAchievementsCount + ' · ' + s.claimedAchievements.length + '/' + ACHIEVEMENTS.length,
-      () => game.overlay === 'medals' ? show(3) : game.openModal('medals'), 'filter');
+    const medals = button(
+      '공로 훈장 · 대기 ' + s.unclaimedAchievementsCount + ' · ' + s.claimedAchievements.length + '/' + ACHIEVEMENTS.length,
+      () => {
+        if (game.overlay === 'medals') show(3, true);
+        else {
+          onTabChange?.(3, true);
+          game.openModal('medals');
+        }
+      },
+      'filter',
+    );
     medals.prepend(icon('medals'));
     medals.dataset.tab = 'medals';
     stateButton(medals, i === 3);
@@ -103,31 +147,50 @@ export function guide(game: Game, s: UiState, refresh: () => void) {
       }
       return;
     }
-    for (const [index, item] of group.items.entries()) {
+    const totalUnclaimed = s.unclaimedStipends.total;
+    const tabUnclaimed = group.unclaimed;
+    const actions = el('div', 'medal-actions chips');
+    const claimAll = button(
+      totalUnclaimed > 0
+        ? '전체 도감 수당 수령 · ' + totalUnclaimed + '건 (+' + formatCredits(stipendEach * totalUnclaimed) + ' Cr)'
+        : '모두 수령',
+      () => game.claimAllStipends('all'),
+      'primary',
+      'stipend-claim-all',
+    );
+    claimAll.disabled = !totalUnclaimed;
+    actions.append(claimAll);
+    if (tabUnclaimed > 0 && tabUnclaimed < totalUnclaimed) {
+      const claimTab = button(
+        '이 탭만 수령 (' + tabUnclaimed + '건 · +' + formatCredits(stipendEach * tabUnclaimed) + ' Cr)',
+        () => game.claimAllStipends(group.scope),
+        'minor',
+        'stipend-claim-tab',
+      );
+      actions.append(claimTab);
+    }
+    list.append(actions);
+    const seenSet = new Set(group.seen);
+    const rankOf = (id: string) => (seenSet.has(id) ? (paid.has(id) ? 1 : 0) : 2);
+    const ordered = [...group.items].sort((a, b) => rankOf(a.id) - rankOf(b.id) || a.specimenNo - b.specimenNo);
+    for (const item of ordered) {
       const card = el('article', 'entry'),
-        seen = group.seen.includes(item.id);
+        seen = seenSet.has(item.id),
+        claimed = paid.has(item.id),
+        claimable = seen && !claimed;
       card.dataset.discovered = String(seen);
+      card.dataset.claimable = String(claimable);
       card.append(
-        el('small', 'entry-id', '표본 ' + String(index + 1).padStart(2, '0')),
+        el('small', 'entry-id', '표본 ' + String(item.specimenNo).padStart(2, '0')),
         el('h3', '', seen ? item.name : '미열람 표본'),
       );
       if (seen) {
-        const claimed = paid.has(item.id);
         const b = button(
-          claimed
-            ? '수당 지급 완료'
-            : '조사 수당 청구 · ' +
-                formatCredits(RESEARCH_STIPEND * getPriceIndexForLicense(s.license.level)) +
-                ' Cr',
+          claimed ? '수당 지급 완료' : '조사 수당 청구 · ' + formatCredits(stipendEach) + ' Cr',
           () => {
-            if (game.claimStipend(item.id)) {
-              b.disabled = true;
-              b.textContent = '수당 지급 완료';
-              paid.add(item.id);
-              refresh();
-            }
+            game.claimStipend(item.id);
           },
-          'minor',
+          claimable ? 'primary' : 'minor',
         );
         b.disabled = claimed;
         const formula = chip(item.tag);
@@ -140,7 +203,7 @@ export function guide(game: Game, s: UiState, refresh: () => void) {
       list.append(card);
     }
   }
-  show(game.overlay === 'medals' ? 3 : 0);
+  show(Math.max(0, Math.min(3, initialTab)));
   root.append(
     nav,
     list,

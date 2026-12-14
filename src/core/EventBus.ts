@@ -49,6 +49,7 @@ export interface GameEvents {
   'policy:bought': { id: string };
   'achievement:unlocked': { id: string };
   'achievement:claimed': { id: string; ids: string[] };
+  'stipend:claimed': { ids: string[]; credits: number };
   'prestige:spinoff': { shares: number; prestige: number };
   'prestige:perk': { id: string; level: number };
   'board:changed': { size: number };

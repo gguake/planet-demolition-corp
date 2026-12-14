@@ -75,14 +75,18 @@ export function makeHud(logo: string, open: (name: string) => void) {
   const mute = button('', () => open('mute'), 'mute');
   mute.append(icon('sound'), icon('mute'));
   nav.append(prestige, mute);
-  root.append(brand, progressBox, heatBox, account, nav, guidance);
+  root.append(brand, progressBox, heatBox, account, nav);
   let lastId = '';
   return {
     root,
+    guidance,
     update(s: UiState) {
       const site = s.site;
       root.hidden = !site;
-      if (!site) return;
+      if (!site) {
+        guidance.hidden = true;
+        return;
+      }
       prestige.hidden = s.license.level < 10 && s.prestige === 0;
       badge.hidden = !s.unclaimedAchievementsCount;
       put(badge, String(s.unclaimedAchievementsCount));

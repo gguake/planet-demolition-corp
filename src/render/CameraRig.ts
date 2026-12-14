@@ -18,9 +18,14 @@ export class CameraRig {
   private tier = 1;
   private size = 15;
   pointer: { x: number; y: number } | null = null;
+  pointerType = 'mouse';
   onToolDown?: (pick: PickResult) => void;
   onToolUp?: () => void;
   onInput?: () => void;
+  get isOrbiting() {
+    for (const p of this.pointers.values()) if (p.orbit) return true;
+    return false;
+  }
 
   constructor(canvas: HTMLCanvasElement, picker: (x: number, y: number) => PickResult | null) {
     this.canvas = canvas;
@@ -72,6 +77,7 @@ export class CameraRig {
   }
   private down = (e: PointerEvent) => {
     if (e.button !== 0 && e.button !== 2) return;
+    this.pointerType = e.pointerType || 'mouse';
     const hit = this.picker(e.clientX, e.clientY);
     this.pointer = { x: e.clientX, y: e.clientY };
     this.pointers.set(e.pointerId, { ...this.pointer, orbit: e.button === 2 || !hit });
@@ -86,6 +92,7 @@ export class CameraRig {
     this.onInput?.();
   };
   private move = (e: PointerEvent) => {
+    this.pointerType = e.pointerType || 'mouse';
     this.pointer = { x: e.clientX, y: e.clientY };
     const p = this.pointers.get(e.pointerId);
     if (!p) {

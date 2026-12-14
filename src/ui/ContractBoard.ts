@@ -130,12 +130,12 @@ function surveyPreview(t: CelestialBodyTemplate, seed: number) {
   return svg;
 }
 
-export function makeBoard(game: Game, s: UiState, logo: string) {
+export function makeBoard(game: Game, s: UiState, logo: string, initialTier = 0, onTierChange?: (tier: number) => void) {
   const root = hook(sheet('철거 계약 게시판', '은하 건설교통부  /  조달과', 'board-sheet'), 'board');
   const head = root.firstElementChild!;
   head.prepend(picture(logo, 'badge'));
   root.append(chip('면허 ' + s.license.level + '급 · ' + RANK_BY_ID[s.license.rank].titleKo));
-  let tier = 0;
+  let tier = initialTier;
   const filters = el('nav', 'chips'),
     cards = el('div', 'offer-grid'),
     refreshBtn = button(
@@ -154,6 +154,7 @@ export function makeBoard(game: Game, s: UiState, logo: string) {
         n ? 'T' + n + ' ' + def.nameKo : '전체',
         () => {
           tier = n;
+          onTierChange?.(n);
           show();
         },
         'filter',
@@ -221,12 +222,18 @@ export function makeBoard(game: Game, s: UiState, logo: string) {
   const foot = el('footer', 'actions');
   foot.append(refreshBtn);
   if (s.site) foot.append(button('현장으로 돌아가기', () => game.openModal(null), 'primary'));
-  else
+  else {
+    const pendingGuide = s.unclaimedAchievementsCount + s.unclaimedStipends.total;
     foot.append(
       button('현장 단말기', () => game.openModal('shop'), 'minor'),
-      button('은하 도감' + (s.unclaimedAchievementsCount ? ' · ' + s.unclaimedAchievementsCount : ''), () => game.openModal(s.unclaimedAchievementsCount ? 'medals' : 'compendium'), 'minor'),
+      button(
+        '은하 도감' + (pendingGuide ? ' · ' + pendingGuide : ''),
+        () => game.openModal(s.unclaimedAchievementsCount ? 'medals' : 'compendium'),
+        'minor',
+      ),
       button('설정', () => game.openModal('settings'), 'minor'),
     );
+  }
   if (!s.site && (s.license.level >= 10 || s.prestige > 0))
     foot.append(button('법인 분사', () => game.openModal('prestige'), 'minor'));
   root.append(filters, cards, foot);

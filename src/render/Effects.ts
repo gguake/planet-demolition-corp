@@ -9,8 +9,10 @@ import {
 import type { MaterialId, ToolId } from '../data/index.ts';
 import type { GameEvents } from '../core/EventBus.ts';
 import type { Vec3 } from '../core/rng.ts';
-import { corridorAxes, FLAG_FROZEN } from '../world/VoxelGrid.ts';
+import { corridorAxes, FLAG_EXPOSED, FLAG_FROZEN } from '../world/VoxelGrid.ts';
 import type { Site } from '../world/Site.ts';
+import { drillCylinder, laserCylinder } from '../tools/actions/mining.ts';
+import type { CylinderArea } from '../tools/actions/mining.ts';
 import type { AssetLoader } from './AssetLoader.ts';
 import { orbitGeometry, radialTexture } from './Diorama.ts';
 import type { PickResult } from './Picking.ts';
@@ -58,6 +60,17 @@ interface FloatingLabel {
 const up = new THREE.Vector3(0, 1, 0);
 const zAxis = new THREE.Vector3(0, 0, 1);
 const maxParticles = 640;
+const maxRangeOutlines = 256;
+const rangeHalf = 1.028 / 2;
+const cubeEdgeOffsets = (() => {
+  const h = rangeHalf;
+  // 12 cube edges = 24 vertices (72 floats)
+  return new Float32Array([
+    -h, -h, -h,  h, -h, -h,   h, -h, -h,  h,  h, -h,   h,  h, -h, -h,  h, -h,  -h,  h, -h, -h, -h, -h,
+    -h, -h,  h,  h, -h,  h,   h, -h,  h,  h,  h,  h,   h,  h,  h, -h,  h,  h,  -h,  h,  h, -h, -h,  h,
+    -h, -h, -h, -h, -h,  h,   h, -h, -h,  h, -h,  h,   h,  h, -h,  h,  h,  h,  -h,  h, -h, -h,  h,  h,
+  ]);
+})();
 
 export class Effects {
   readonly group = new THREE.Group();
@@ -103,6 +116,25 @@ export class Effects {
     new THREE.EdgesGeometry(new THREE.BoxGeometry(1.035, 1.035, 1.035)),
     new THREE.LineBasicMaterial({ color: 0xffedaa }),
   );
+  private rangePositions = new Float32Array(maxRangeOutlines * 24 * 3);
+  private rangeMat = new THREE.LineBasicMaterial({
+    color: 0x84ece4,
+    transparent: true,
+    opacity: 0.72,
+    depthWrite: false,
+  });
+  private rangeLines = (() => {
+    const geo = new THREE.BufferGeometry();
+    const attr = new THREE.BufferAttribute(this.rangePositions, 3);
+    attr.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('position', attr);
+    geo.setDrawRange(0, 0);
+    const lines = new THREE.LineSegments(geo, this.rangeMat);
+    lines.frustumCulled = false;
+    lines.visible = false;
+    return lines;
+  })();
+  private rangeCacheKey = '';
   private ghost = new THREE.MeshBasicMaterial({
     color: 0x84ece4,
     transparent: true,
@@ -246,6 +278,7 @@ export class Effects {
       this.face,
       this.barge,
       this.box,
+      this.rangeLines,
       this.sphere,
       this.cylinder,
       ...Object.values(this.debrisPools),
@@ -318,6 +351,8 @@ export class Effects {
     this.shredder.visible = this.shredderRay.visible = this.cutPlane.visible = false;
     this.initialPlasma = this.hotPlasma = 0;
     this.corona.visible = false;
+    this.rangeLines.visible = false;
+    this.rangeCacheKey = '';
     for (const line of this.guides.children) (line as THREE.LineLoop).geometry.dispose();
     this.guides.clear();
     this.group.visible = !!site;
@@ -515,6 +550,7 @@ export class Effects {
     }
     this.face.visible = this.box.visible = !!hit && !!this.site && hit.entityId === undefined && hit.index >= 0;
     this.sphere.visible = this.cylinder.visible = this.previewRing.visible = this.previewPlane.visible = false;
+    this.rangeLines.visible = false;
     if (!hit || !this.site) return;
     const p = hit.entityId !== undefined || hit.index < 0 ? hit.point : this.site.grid.worldOf(hit.index);
     if (hit.entityId === undefined && hit.index >= 0) {
@@ -538,9 +574,25 @@ export class Effects {
       this.previewRing.scale.setScalar(requireToolStat(this.selectedTool, cooling ? 'auraRadius' : 'aoeRadius', levels));
       return;
     }
-    this.ghost.color.set(this.selectedTool === 'seismic_thumper' ? 0xffbd89 :
-      this.selectedTool === 'nanite_swarm' ? 0xb5e991 : 0x84ece4);
-    const f = this.footprint ?? this.toolFootprint(p);
+    this.ghost.opacity = 0.13;
+    this.ghost.color.set(
+      this.selectedTool === 'seismic_thumper'
+        ? 0xffbd89
+        : this.selectedTool === 'nanite_swarm'
+          ? 0xb5e991
+          : this.selectedTool === 'orbital_laser'
+            ? 0xff9e63
+            : 0x84ece4,
+    );
+    const cylinderArea =
+      !this.footprint && (this.selectedTool === 'drill' || this.selectedTool === 'orbital_laser')
+        ? this.selectedTool === 'drill'
+          ? drillCylinder(this.site, hit, this.cameraDirection)
+          : laserCylinder(this.site, hit, this.cameraOrigin)
+        : null;
+    const f: Footprint | null = cylinderArea
+      ? { kind: 'cylinder', direction: cylinderArea.axis, radius: cylinderArea.radius, depth: cylinderArea.depth }
+      : (this.footprint ?? this.toolFootprint());
     if (!f) {
       if (hit.entityId !== undefined) {
         this.sphere.visible = true;
@@ -554,38 +606,76 @@ export class Effects {
       this.sphere.position.copy(p);
       this.sphere.scale.setScalar(f.radius);
     } else {
+      const origin = cylinderArea ? cylinderArea.origin : p;
       this.axis.copy(f.direction).normalize();
+      this.ghost.opacity = cylinderArea ? 0.065 : 0.13;
       this.cylinder.visible = true;
-      this.cylinder.position.copy(p).addScaledVector(this.axis, f.depth / 2);
+      this.cylinder.position.copy(origin).addScaledVector(this.axis, f.depth / 2);
       this.cylinder.quaternion.setFromUnitVectors(up, this.axis);
       this.cylinder.scale.set(f.radius, f.depth, f.radius);
+      if (cylinderArea) this.updateCylinderOutlines(cylinderArea, this.box.visible ? hit.index : -1);
     }
   }
 
-  private toolFootprint(p: Vec3): Footprint | null {
+  private updateCylinderOutlines(area: CylinderArea, skipIndex: number) {
+    const site = this.site;
+    if (!site) return;
+    const grid = site.grid;
+    const tool = this.selectedTool;
+    this.rangeMat.color.setHex(tool === 'orbital_laser' ? 0xff9e63 : 0x84ece4);
+    const key = [
+      tool,
+      grid.revision,
+      skipIndex,
+      Math.round(area.origin.x * 20),
+      Math.round(area.origin.y * 20),
+      Math.round(area.origin.z * 20),
+      Math.round(area.axis.x * 200),
+      Math.round(area.axis.y * 200),
+      Math.round(area.axis.z * 200),
+      area.radius,
+      area.depth,
+    ].join('|');
+    if (key === this.rangeCacheKey) {
+      this.rangeLines.visible = this.rangeLines.geometry.drawRange.count > 0;
+      return;
+    }
+    this.rangeCacheKey = key;
+    const out = this.rangePositions;
+    let count = 0;
+    grid.forEachInCylinder(area.origin, area.axis, area.radius, area.depth, (i) => {
+      if (count >= maxRangeOutlines || i === skipIndex || grid.isEmpty(i)) return;
+      let visible = !!(grid.flags[i] & FLAG_EXPOSED);
+      if (!visible && grid.materialDef(i)?.id !== 'air') {
+        grid.forEachNeighbor(i, (n) => {
+          if (grid.materialDef(n)?.id === 'air' && !(grid.flags[n] & FLAG_FROZEN)) visible = true;
+        });
+      }
+      if (!visible) return;
+      const wp = grid.worldOf(i);
+      const base = count * 72;
+      for (let v = 0; v < 72; v += 3) {
+        out[base + v] = wp.x + cubeEdgeOffsets[v];
+        out[base + v + 1] = wp.y + cubeEdgeOffsets[v + 1];
+        out[base + v + 2] = wp.z + cubeEdgeOffsets[v + 2];
+      }
+      count++;
+    });
+    const attr = this.rangeLines.geometry.getAttribute('position') as THREE.BufferAttribute;
+    this.rangeLines.geometry.setDrawRange(0, count * 24);
+    if (count > 0) {
+      attr.clearUpdateRanges();
+      attr.addUpdateRange(0, count * 72);
+      attr.needsUpdate = true;
+    }
+    this.rangeLines.visible = count > 0;
+  }
+
+  private toolFootprint(): Footprint | null {
     const s = this.site!,
       tool = this.selectedTool,
       levels = s.account.upgradeLevels;
     switch (tool) {
-      case 'drill': {
-        const direction =
-          s.template.structure.kind === 'single'
-            ? this.vec.copy(s.gravityCenterAt(p)).sub(p).normalize()
-            : this.cameraDirection;
-        return {
-          kind: 'cylinder',
-          direction,
-          radius: requireToolStat(tool, 'aoeRadius', levels),
-          depth: requireToolStat(tool, 'depth', levels),
-        };
-      }
-      case 'orbital_laser':
-        return {
-          kind: 'cylinder',
-          direction: this.vec.copy(p).sub(this.cameraOrigin).normalize(),
-          radius: requireToolStat(tool, 'beamRadius', levels),
-          depth: requireToolStat(tool, 'pierceDepth', levels),
-        };
       case 'seismic_thumper':
       case 'nanite_swarm':
       case 'bomb':

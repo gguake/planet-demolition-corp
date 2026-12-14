@@ -6,6 +6,7 @@ import {
   CHAIN_DETONATION_DELAY_SEC,
   COMPLETION_THRESHOLD,
   EVENT_AUTO_DISMISS_SEC,
+  formatHp,
   getAlienTrait,
   getLicenseLevelDef,
   getMaterial,
@@ -15,6 +16,7 @@ import {
   LEGACY_SAVE_KEY,
   MARKET_SURGE_MULT,
   MATERIAL_CATEGORIES,
+  RESEARCH_STIPEND,
   requireToolStat,
   SAVE_KEY,
   SIM_STEP_SEC,
@@ -22,7 +24,7 @@ import {
 } from '../src/data/index.ts';
 import type { AlienBehavior, AlienTraitId, MaterialId } from '../src/data/index.ts';
 import { applyDamage } from '../src/world/damage.ts';
-import { source } from '../src/tools/actions/mining.ts';
+import { drillCylinder, source } from '../src/tools/actions/mining.ts';
 import { detonate } from '../src/entities/Charge.ts';
 import { UiStore } from '../src/ui/UiStore.ts';
 import { Game } from '../src/core/Game.ts';
@@ -1686,4 +1688,89 @@ test('predator hunts around craters and across gaps; stranded passive alien perc
     game.step(5);
     equal(a.supportIndex, perch);
   }
+});
+
+test('claimAllStipends batches scoped and full codex stipends cleanly with single payout and UiStore sync', () => {
+  const { game } = fixture();
+  const s = game.state;
+  s.discoveredMaterials.push('regolith', 'basalt');
+  s.completedTemplates.push('asteroid_c');
+  s.seenAlienTraits.push('boomer', 'lithovore');
+  const store = new UiStore(game);
+  store.refresh();
+  deepEqual(store.getState().unclaimedStipends, { materials: 2, bodies: 1, traits: 2, total: 5 });
+
+  let events = 0;
+  game.bus.on('stipend:claimed', () => events++);
+  const each = RESEARCH_STIPEND * getPriceIndexForLicense(game.licenseLevel);
+  const cr0 = s.credits;
+  ok(game.claimAllStipends('materials'));
+  equal(events, 1);
+  equal(s.credits, cr0 + each * 2);
+  deepEqual(store.getState().unclaimedStipends, { materials: 0, bodies: 1, traits: 2, total: 3 });
+
+  ok(game.claimAllStipends('all'));
+  equal(events, 2);
+  equal(s.credits, cr0 + each * 5);
+  deepEqual(store.getState().unclaimedStipends, { materials: 0, bodies: 0, traits: 0, total: 0 });
+  ok(!game.claimAllStipends('all'));
+  store.dispose();
+});
+
+test('hover-to-mine allowlists only pickaxe/drill, persists hoverMine with legacy default true, and formatHp/drillCylinder stay accurate', () => {
+  const { game, site, g, put, pick } = fixture();
+  game.state.licenseXp = 1e6;
+  game.state.credits = 1e6;
+  const v = put(0, 5, 0, 50, 'regolith');
+  game.pick = pick(0, 5, 0);
+
+  // Pickaxe mines while tools.hovering is true
+  ok(game.selectTool('pickaxe'));
+  game.tools.hovering = true;
+  game.step(0.5);
+  ok(g.hp[v] < 50, 'pickaxe should mine when hovering is true');
+
+  // Drill mines while tools.hovering is true and matches drillCylinder cells
+  const hpAfterPick = g.hp[v];
+  ok(game.selectTool('drill'));
+  const area = drillCylinder(site, game.pick, game.camera.forward);
+  const previewCells = new Set<number>();
+  g.forEachInCylinder(area.origin, area.axis, area.radius, area.depth, (i) => previewCells.add(i));
+  ok(previewCells.has(v));
+  game.tools.hovering = true;
+  game.step(0.5);
+  ok(g.hp[v] < hpAfterPick, 'drill should mine when hovering is true');
+
+  // Non-allowlisted tools (abduction_beam, orbital_laser, bomb) MUST NOT fire on hover
+  const hpBeforeBlocked = g.hp[v];
+  const crBeforeBlocked = game.state.credits;
+  for (const id of ['abduction_beam', 'orbital_laser', 'bomb'] as const) {
+    ok(game.selectTool(id));
+    game.tools.hovering = true;
+    game.step(0.5);
+  }
+  equal(g.hp[v], hpBeforeBlocked);
+  equal(game.state.credits, crBeforeBlocked);
+
+  // SaveSystem hoverMine round-trip + legacy default true
+  const mem = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => void mem.set(k, v),
+    removeItem: (k: string) => void mem.delete(k),
+  };
+  ok(SaveSystem.save(game.state, storage));
+  const rawLegacy = JSON.parse(mem.get(SAVE_KEY)!);
+  delete rawLegacy.settings.hoverMine;
+  mem.set(SAVE_KEY, JSON.stringify(rawLegacy));
+  equal(SaveSystem.load(storage).settings.hoverMine, true);
+  game.setHoverMine(false);
+  ok(SaveSystem.save(game.state, storage));
+  equal(SaveSystem.load(storage).settings.hoverMine, false);
+
+  // formatHp never floors a living sub-1 HP block to "0"
+  equal(formatHp(0), '0');
+  equal(formatHp(0.04), '0.1');
+  equal(formatHp(0.85), '0.9');
+  equal(formatHp(4e10), '400억');
 });

@@ -22,20 +22,21 @@ export function settings(game: Game, audio: AudioManager, soundOnly: boolean) {
   volume.onchange = () => game.save();
   row.append(el('b', '', '전체 음량'), volume, value);
   root.append(row);
-  function toggle(label: string, initial: boolean, set: (v: boolean) => void) {
+  function toggle(label: string, initial: boolean, set: (v: boolean) => void, autoSave = true) {
     const r = el('label', 'setting'),
       check = el('input');
     check.type = 'checkbox';
     check.checked = initial;
     check.onchange = () => {
       set(check.checked);
-      game.save();
+      if (autoSave) game.save();
     };
     r.append(el('span', '', label), check);
     root.append(r);
   }
   toggle('우주 엘리베이터 뮤작 (BGM)', prefs.music, (v) => audio.setMusic(v));
   if (!soundOnly) {
+    toggle('마우스 올리기 채굴 (곡괭이·드릴 · 단축키 H)', prefs.hoverMine, (v) => game.setHoverMine(v), false);
     toggle('동작 줄이기', prefs.reducedMotion, (v) => {
       prefs.reducedMotion = v;
       document.body.dataset.reducedMotion = String(v);

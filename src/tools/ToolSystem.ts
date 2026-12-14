@@ -57,11 +57,13 @@ const placed: Partial<Record<ToolId, EntityKind>> = {
   cryo_tower: 'cryo_tower',
   dyson_cooler: 'dyson_cooler',
 };
+export const HOVER_MINE_TOOLS = new Set<ToolId>(['pickaxe', 'drill']);
 export class ToolSystem {
   selected: ToolId = 'pickaxe';
   abductionMode: AbductionMode = 'abduct';
   selectedBayKey: string | null = null;
   disabled = false;
+  hovering = false;
   freeUses: Partial<Record<ToolId, number>> = {};
   private ready: Partial<Record<ToolId, number>> = {};
   private held = false;
@@ -79,6 +81,7 @@ export class ToolSystem {
     if (!Object.hasOwn(actions, id) || getTool(id).unlockLicenseLevel > getLicenseLevelForXp(this.state.licenseXp))
       return false;
     this.held = false;
+    this.hovering = false;
     this.selected = id;
     this.notify(id);
     return true;
@@ -117,7 +120,7 @@ export class ToolSystem {
     this.resetCooldowns();
     this.delayed = [];
     this.freeUses = {};
-    this.held = this.disabled = false;
+    this.held = this.hovering = this.disabled = false;
     this.clock = 0;
   }
   later(delay: number, action: () => void) {
@@ -181,7 +184,9 @@ export class ToolSystem {
     const due = this.delayed.filter((a) => a.at <= this.clock + 1e-9);
     this.delayed = this.delayed.filter((a) => a.at > this.clock + 1e-9);
     for (const a of due) a.action();
-    if (this.held && p && this.cooldownRemaining(this.selected) <= 1e-8 && !this.disabled) {
+    const autoMine = this.hovering && HOVER_MINE_TOOLS.has(this.selected);
+    const hasTarget = !!p && (!context.site.grid.isEmpty(p.index) || p.entityId !== undefined);
+    if ((this.held || (autoMine && hasTarget)) && p && this.cooldownRemaining(this.selected) <= 1e-8 && !this.disabled) {
       const dueAt = this.ready[this.selected] ?? this.clock;
       if (this.use(p, context))
         this.ready[this.selected] = Math.max(this.clock - dt, dueAt) + this.interval(this.selected);
