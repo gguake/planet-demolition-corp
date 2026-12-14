@@ -94,48 +94,48 @@ export const UPGRADE_COSTS: Readonly<Record<string, UpgradeCostCurve>> = {
 
   // ── 드릴 ──
   drill_power: {
-    baseCredits: 160,
+    baseCredits: 150,
     creditGrowth: 1.6,
     resource: { category: 'silicate', fromLevel: 3, base: 15, growth: 1.1 },
   },
   drill_radius: {
-    baseCredits: 1500,
-    creditGrowth: 8,
-    resource: { category: 'carbon', fromLevel: 0, base: 30, growth: 2.2 },
+    baseCredits: 800,
+    creditGrowth: 5,
+    resource: { category: 'carbon', fromLevel: 1, base: 30, growth: 2 },
   },
   drill_depth: {
-    baseCredits: 600,
-    creditGrowth: 4,
+    baseCredits: 400,
+    creditGrowth: 3,
     resource: { category: 'metal', fromLevel: 1, base: 20, growth: 1.5 },
   },
   drill_cooldown: {
-    baseCredits: 800,
-    creditGrowth: 3.5,
-    resource: { category: 'ice', fromLevel: 1, base: 20, growth: 1.5 },
+    baseCredits: 350,
+    creditGrowth: 2.8,
+    resource: { category: 'ice', fromLevel: 2, base: 20, growth: 1.5 },
   },
 
   // ── 산업용 폭탄 ──
   bomb_power: {
-    baseCredits: 55,
+    baseCredits: 51,
     creditGrowth: 1.6,
-    resource: { category: 'volatile', fromLevel: 4, base: 8, growth: 1.1 },
+    resource: { category: 'volatile', fromLevel: 8, base: 8, growth: 1.1 },
   },
   bomb_radius: {
-    baseCredits: 250,
-    creditGrowth: 5,
-    resource: { category: 'carbon', fromLevel: 1, base: 25, growth: 1.5 },
+    baseCredits: 200,
+    creditGrowth: 4,
+    resource: { category: 'carbon', fromLevel: 2, base: 25, growth: 1.5 },
   },
   bomb_max_armed: {
-    baseCredits: 500,
-    creditGrowth: 8,
+    baseCredits: 320,
+    creditGrowth: 5.5,
     resource: { category: 'metal', fromLevel: 1, base: 30, growth: 1.6 },
   },
   bomb_chain: {
-    baseCredits: 400,
-    creditGrowth: 4,
-    resource: { category: 'volatile', fromLevel: 1, base: 20, growth: 1.5 },
+    baseCredits: 250,
+    creditGrowth: 3,
+    resource: { category: 'volatile', fromLevel: 2, base: 20, growth: 1.5 },
   },
-  bomb_discount: { baseCredits: 300, creditGrowth: 4 },
+  bomb_discount: { baseCredits: 80, creditGrowth: 2.8 },
 
   // ── 노예 로봇 ──
   robot_swing: {
