@@ -1,0 +1,28 @@
+import { BYPASS_PREVIEW_SEC } from '../../data/index.ts';
+import { applyDamage } from '../../world/damage.ts';
+import { source } from './mining.ts';
+import { stats, ray, hitCells } from './context.ts';
+import type { Action } from './context.ts';
+export const hyperspace_bypass: Action = (ctx, p) => {
+  const { site } = ctx,
+    stat = stats(ctx, 'hyperspace_bypass'),
+    dir = ray(ctx, p);
+  const width = stat('corridorHalfWidth'),
+    power = stat('power'),
+    src = source(site, 'hyperspace_bypass');
+  ctx.later(BYPASS_PREVIEW_SEC, () => {
+    const cells = new Set<number>();
+    site.grid.forEachInCorridor(p.point, dir, width, (i) => {
+      cells.add(i);
+      applyDamage(site, i, power, src);
+    });
+    hitCells(ctx, cells, power, {
+      bypass: true,
+      pick: p,
+      corridorDir: dir,
+      corridorHalfWidth: width,
+      minAlienFrac: 1,
+    });
+  });
+  return true;
+};

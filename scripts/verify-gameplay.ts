@@ -1,0 +1,1453 @@
+import {
+  ALIEN_TRAITS, CELESTIAL_BODIES, CONTRACT_BOARD_SIZE, POLICY_BY_ID, getPriceIndexForLicense,
+  calculateSpinOffShares, START_CREDITS, speciesStackKey, ACHIEVEMENT_BY_ID,
+  BUREAUCRATIC_EVENTS,
+  BYPASS_PREVIEW_SEC,
+  CHAIN_DETONATION_DELAY_SEC,
+  COMPLETION_THRESHOLD,
+  EVENT_AUTO_DISMISS_SEC,
+  getAlienTrait,
+  getLicenseLevelDef,
+  getMaterial,
+  getToolUsageCost,
+  getUpgradeCost,
+  getVoxelMaxHp,
+  LEGACY_SAVE_KEY,
+  MARKET_SURGE_MULT,
+  MATERIAL_CATEGORIES,
+  requireToolStat,
+  SAVE_KEY,
+  SIM_STEP_SEC,
+  UI_TEXT,
+} from '../src/data/index.ts';
+import type { AlienBehavior, AlienTraitId, MaterialId } from '../src/data/index.ts';
+import { applyDamage } from '../src/world/damage.ts';
+import { source } from '../src/tools/actions/mining.ts';
+import { detonate } from '../src/entities/Charge.ts';
+import { UiStore } from '../src/ui/UiStore.ts';
+import { Game } from '../src/core/Game.ts';
+import { GameState } from '../src/core/GameState.ts';
+import { SaveSystem } from '../src/core/SaveSystem.ts';
+import { mulberry32 } from '../src/core/rng.ts';
+import { FLAG_FLASH, FLAG_FROZEN } from '../src/world/VoxelGrid.ts';
+import type { PickResult } from '../src/world/Picking.ts';
+
+function ok(value: unknown, message = 'assertion failed'): asserts value {
+  if (!value) throw new Error(message);
+}
+function equal(actual: unknown, expected: unknown) {
+  ok(Object.is(actual, expected), String(actual) + ' != ' + String(expected));
+}
+function deepEqual(actual: unknown, expected: unknown) {
+  equal(JSON.stringify(actual), JSON.stringify(expected));
+}
+function notEqual(actual: unknown, other: unknown) {
+  ok(!Object.is(actual, other));
+}
+function test(name: string, fn: () => void) {
+  fn();
+  console.log('PASS ' + name);
+}
+function near(a: number, b: number, eps = 1e-7) {
+  ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(b)), a + ' != ' + b);
+}
+function fixture(template = 'asteroid_c') {
+  const game = new Game(new GameState(), undefined, mulberry32(7));
+  game.setLicenseLevel(12);
+  game.startContract(template, 42);
+  game.entities!.recallAll();
+  const site = game.site!,
+    g = site.grid;
+  for (let i = 0; i < g.material.length; i++) g.clear(i);
+  const at = (x: number, y = 0, z = 0) => g.voxelAtWorld(x, y, z);
+  function put(x: number, y = 0, z = 0, hp = 100, id: MaterialId = 'regolith') {
+    const i = at(x, y, z);
+    g.set(i, id, hp);
+    return i;
+  }
+  function pick(x: number, y = 0, z = 0): PickResult {
+    const i = at(x, y, z),
+      a = at(x, y + 1, z),
+      point = { x, y: y + 0.5, z };
+    return {
+      index: i,
+      ...g.coords(i),
+      point,
+      hitPoint: point,
+      normal: { x: 0, y: 1, z: 0 },
+      adjacentIndex: a,
+      adjacentCoords: g.coords(a),
+    };
+  }
+  const spawn = (id: AlienTraitId, x: number, secondary: AlienTraitId | null = null) =>
+    game.entities!.spawnAlien(game.makeSpecies(id, secondary), 'deployed', { x, y: 0, z: 0 });
+  return { game, site, g, at, put, pick, spawn, entities: game.entities! };
+}
+function trait<K extends AlienBehavior['kind']>(id: AlienTraitId, k: K) {
+  const b = getAlienTrait(id).behavior;
+  equal(b.kind, k);
+  return b as Extract<AlienBehavior, { kind: K }>;
+}
+test('pickaxe carry stops at the configured depth; robot inherits live pickaxe upgrades and obeys cap', () => {
+  const { game, site, g, put, pick, entities } = fixture();
+  game.setUpgradeLevel('pickaxe_power', 12);
+  for (let x = 0; x <= 5; x++) put(x, 0, 0, 1);
+  ok(game.tools.use(pick(5)));
+  equal(site.destroyedVoxels, 1 + requireToolStat('pickaxe', 'carryVoxels', game.state.upgradeLevels));
+  ok(!game.tools.use(pick(2)));
+  game.step(1);
+  const i = put(5, 0, 0, 10000),
+    before = g.hp[i];
+  const limit = requireToolStat('slave_robot', 'maxUnits', {});
+  for (let n = 0; n < limit; n++) notEqual(entities.spawnRobot(pick(5)), null);
+  equal(entities.spawnRobot(pick(5)), null);
+  game.setUpgradeLevel('pickaxe_power', 13);
+  game.step(1.05);
+  near(
+    before - g.hp[i],
+    limit *
+      requireToolStat('pickaxe', 'power', game.state.upgradeLevels) *
+      requireToolStat('slave_robot', 'powerMult', {}) *
+      site.damageMult,
+  );
+});
+test('drill cuts only its cylinder and uses camera forward on a star system', () => {
+  for (const template of ['asteroid_c', 'star_system']) {
+    const { game, put, pick, g, at } = fixture(template);
+    for (let x = 0; x <= 5; x++) for (let z = -3; z <= 3; z++) put(x, 0, z, 20);
+    game.camera.forward = { x: 0, y: 0, z: 1 };
+    game.state.credits = 0;
+    game.selectTool('drill');
+    ok(game.tools.use(pick(4)));
+    ok(g.hp[at(4)] < 20);
+    equal(g.hp[at(0)], 20);
+    if (template === 'star_system') {
+      ok(g.hp[at(4, 0, 2)] < 20);
+      equal(g.hp[at(2)], 20);
+    } else {
+      ok(g.hp[at(2)] < 20);
+      equal(g.hp[at(4, 0, 2)], 20);
+    }
+  }
+});
+test('mixed bomb chain staggers twice, applies depth-scaled falloff, freezes fluid before damage and later thaws', () => {
+  const { game, site, g, put, pick, entities } = fixture();
+  game.setLicenseLevel(1);
+  const log: { t: number; depth: number; kind: string }[] = [];
+  game.bus.on('explosion', (e) => log.push({ t: site.elapsedSec, depth: e.chainDepth, kind: e.kind }));
+  // Bomb A detonates on support loss. The later fuses are still armed when its wave arrives.
+  const first = put(-2);
+  put(0);
+  put(3);
+  entities.armCharge('bomb', pick(-2));
+  entities.armCharge('cryo_bomb', pick(0));
+  entities.armCharge('bomb', pick(3));
+  game.setTemperature(400);
+  const mat = getMaterial('water'),
+    water = put(0, 2, 0, getVoxelMaxHp(mat, false, site.template.hpScale), 'water');
+  const before = g.hp[water],
+    target = put(4, 1, 0, 1000);
+  g.clear(first);
+  game.step(0.5);
+  deepEqual(
+    log.map((e) => e.depth),
+    [0, 1, 2],
+  );
+  deepEqual(
+    log.map((e) => e.kind),
+    ['bomb', 'cryo', 'bomb'],
+  );
+  for (let i = 1; i < log.length; i++)
+    ok(
+      log[i].t - log[i - 1].t >= CHAIN_DETONATION_DELAY_SEC &&
+        log[i].t - log[i - 1].t <= CHAIN_DETONATION_DELAY_SEC + SIM_STEP_SEC,
+    );
+  const stat = (k: 'power' | 'chainBonusPct' | 'edgeFalloff' | 'aoeRadius') => requireToolStat('bomb', k, {});
+  near(
+    1000 - g.hp[target],
+    stat('power') * (1 + 2 * stat('chainBonusPct')) * (1 + (stat('edgeFalloff') - 1) / stat('aoeRadius')),
+  );
+  ok(g.flags[water] & FLAG_FLASH);
+  near(
+    g.hp[water] / getVoxelMaxHp(mat, true, site.template.hpScale),
+    before / getVoxelMaxHp(mat, false, site.template.hpScale),
+  );
+  game.step(requireToolStat('cryo_bomb', 'freezeDurationSec', {}) + 0.5);
+  equal(g.flags[water] & FLAG_FLASH, 0);
+});
+test('cooling sources add, local freezing preserves HP ratio, moving/removing the tower rebuilds its aura', () => {
+  const { game, site, put, pick, g, entities, spawn } = fixture();
+  game.setTemperature(400);
+  const mat = getMaterial('water'),
+    hp = getVoxelMaxHp(mat, false, site.template.hpScale);
+  const fluid = put(3, 0, 0, hp * 0.45, 'water'),
+    support = put(2);
+  put(1);
+  const device = entities.spawnDevice('cryo_tower', pick(2))!;
+  ok(g.flags[fluid] & FLAG_FROZEN);
+  near(g.hp[fluid] / getVoxelMaxHp(mat, true, site.template.hpScale), 0.45);
+  game.setUpgradeLevel('beam_reeducation', 2);
+  spawn('entropy_eater', 1);
+  const b = trait('entropy_eater', 'cooler');
+  near(
+    entities.coolingSources().reduce((n, s) => n + s.coolingKps, 0),
+    requireToolStat('cryo_tower', 'coolingKps', {}) +
+      (b.coolingKps + site.template.ambientTempK * b.coolingPctOfAmbient) *
+        requireToolStat('abduction_beam', 'efficiencyMult', game.state.upgradeLevels),
+  );
+  g.clear(support);
+  game.step(SIM_STEP_SEC);
+  equal(entities.get(device)!.supportIndex, site.grid.voxelAtWorld(1, 0, 0));
+  const before = site.tempK;
+  game.step(1);
+  ok(site.tempK < before);
+  entities.remove(entities.get(device)!, 'recalled');
+  game.setTemperature(400);
+  equal(g.flags[fluid] & FLAG_FROZEN, 0);
+  near(g.hp[fluid] / hp, 0.45);
+});
+test('predator grows, mines in frenzy, earns crystals and ignites an eaten boomer and nearby charge', () => {
+  const { game, site, put, pick, spawn, entities } = fixture();
+  put(2, 0, 0, 100000);
+  const pred = spawn('predator', 2)!;
+  const b = trait('predator', 'hunter');
+  for (let n = 0; n < b.mealsPerCrystal; n++) spawn('entropy_eater', 2);
+  let bounty = 0;
+  const blasts: string[] = [];
+  game.bus.on('credits:changed', (e) => {
+    if (e.reason === 'bounty') bounty += e.delta;
+  });
+  game.bus.on('explosion', (e) => blasts.push(e.kind));
+  for (let i = 0; i < b.mealsPerCrystal; i++) game.step(b.eatDurationSec + 0.1);
+  const e = entities.get(pred);
+  ok(e?.kind === 'alien');
+  equal(e.meals, b.mealsPerCrystal);
+  ok(e.scale > e.baseSize);
+  near(bounty, b.crystalValue * site.template.siteCostMult);
+  ok(site.grid.hp[pick(2).index] < 100000);
+  spawn('boomer', 2);
+  game.step(b.eatDurationSec + 0.1);
+  entities.armCharge('bomb', pick(2));
+  game.step(trait('boomer', 'exploder').swellSec + CHAIN_DETONATION_DELAY_SEC + 0.1);
+  deepEqual(blasts, ['boomer', 'bomb']);
+});
+test('secondary breeder divides, offspring inherit cooling, intelligent miners use current pickaxe and cost no credits', () => {
+  const { game, site, put, spawn, entities } = fixture();
+  const i = put(2, 0, 0, 100000);
+  game.setUpgradeLevel('pickaxe_power', 4);
+  spawn('intelligent', 2);
+  const before = game.state.credits;
+  game.step(SIM_STEP_SEC);
+  near(
+    100000 - site.grid.hp[i],
+    requireToolStat('pickaxe', 'power', game.state.upgradeLevels) *
+      trait('intelligent', 'miner').powerMult *
+      site.damageMult,
+  );
+  equal(game.state.credits, before);
+  spawn('entropy_eater', 2, 'breeder');
+  const first = entities.coolingSources()[0].coolingKps;
+  game.step(trait('breeder', 'divider').mitosisIntervalSec + 0.1);
+  equal(entities.coolingSources().length, 2);
+  equal(entities.coolingSources()[1].coolingKps, first);
+});
+test('lithovore seeks stronger metal, pierces its armor and pays the enriched yield', () => {
+  const { game, site, g, put, spawn } = fixture();
+  const soft = put(2, 0, 0, 10000),
+    id = put(3, 0, 0, 10000, 'dense_iron_core');
+  spawn('lithovore', 2);
+  const b = trait('lithovore', 'rock_eater'),
+    m = getMaterial('dense_iron_core');
+  game.step(1);
+  near(g.hp[soft], 10000);
+  near(
+    10000 - g.hp[id],
+    requireToolStat('pickaxe', 'power', {}) * b.powerMult * site.damageMult +
+      b.armorPiercePct * getVoxelMaxHp(m, true, site.template.hpScale),
+  );
+  g.hp[id] = 1;
+  game.step(b.biteIntervalSec + 0.1);
+  near(game.state.resources.metal, b.yieldMult);
+});
+test('abduction charges bay slots, deployment selects a stack, deployed survivor is recalled', () => {
+  const { game, put, pick, entities } = fixture();
+  put(2);
+  const species = game.makeSpecies('lithovore', 'breeder');
+  for (let i = 0; i < 3; i++) entities.spawnAlien(species, 'native', { x: 2, y: 0, z: 0 });
+  ok(game.selectTool('abduction_beam'));
+  ok(game.tools.use(pick(2)));
+  equal(game.state.bayUsed, game.state.bayCapacity);
+  equal(entities.count('alien'), 1);
+  game.setAbductionMode('deploy');
+  game.selectBayStack('lithovore+breeder');
+  game.step(requireToolStat('abduction_beam', 'cooldownSec', {}));
+  ok(game.tools.use(pick(2)));
+  equal(entities.aliens().filter((e) => e.origin === 'deployed').length, 1);
+  equal(game.saveState().bayUsed, game.state.bayCapacity);
+  game.setAbductionMode('abduct');
+  game.step(requireToolStat('abduction_beam', 'cooldownSec', {}));
+  // The deployed individual has a reserved berth even if another native could otherwise fill it.
+  ok(game.tools.use(pick(2)));
+  equal(entities.aliens().filter((a) => a.origin === 'native').length, 1);
+  game.setAbductionMode('deploy');
+  game.step(requireToolStat('abduction_beam', 'cooldownSec', {}));
+  ok(game.tools.use(pick(2)));
+  game.abandonSite();
+  equal(game.state.bayUsed, game.state.bayCapacity);
+});
+test('galaxy completion requires horizon removal; bypass preserves immunity, Hawking cooling unblocks the receipt', () => {
+  const { game, site, g, put, pick, entities } = fixture('spiral_galaxy');
+  const i = put(0, 0, 0, 1, 'event_horizon');
+  put(3, 0, 0, 1);
+  game.setTemperature(1);
+  site.destroyedVoxels = Math.ceil(site.initialVoxelCount * COMPLETION_THRESHOLD);
+  equal(site.isComplete(), false);
+  game.state.credits = 1e10;
+  game.selectTool('hyperspace_bypass');
+  game.camera.origin = { x: 20, y: 0.5, z: 0 };
+  ok(game.tools.use(pick(3)));
+  game.step(BYPASS_PREVIEW_SEC - SIM_STEP_SEC);
+  ok(!g.isEmpty(pick(3).index));
+  game.step(0.1);
+  ok(g.isEmpty(pick(3).index));
+  ok(!g.isEmpty(i));
+  equal(game.phase, 'site');
+  game.setUpgradeLevel('dyson_hawking', 1);
+  entities.spawnDevice('dyson_cooler', pick(0));
+  equal(
+    entities.coolingSources()[0].floorTempK,
+    requireToolStat('dyson_cooler', 'floorTempK', game.state.upgradeLevels),
+  );
+  for (let n = 0; n < 30 && !(g.flags[i] & FLAG_FROZEN); n++) game.step(SIM_STEP_SEC);
+  ok(g.flags[i] & FLAG_FROZEN);
+  g.hp[i] = 1;
+  game.selectTool('pickaxe');
+  game.tools.use(pick(0));
+  game.step(SIM_STEP_SEC);
+  equal(game.phase, 'receipt');
+  equal(game.receipt!.templateId, 'spiral_galaxy');
+});
+test('Hawking guidance appears once at inspection or when only protected material remains', () => {
+  for (const atThreshold of [false, true]) {
+    const { game, site, g, put } = fixture('spiral_galaxy');
+    put(0, 0, 0, 1, 'event_horizon');
+    put(1, 0, 0, 1, 'dark_matter');
+    const ordinary = put(2);
+    let notices = 0;
+    game.bus.on('toast', ({ textKo }) => { if (textKo === UI_TEXT.horizonGuidance) notices++; });
+    game.step(SIM_STEP_SEC);
+    equal(notices, 0);
+    if (atThreshold) site.destroyedVoxels = Math.ceil(site.initialVoxelCount * COMPLETION_THRESHOLD);
+    else g.clear(ordinary);
+    game.step(1);
+    equal(notices, 1);
+    equal(site.eventHorizonRemaining(), 1);
+    equal(game.phase, 'site');
+  }
+});
+test('paid tools refuse without charging; drill remains free; exchange unblocks upgrades and stipend is claimable once', () => {
+  const { game, site, put, pick } = fixture();
+  put(2, 0, 0, 1);
+  game.state.credits = 0;
+  game.selectTool('bomb');
+  equal(game.tools.use(pick(2)), false);
+  equal(game.state.credits, 0);
+  game.selectTool('drill');
+  ok(game.tools.use(pick(2)));
+  ok(game.claimStipend('regolith'));
+  equal(game.claimStipend('regolith'), false);
+  game.setUpgradeLevel('pickaxe_power', 3);
+  const cost = getUpgradeCost('pickaxe_power', 3)!,
+    r = cost.resource!;
+  game.state.resources[r.category] = 0;
+  game.state.credits = cost.credits + r.amount * game.exchangePrice(r.category);
+  equal(game.upgrade('pickaxe_power'), false);
+  ok(game.buyResource(r.category, r.amount));
+  ok(game.upgrade('pickaxe_power'));
+  near(game.state.credits, 0);
+  const base = game.exchangePrice('metal');
+  game.state.market = { category: 'metal', remainingSec: 1 };
+  near(game.exchangePrice('metal'), base * MARKET_SURGE_MULT);
+  game.step(1.1);
+  near(game.exchangePrice('metal'), base);
+  game.setAutoSell(true);
+  game.step(1);
+  put(2, 0, 0, 1);
+  game.tools.use(pick(2));
+  equal(game.state.resources.silicate, 0);
+  ok(site.tally.voxelIncome > 0);
+});
+test('orbital laser bills each tick, crusher implodes after its preview, boomer reacts to direct tool contact', () => {
+  const { game, g, put, pick, spawn, site } = fixture();
+  const i = put(2, 0, 0, 1e8);
+  game.state.credits = 10000;
+  game.selectTool('orbital_laser');
+  const p = pick(2);
+  game.pick = p;
+  game.tools.pointerDown(p);
+  game.step(0.21);
+  game.tools.pointerUp();
+  near(site.tally.consumableSpend, 3 * getToolUsageCost('orbital_laser', {}, site.template.siteCostMult));
+  ok(g.hp[i] < 1e8);
+  game.selectTool('singularity_crusher');
+  const before = g.hp[i];
+  ok(game.tools.use(p));
+  near(g.hp[i], before);
+  game.step(0.45);
+  ok(g.hp[i] < before);
+  let boom = false;
+  game.bus.on('explosion', (e) => {
+    if (e.kind === 'boomer') boom = true;
+  });
+  spawn('boomer', 2);
+  game.selectTool('pickaxe');
+  game.tools.use(p);
+  game.step(0.5);
+  ok(boom);
+});
+test('weighted popup times out while site clock runs; all 16 choice pairs resolve through the event system', () => {
+  const { game, site } = fixture();
+  game.step(25.1);
+  ok(game.popup);
+  const elapsed = site.elapsedSec;
+  game.step(EVENT_AUTO_DISMISS_SEC + 0.1);
+  equal(game.popup, null);
+  ok(site.elapsedSec > elapsed);
+  for (const ev of BUREAUCRATIC_EVENTS)
+    for (const c of [0, 1] as const) {
+      ok(game.triggerEvent(ev.id));
+      game.resolveEvent(c);
+      ok(game.state.credits >= 0);
+    }
+});
+test('real frames and explicit steps share the fixed clock; paused time and site replacement cancel queued actions', () => {
+  const a = fixture(),
+    b = fixture();
+  for (const f of [a, b]) {
+    f.put(2, 0, 0, 10000);
+    f.spawn('intelligent', 2);
+  }
+  a.game.step(2);
+  for (let n = 0; n < 120; n++) b.game.update(1 / 60);
+  near(a.site.elapsedSec, b.site.elapsedSec);
+  near(a.g.hp[a.at(2)], b.g.hp[b.at(2)]);
+  const t = b.site.elapsedSec;
+  b.game.timeScale = 0;
+  b.game.update(1);
+  near(b.site.elapsedSec, t);
+  a.game.state.credits = 1e6;
+  a.game.selectTool('hyperspace_bypass');
+  ok(a.game.tools.use(a.pick(2)));
+  a.game.abandonContract();
+  a.game.startContract('asteroid_c', 17);
+  const remaining = a.game.site!.grid.countNonEmpty();
+  a.game.step(1);
+  equal(a.game.site!.grid.countNonEmpty(), remaining);
+});
+test('first contract, board diversity, promotion bonuses, ending and prestige', () => {
+  const game = new Game(new GameState(), undefined, mulberry32(17));
+  equal(game.phase, 'intro');
+  game.confirmModal();
+  equal(game.site!.template.id, 'asteroid_c');
+  game.state.licenseXp = getLicenseLevelDef(12).xpRequired - 1;
+  let count = 0;
+  game.bus.on('license:levelup', () => count++);
+  game.completeContract();
+  equal(count, 1);
+  equal(game.modal?.kind, 'promotion');
+  game.confirmModal();
+  equal(game.modal?.kind, 'receipt');
+  game.confirmModal();
+  equal(game.phase, 'ending');
+  game.confirmModal();
+  equal(game.phase, 'board');
+  equal(new Set(game.state.board.map((o) => o.templateId)).size, 3);
+  game.acceptOffer(0);
+  equal(game.site!.targetName, game.state.board[0].targetName);
+  game.startNewGame();
+  equal(game.state.prestige, 1);
+  equal(game.phase, 'intro');
+});
+test('save round-trip, legacy migration, malformed backup, field validation and unavailable storage', () => {
+  const state = new GameState(),
+    data = new Map<string, string>();
+  const store = {
+    getItem: (k: string) => data.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      data.set(k, v);
+    },
+    removeItem: (k: string) => {
+      data.delete(k);
+    },
+  };
+  state.licenseXp = 145;
+  state.credits = 123.45;
+  state.resources.metal = 42;
+  state.settings.autoSell = true;
+  state.market = { category: 'ice', remainingSec: 8 };
+  state.discoveredMaterials = ['regolith'];
+  state.claimedStipends = ['regolith'];
+  state.seenAlienTraits = ALIEN_TRAITS.map((t) => t.id);
+  state.addToBay({ primary: 'breeder', secondary: 'entropy_eater', nameKo: '테스트' }, 2);
+  ok(SaveSystem.save(state, store));
+  deepEqual(SaveSystem.load(store), state);
+  const raw = JSON.parse(data.get(SAVE_KEY)!);
+  raw.upgradeLevels = { pickaxe_power: 256, unknown: 1 };
+  delete raw.resources;
+  store.removeItem(SAVE_KEY);
+  store.setItem(LEGACY_SAVE_KEY, JSON.stringify(raw));
+  const loaded = SaveSystem.load(store);
+  equal(loaded.upgradeLevels.pickaxe_power, 40);
+  ok(!Object.hasOwn(loaded.upgradeLevels, 'unknown'));
+  ok(MATERIAL_CATEGORIES.every((c) => loaded.resources[c] === 0));
+  ok(data.has(SAVE_KEY));
+  store.setItem(SAVE_KEY, '{');
+  deepEqual(SaveSystem.load(store), new GameState());
+  equal(store.getItem(SAVE_KEY + '.bak'), '{');
+  SaveSystem.reset(store);
+  equal(data.size, 0);
+  equal(SaveSystem.save(state, null), false);
+  deepEqual(
+    SaveSystem.load({
+      ...store,
+      getItem() {
+        throw Error('unavailable');
+      },
+    }),
+    new GameState(),
+  );
+});
+test('mid-site save restores voxels, temperature, entities and deployed bay slots without duplication', () => {
+  const data = new Map<string, string>();
+  const store = {
+    getItem: (k: string) => data.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      data.set(k, v);
+    },
+    removeItem: (k: string) => {
+      data.delete(k);
+    },
+  };
+  const game = new Game(new GameState(), undefined, mulberry32(19));
+  game.confirmIntro();
+  equal(game.phase, 'site');
+  const site = game.site!,
+    g = site.grid;
+  const seed = site.seed;
+  game.setLicenseLevel(6);
+  game.state.credits = 50000;
+  game.buyUpgrade('pickaxe_power');
+  game.state.addToBay({ primary: 'intelligent', secondary: null, nameKo: '저장족' }, 1);
+  let targetIdx = -1,
+    damagedIdx = -1;
+  for (let i = 0; i < g.material.length; i++) {
+    if (!g.isEmpty(i)) {
+      if (targetIdx < 0) targetIdx = i;
+      else if (damagedIdx < 0) {
+        damagedIdx = i;
+        break;
+      }
+    }
+  }
+  const pTarget = g.worldOf(targetIdx);
+  g.clear(targetIdx);
+  site.destroyedVoxels++;
+  g.hp[damagedIdx] = 0.25;
+  g.markChanged(damagedIdx);
+  site.tempK = 142.5;
+  const pTower = g.worldOf(damagedIdx);
+  game.entities!.spawnDevice('cryo_tower', {
+    index: damagedIdx,
+    ...g.coords(damagedIdx),
+    point: pTower,
+    hitPoint: pTower,
+    normal: { x: 0, y: 1, z: 0 },
+    adjacentIndex: damagedIdx,
+    adjacentCoords: g.coords(damagedIdx),
+  });
+  const initialAliens = game.entities!.aliens().length;
+  game.entities!.spawnAlien(game.makeSpecies('entropy_eater'), 'native', pTarget);
+  ok(game.entities!.deploy('intelligent', g.worldOf(damagedIdx)));
+  equal(game.entities!.aliens().length, initialAliens + 2);
+  equal(game.state.bayUsed, 0);
+  ok(SaveSystem.save(game.saveState(), store));
+  equal(game.saveState().bayUsed, 1);
+  const reloaded = new Game(SaveSystem.load(store), undefined, mulberry32(19));
+  equal(reloaded.phase, 'site');
+  equal(reloaded.site!.seed, seed);
+  equal(reloaded.site!.destroyedVoxels, site.destroyedVoxels);
+  equal(reloaded.site!.grid.countNonEmpty(), g.countNonEmpty());
+  ok(reloaded.site!.grid.isEmpty(targetIdx));
+  near(reloaded.site!.grid.hp[damagedIdx], 0.25, 1e-3);
+  near(reloaded.site!.tempK, 142.5, 1e-3);
+  equal(reloaded.entities!.count('cryo_tower'), 1);
+  equal(reloaded.entities!.aliens().length, initialAliens + 2);
+  equal(reloaded.state.bayUsed, 0);
+  equal(reloaded.saveState().bayUsed, 1);
+  reloaded.abandonSite();
+  equal(reloaded.state.bayUsed, 1);
+  equal(reloaded.state.activeSite, null);
+});
+test('alien movement interpolates smoothly per step without single-tick teleport jumps', () => {
+  const { game, put, entities, g } = fixture();
+  for (let x = -2; x <= 2; x++) put(x, 4, 0, 1000, 'regolith');
+  const p0 = g.worldOf(put(-2, 4, 0, 1000, 'regolith'));
+  const preyId = entities.spawnAlien(
+    game.makeSpecies('entropy_eater'),
+    'deployed',
+    g.worldOf(put(2, 4, 0, 1000, 'regolith')),
+  )!;
+  const predId = entities.spawnAlien(game.makeSpecies('predator'), 'deployed', p0)!;
+  const pred = entities.get(predId)!;
+  const prey = entities.get(preyId)!;
+  let prev = { ...pred.pos },
+    maxStepJump = 0,
+    sawMidStep = false;
+  for (let n = 0; n < 30 && entities.get(preyId); n++) {
+    game.step(0.05);
+    const cur = pred.pos;
+    const stepDist = Math.hypot(cur.x - prev.x, cur.y - prev.y, cur.z - prev.z);
+    if (stepDist > maxStepJump) maxStepJump = stepDist;
+    if (pred.stepTarget >= 0 && pred.stepProgress > 0 && pred.stepProgress < 1) sawMidStep = true;
+    prev = { ...cur };
+    if (Math.hypot(cur.x - prey.pos.x, cur.y - prey.pos.y, cur.z - prey.pos.z) <= 1.6) break;
+  }
+  ok(sawMidStep, 'expected intermediate step interpolation');
+  ok(maxStepJump > 0.05 && maxStepJump < 0.5, 'unexpected jump size: ' + maxStepJump);
+  ok(Math.hypot(pred.pos.x - prey.pos.x, pred.pos.y - prey.pos.y, pred.pos.z - prey.pos.z) <= 1.6);
+});
+test('direct tool clicks (including silhouette picks) and bomb shockwaves eliminate aliens', () => {
+  const { game, g, put, pick, spawn, entities } = fixture();
+  const v0 = put(0, 0, 0, 100);
+  const a1Id = spawn('intelligent', 0)!;
+  const a1 = entities.get(a1Id)!;
+  if (a1.kind !== 'alien') throw new Error('expected alien');
+  let damagedEvents = 0;
+  game.bus.on('entity:damaged', (e) => {
+    if (e.id === a1Id) damagedEvents++;
+  });
+  game.selectTool('pickaxe');
+  const directPick: PickResult = { ...pick(0), point: { ...a1.pos }, entityId: a1Id };
+  for (let hit = 0; hit < 4; hit++) {
+    if (hit > 0) game.step(1 / requireToolStat('pickaxe', 'swingsPerSec', game.state.upgradeLevels) + 0.02);
+    ok(game.tools.use(directPick));
+    if (hit === 0) {
+      equal(damagedEvents, 1);
+      equal(g.hp[v0], 100);
+      ok(a1.hp <= a1.maxHp * 0.75 + 1e-6);
+    }
+  }
+  equal(entities.get(a1Id), undefined);
+
+  // Silhouette pick (index = -1) still strikes alien
+  put(1, 0, 0, 100);
+  const a2Id = spawn('lithovore', 1)!;
+  const a2 = entities.get(a2Id)!;
+  if (a2.kind !== 'alien') throw new Error('expected alien');
+  game.step(1 / requireToolStat('pickaxe', 'swingsPerSec', game.state.upgradeLevels) + 0.02);
+  const rimPick: PickResult = {
+    i: 0,
+    j: 0,
+    k: 0,
+    index: -1,
+    normal: { ...a2.up },
+    point: { ...a2.pos },
+    hitPoint: { ...a2.pos },
+    adjacentIndex: -1,
+    adjacentCoords: { i: 0, j: 0, k: 0 },
+    entityId: a2Id,
+  };
+  ok(game.tools.use(rimPick));
+  ok(a2.hp <= a2.maxHp * 0.75 + 1e-6);
+
+  // Bomb shockwave destroys even high-HP alien within blast radius
+  put(3, 0, 0, 5000);
+  const toughId = spawn('lithovore', 3)!;
+  game.state.credits = 1e6;
+  game.selectTool('bomb');
+  ok(game.tools.use(pick(3)));
+  game.step(requireToolStat('bomb', 'fuseSec', game.state.upgradeLevels) + 0.1);
+  equal(entities.get(toughId), undefined);
+});
+test('bombs and cryo bombs can arm up to maxArmed simultaneously before the first fuse detonates', () => {
+  {
+    const { game, put, pick, entities } = fixture();
+    for (let x = -4; x <= 2; x++) put(x, 0, 0, 10000);
+    game.state.credits = 1e6;
+    game.selectTool('bomb');
+    const cd = requireToolStat('bomb', 'cooldownSec', game.state.upgradeLevels);
+    for (let i = 0; i < 3; i++) {
+      if (i > 0) game.step(cd + SIM_STEP_SEC);
+      ok(game.tools.use(pick(-4 + i * 2)));
+    }
+    equal(entities.count('bomb'), 3);
+    game.step(cd + SIM_STEP_SEC);
+    equal(game.tools.use(pick(2)), false);
+  }
+  {
+    const { game, put, pick, entities } = fixture();
+    for (let x = -4; x <= 2; x++) put(x, 0, 0, 100000);
+    game.state.credits = 1e6;
+    game.setUpgradeLevel('bomb_max_armed', 4);
+    game.selectTool('bomb');
+    const cd = requireToolStat('bomb', 'cooldownSec', game.state.upgradeLevels);
+    const maxArmed = requireToolStat('bomb', 'maxArmed', game.state.upgradeLevels);
+    equal(maxArmed, 7);
+    let blasts = 0;
+    game.bus.on('explosion', () => blasts++);
+    for (let i = 0; i < maxArmed; i++) {
+      if (i > 0) game.step(cd + SIM_STEP_SEC);
+      ok(game.tools.use(pick(-4 + i)));
+    }
+    equal(entities.count('bomb'), 7);
+    game.step(requireToolStat('bomb', 'fuseSec', game.state.upgradeLevels) + 0.6);
+    equal(entities.count('bomb'), 0);
+    equal(blasts, 7);
+  }
+  {
+    const { game, put, pick, entities } = fixture();
+    for (let x = -2; x <= 2; x++) put(x, 0, 0, 10000);
+    game.state.credits = 1e6;
+    game.selectTool('cryo_bomb');
+    const cd = requireToolStat('cryo_bomb', 'cooldownSec', game.state.upgradeLevels);
+    ok(game.tools.use(pick(-2)));
+    game.step(cd + SIM_STEP_SEC);
+    ok(game.tools.use(pick(0)));
+    equal(entities.count('cryo_bomb'), 2);
+    game.step(cd + SIM_STEP_SEC);
+    equal(game.tools.use(pick(2)), false);
+  }
+});
+test('native aliens do not pay credits or resources when consuming/damaging blocks, while deployed ones do', () => {
+  const { game, site, g, put, entities } = fixture();
+  let creditEvents = 0;
+  game.bus.on('credits:changed', () => creditEvents++);
+  game.setAutoSell(true);
+
+  // Native lithovore consumes rock/metal with 0 credits and 0 resources
+  const ore = put(2, 0, 0, 1, 'dense_iron_core');
+  entities.spawnAlien(game.makeSpecies('lithovore'), 'native', { x: 2, y: 0, z: 0 });
+  const beforeCredits = game.state.credits;
+  game.step(trait('lithovore', 'rock_eater').biteIntervalSec + 0.1);
+  ok(g.isEmpty(ore));
+  equal(game.state.credits, beforeCredits);
+  equal(game.state.resources.metal, 0);
+  equal(site.tally.voxelIncome, 0);
+  equal(creditEvents, 0);
+
+  // Native intelligent does not mine blocks or earn credits
+  const rock = put(-2, 0, 0, 1);
+  entities.spawnAlien(game.makeSpecies('intelligent'), 'native', { x: -2, y: 0, z: 0 });
+  game.step(trait('intelligent', 'miner').swingIntervalSec + 0.1);
+  ok(!g.isEmpty(rock));
+  equal(game.state.credits, beforeCredits);
+
+  // Native predator eating wild prey and frenzying yields 0 crystal bounty and 0 voxel income
+  const fragile = put(0, 4, 0, 1);
+  entities.spawnAlien(game.makeSpecies('predator'), 'native', { x: 0, y: 4, z: 0 });
+  const hunter = trait('predator', 'hunter');
+  for (let i = 0; i < hunter.mealsPerCrystal; i++)
+    entities.spawnAlien(game.makeSpecies('entropy_eater'), 'native', { x: 0, y: 4, z: 0 });
+  for (let i = 0; i < hunter.mealsPerCrystal; i++) game.step(hunter.eatDurationSec + 0.1);
+  game.step(hunter.frenzyIntervalSec + 0.1);
+  ok(g.isEmpty(fragile));
+  equal(game.state.credits, beforeCredits);
+  equal(game.state.resources.silicate, 0);
+  equal(creditEvents, 0);
+});
+test('attacked alien enters flee state, sprints away from hit point and startles nearby natives', () => {
+  const { game, site, put, pick, entities } = fixture();
+  for (let x = -4; x <= 4; x++) put(x, 4, 0, 5000);
+  const a1Id = entities.spawnAlien(game.makeSpecies('lithovore'), 'native', { x: -4, y: 4, z: 0 })!;
+  const a2Id = entities.spawnAlien(game.makeSpecies('entropy_eater'), 'native', { x: -4, y: 4, z: 0 })!;
+  const a1 = entities.get(a1Id)!;
+  const a2 = entities.get(a2Id)!;
+  ok(a1.kind === 'alien' && a2.kind === 'alien');
+  const startPos = { ...a1.pos };
+  game.selectTool('pickaxe');
+  ok(game.tools.use({ ...pick(-4, 4, 0), entityId: a1Id, point: { ...a1.pos } }));
+  ok(a1.fleeUntil > site.elapsedSec);
+  ok(a2.fleeUntil > site.elapsedSec);
+  game.step(1.5);
+  const moved = Math.hypot(a1.pos.x - startPos.x, a1.pos.y - startPos.y, a1.pos.z - startPos.z);
+  ok(moved > 1.5, 'expected fleeing alien to run > 1.5 voxels, moved=' + moved);
+});
+test('native lithovore poops zero-value coprolite_slag and persists while deployed lithovore does not', () => {
+  const data = new Map<string, string>();
+  const store = {
+    getItem: (k: string) => data.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      data.set(k, v);
+    },
+    removeItem: (k: string) => {
+      data.delete(k);
+    },
+  };
+  const { game, site, g, put, pick, entities, spawn } = fixture();
+  for (let x = -2; x <= 2; x++) put(x, 0, 0, 1, 'dense_iron_core');
+  entities.spawnAlien(game.makeSpecies('lithovore'), 'native', { x: 0, y: 0, z: 0 });
+  const b = trait('lithovore', 'rock_eater');
+  game.step(b.biteIntervalSec * 3 + 0.5);
+  ok(g.countMaterial('coprolite_slag') >= 1, 'expected wild lithovore to poop coprolite_slag');
+  ok(site.addedVoxels >= 1);
+  let slagIdx = -1;
+  for (let i = 0; i < g.material.length; i++) if (g.materialDef(i)?.id === 'coprolite_slag') slagIdx = i;
+  ok(slagIdx >= 0);
+  ok(getMaterial('coprolite_slag').noYield === true);
+  equal(getMaterial('coprolite_slag').basePrice, 0);
+  // Save & reload must retain coprolite_slag and addedVoxels
+  ok(SaveSystem.save(game.saveState(), store));
+  const reloaded = new Game(SaveSystem.load(store), undefined, mulberry32(7));
+  equal(reloaded.site!.grid.materialDef(slagIdx)?.id, 'coprolite_slag');
+  ok(reloaded.site!.addedVoxels >= 1);
+  // Breaking slag yields 0 credits & 0 resources
+  const creditsBefore = reloaded.state.credits;
+  const silBefore = reloaded.state.resources.silicate;
+  reloaded.setLicenseLevel(12);
+  reloaded.setUpgradeLevel('pickaxe_power', 40);
+  reloaded.selectTool('pickaxe');
+  const sw = reloaded.site!.grid.worldOf(slagIdx);
+  reloaded.tools.use({
+    index: slagIdx,
+    ...reloaded.site!.grid.coords(slagIdx),
+    point: sw,
+    hitPoint: sw,
+    normal: { x: 0, y: 1, z: 0 },
+    adjacentIndex: slagIdx,
+    adjacentCoords: reloaded.site!.grid.coords(slagIdx),
+  });
+  ok(reloaded.site!.grid.isEmpty(slagIdx));
+  equal(reloaded.state.credits, creditsBefore);
+  equal(reloaded.state.resources.silicate, silBefore);
+
+  // Deployed lithovore never poops slag
+  const dep = fixture();
+  for (let x = -2; x <= 2; x++) dep.put(x, 0, 0, 1, 'dense_iron_core');
+  dep.spawn('lithovore', 0);
+  dep.game.step(b.biteIntervalSec * 3 + 0.5);
+  equal(dep.g.countMaterial('coprolite_slag'), 0);
+  void pick;
+});
+test('tighter completion threshold requires 97% clearance', () => {
+  equal(COMPLETION_THRESHOLD, 0.97);
+  const game = new Game(new GameState(), undefined, mulberry32(13));
+  game.startContract('asteroid_c', 13);
+  const site = game.site!,
+    g = site.grid;
+  const target95 = Math.floor(site.initialVoxelCount * 0.95);
+  const target97 = Math.ceil(site.initialVoxelCount * 0.97);
+  for (let i = 0; i < g.material.length && site.destroyedVoxels < target95; i++) {
+    if (!g.isEmpty(i)) {
+      g.clear(i);
+      site.destroyedVoxels++;
+    }
+  }
+  equal(site.isComplete(), false);
+  for (let i = 0; i < g.material.length && site.destroyedVoxels < target97; i++) {
+    if (!g.isEmpty(i)) {
+      g.clear(i);
+      site.destroyedVoxels++;
+    }
+  }
+  equal(site.isComplete(), true);
+});
+test('new alien traits: thermovore, metallic_gleaner, frost_mite and sonic_burrower', () => {
+  // Thermovore heats when native, melts slag 3x when deployed
+  {
+    const { game, site, g, put, entities, spawn } = fixture();
+    site.tempK = 100;
+    put(0, 0, 0, 10000);
+    entities.spawnAlien(game.makeSpecies('thermovore'), 'native', { x: 0, y: 0, z: 0 });
+    game.step(2);
+    ok(site.tempK > 100, 'native thermovore should warm planet: tempK=' + site.tempK);
+
+    entities.recallAll();
+    const slag = put(2, 0, 0, 10000, 'coprolite_slag');
+    spawn('thermovore', 2);
+    const melter = trait('thermovore', 'melter');
+    game.step(melter.meltIntervalSec + 0.1);
+    ok(10000 - g.hp[slag] > 20, 'deployed thermovore should melt slag strongly');
+  }
+  // Metallic gleaner grants kill bounty when native & boosts voxel credits when deployed
+  {
+    const { game, site, put, pick, entities, spawn } = fixture();
+    put(0, 0, 0, 100);
+    const id = entities.spawnAlien(game.makeSpecies('metallic_gleaner'), 'native', { x: 0, y: 0, z: 0 })!;
+    const h = trait('metallic_gleaner', 'hoarder');
+    const cBefore = game.state.credits;
+    entities.hit(entities.get(id)!, 999);
+    near(game.state.credits - cBefore, h.killBounty * site.template.siteCostMult);
+
+    spawn('metallic_gleaner', 0);
+    game.step(SIM_STEP_SEC);
+    near(site.alienCreditMult, 1 + h.creditBonusPerUnit);
+    void pick;
+  }
+  // Frost mite radiates mobile freeze aura
+  {
+    const { game, site, g, put, entities } = fixture('lava_planet');
+    game.setTemperature(400);
+    const w = put(1, 0, 0, 100, 'water');
+    equal(g.flags[w] & FLAG_FROZEN, 0);
+    entities.spawnAlien(game.makeSpecies('frost_mite'), 'native', { x: 0, y: 0, z: 0 });
+    game.step(SIM_STEP_SEC);
+    ok(g.flags[w] & FLAG_FROZEN, 'frost_mite aura should freeze nearby water');
+  }
+  // Sonic burrower stuns robots when native & mines AoE when deployed
+  {
+    const { game, g, put, pick, entities, spawn } = fixture();
+    const a = put(-1, 0, 0, 1000);
+    const c = put(1, 0, 0, 1000);
+    const b = put(0, 0, 0, 1000);
+    const robId = entities.spawnRobot(pick(0))!;
+    entities.spawnAlien(game.makeSpecies('sonic_burrower'), 'native', { x: 0, y: 0, z: 0 });
+    const th = trait('sonic_burrower', 'thumper');
+    game.step(th.thumpIntervalSec + 0.1);
+    const rob = entities.get(robId)!;
+    ok(rob.kind === 'robot' && rob.stunnedUntil > game.site!.elapsedSec);
+
+    entities.recallAll();
+    const before = [g.hp[a], g.hp[b], g.hp[c]];
+    spawn('sonic_burrower', 0);
+    game.step(th.thumpIntervalSec + 0.1);
+    const hits = [a, b, c].filter((idx, k) => g.hp[idx] < before[k]).length;
+    ok(hits >= 2, 'deployed sonic_burrower should damage surrounding voxels: hits=' + hits);
+  }
+});
+test('expanded catalogs meet minimum counts', () => {
+  ok(BUREAUCRATIC_EVENTS.length >= 30, 'events=' + BUREAUCRATIC_EVENTS.length);
+  ok(ALIEN_TRAITS.length >= 10, 'traits=' + ALIEN_TRAITS.length);
+});
+
+function fund(game: Game) {
+  game.state.credits = 1e12;
+  for (const cat of MATERIAL_CATEGORIES) game.state.resources[cat] = 1e5;
+}
+function reload(game: Game) {
+  const state = SaveSystem.parse(SaveSystem.export(game.saveState()));
+  ok(state);
+  return new Game(state, undefined, mulberry32(8));
+}
+
+test('all expansion structures start from the board and regenerate their geometry on load', () => {
+  const game = new Game(new GameState(), undefined, mulberry32(2));
+  for (const id of ['local_group', 'laniakea_filament', 'bootes_void_shell', 'wormhole_throat', 'brane_collision']) {
+    ok(game.startContract(id, 42));
+    const s = game.site!, restored = reload(game).site!;
+    equal(restored.grid.countNonEmpty(), s.initialVoxelCount);
+    deepEqual(restored.meta.bodies, s.meta.bodies);
+    deepEqual(restored.modifiers, s.modifiers);
+    near(restored.hpScale, s.hpScale);
+  }
+});
+
+test('thumper and hive pulse on schedule, bill once, and restore placement limits and timers', () => {
+  for (const tool of ['seismic_thumper', 'nanite_swarm'] as const) {
+    const { game, put, pick, site, g, entities } = fixture();
+    const anchor = put(0, 0, 0, 1e7);
+    const ore = put(1, 0, 0, 1);
+    game.state.credits = 1e5;
+    const alienId = entities.spawnAlien(game.makeSpecies('bureaucrat_crab'), 'native', pick(0).point)!;
+    ok(game.selectTool(tool));
+    const cost = getToolUsageCost(tool, {}, site.effectiveCostMult);
+    ok(game.tools.use(pick(0)));
+    equal(game.tools.placedCount(tool), 1);
+    equal(game.tools.use(pick(0)), false);
+    equal(site.tally.consumableSpend, cost);
+    const interval = requireToolStat(tool, 'pulseIntervalSec', {});
+    game.step(interval - SIM_STEP_SEC);
+    equal(g.hp[ore], 1);
+    const restored = reload(game);
+    equal(restored.tools.placedCount(tool), 1);
+    game.step(SIM_STEP_SEC);
+    ok(g.isEmpty(ore) && g.hp[anchor] < 1e7);
+    near(game.state.resources.silicate, 1);
+    const share = tool === 'nanite_swarm' ? 1 + requireToolStat(tool, 'creditSharePct', {}) : 1;
+    near(site.tally.voxelIncome, getMaterial('regolith').basePrice * site.template.valueScale * share);
+    const alien = entities.get(alienId);
+    if (tool === 'seismic_thumper') ok(alien?.kind === 'alien' && alien.stunnedUntil > site.elapsedSec);
+  }
+});
+
+test('entropy inverter cools globally, provides a local aura, and stacks cooling perks and cryo heat recovery', () => {
+  const { game, site, entities, put, pick } = fixture();
+  game.setLicenseLevel(20);
+  fund(game);
+  ok(game.buyPolicy('cryogenic_subsidy') && game.buyPolicy('orbital_mirror_tax') && game.buyPolicy('cryo_heat_recovery'));
+  game.state.prestigeShares = 3;
+  ok(game.buyPrestigePerk('share_cooling'));
+  put(0);
+  ok(game.selectTool('entropy_inverter') && game.tools.use(pick(0)));
+  equal(game.tools.placedCount('entropy_inverter'), 1);
+  const src = entities.coolingSources()[0], policy = site.buffs.policyStats;
+  near(src.coolingKps, requireToolStat('entropy_inverter', 'coolingKps', {}) * policy.coolingMult * site.buffs.prestigeStats.coolingMult);
+  near(src.floorTempK, requireToolStat('entropy_inverter', 'floorTempK', {}) * policy.freezeFloorMult);
+  near(entities.auraEmitters()[0].factor, requireToolStat('entropy_inverter', 'auraTempFactor', {}));
+  game.state.credits = 0;
+  const t = site.tempK, earned = game.state.stats.totalCreditsEarned;
+  game.step(SIM_STEP_SEC);
+  near(game.state.credits, (t - site.tempK) * site.template.siteCostMult * policy.cryoHeatToCreditsPct);
+  near(game.state.credits, game.state.stats.totalCreditsEarned - earned);
+  game.setUpgradeLevel('cryo_helium', 1);
+  entities.spawnDevice('cryo_tower', pick(0));
+  near(entities.coolingSources()[1].floorTempK, 2 * policy.freezeFloorMult);
+  equal(reload(game).entities!.count('entropy_inverter'), 1);
+});
+
+test('slicer cuts the view-normal plane only and observes immunity, yield, and cooldown', () => {
+  const { game, site, put, pick, g } = fixture();
+  game.setLicenseLevel(20);
+  fund(game);
+  const target = put(0, 0, 0, 1), across = put(0, 4, 0, 1), behind = put(5, 0, 0, 1);
+  const protectedIdx = put(0, 1, 0, 1, 'chronon_lattice');
+  game.camera.origin = { x: -20, y: 0.5, z: 0 };
+  const before = game.state.resources.silicate;
+  let cuts = 0;
+  game.bus.on('slicer:cut', () => cuts++);
+  ok(game.selectTool('dimensional_slicer') && game.tools.use(pick(0)));
+  ok(g.isEmpty(target) && g.isEmpty(across));
+  equal(g.hp[behind], 1);
+  equal(g.hp[protectedIdx], 1);
+  near(game.state.resources.silicate - before, 2 * requireToolStat('dimensional_slicer', 'yieldMult', {}));
+  equal(game.tools.use(pick(5)), false);
+  equal(cuts, 1);
+  equal(site.tally.consumablesUsed, 1);
+});
+
+test('shredder charges before each hold tick, stops on insufficient funds, leaves protected fluid intact', () => {
+  const { game, site, entities, put, pick, g } = fixture();
+  game.setLicenseLevel(20);
+  const target = put(0, 0, 0, 1e15), protectedIdx = put(1, 0, 0, 1, 'higgs_condensate');
+  const alienId = entities.spawnAlien(game.makeSpecies('chrono_turtle'), 'native', pick(0).point)!;
+  const cost = getToolUsageCost('reality_shredder', {}, site.effectiveCostMult);
+  game.state.credits = 2 * cost;
+  const order: string[] = [];
+  game.bus.on('credits:changed', e => { if (e.reason === 'consumable') order.push('bill'); });
+  game.bus.on('shredder:tick', () => order.push('tick'));
+  game.pick = pick(0);
+  ok(game.selectTool('reality_shredder') && game.tools.pointerDown(game.pick));
+  ok(game.tools.firingHold);
+  game.step(1);
+  deepEqual(order, ['bill', 'tick', 'bill', 'tick']);
+  equal(game.state.credits, 0);
+  equal(game.tools.firingHold, false);
+  ok(g.hp[target] < 1e15 && g.hp[protectedIdx] === 1);
+  ok(!entities.get(alienId));
+});
+
+test('every protected thermal boundary freezes and thaws within one step; late inspection gives ultra-cryo guidance', () => {
+  for (const id of ['dark_matter', 'event_horizon', 'axion_mist', 'higgs_condensate', 'chronon_lattice', 'primordial_singularity'] as const) {
+    const body = id === 'dark_matter' || id === 'event_horizon' ? 'spiral_galaxy' : id === 'axion_mist' ? 'laniakea_filament' :
+      id === 'higgs_condensate' ? 'wormhole_throat' : 'baby_universe';
+    const { site, game, g, put } = fixture(body);
+    const i = put(0, 0, 0, 1, id), fp = getMaterial(id).freezingPointK!;
+    game.setTemperature(fp * 2);
+    site.thermal.update(0.001, [{ coolingKps: 1e6, floorTempK: fp }]);
+    ok(g.flags[i] & FLAG_FROZEN, id + ' freeze');
+    site.thermal.update(0.04);
+    ok(!(g.flags[i] & FLAG_FROZEN), id + ' thaw');
+    if (site.template.tier >= 8) {
+      site.destroyedVoxels = Math.ceil(site.initialVoxelCount * COMPLETION_THRESHOLD);
+      equal(site.isComplete(), false);
+      let notices = 0;
+      game.bus.on('toast', e => { if (e.textKo === UI_TEXT.ultraCryoGuidance) notices++; });
+      game.step(0.1);
+      equal(notices, 1);
+      equal(game.phase, 'site');
+    }
+  }
+});
+
+test('wild leeches drain once per interval and deployed leeches enrich only nearby mining', () => {
+  const { game, site, entities, put, pick, spawn } = fixture();
+  put(0, 0, 0, 1e5);
+  const b = trait('void_leech', 'leech');
+  game.state.credits = 100;
+  entities.spawnAlien(game.makeSpecies('void_leech'), 'native', pick(0).point);
+  game.step(b.drainIntervalSec - SIM_STEP_SEC);
+  equal(game.state.credits, 100);
+  game.step(SIM_STEP_SEC);
+  near(game.state.credits, 100 - b.drainIntervalSec * (b.drainCreditsPerSec + b.drainPctOfCostMult * site.template.siteCostMult));
+  game.state.credits = 1;
+  game.step(b.drainIntervalSec);
+  near(game.state.credits, 0);
+  entities.recallAll();
+  spawn('void_leech', 0);
+  const nearby = put(1, 0, 0, 1), far = put(7, 0, 0, 1);
+  applyDamage(site, nearby, 100, source(site, 'pickaxe'));
+  const first = game.state.credits;
+  applyDamage(site, far, 100, source(site, 'pickaxe'));
+  near(first, (game.state.credits - first) * (1 + b.bonusExoticChance));
+});
+
+test('quantum slime blinks on damage and schedule; deployed slimes duplicate ore and split within cap', () => {
+  const { game, site, entities, g, put, pick, spawn } = fixture();
+  for (let x = -4; x <= 4; x++) put(x, 0, 0, 1e6);
+  const id = entities.spawnAlien(game.makeSpecies('quantum_slime'), 'native', pick(0).point)!;
+  const a = entities.get(id)!;
+  ok(a.kind === 'alien');
+  const first = a.supportIndex;
+  entities.hit(a, 1);
+  notEqual(a.supportIndex, first);
+  a.fleeUntil = 0;
+  a.speed = 0;
+  const afterHit = a.supportIndex;
+  game.step(trait('quantum_slime', 'quantum').blinkIntervalSec + SIM_STEP_SEC);
+  notEqual(a.supportIndex, afterHit);
+  entities.recallAll();
+  spawn('quantum_slime', 0);
+  game.step(trait('quantum_slime', 'quantum').mitosisIntervalSec + 0.1);
+  equal(entities.aliens().length, 2);
+  let doubled = 0;
+  game.bus.on('voxel:destroyed', e => { if (e.units === 2) doubled++; });
+  const anchor = entities.aliens()[0].supportIndex;
+  for (let i = 0; i < 150; i++) {
+    g.set(anchor, 'regolith', 1);
+    applyDamage(site, anchor, 20, source(site, 'pickaxe'));
+  }
+  ok(doubled > 0 && doubled < 150);
+});
+
+test('chrono auras slow and accelerate robot swings and deployed turtles extend the saved target time', () => {
+  for (const origin of ['native', 'deployed'] as const) {
+    const { game, site, entities, put, pick } = fixture();
+    put(0, 0, 0, 1e6);
+    entities.spawnAlien(game.makeSpecies('chrono_turtle'), origin, pick(0).point);
+    const id = entities.spawnRobot(pick(0))!;
+    const robot = entities.get(id)!;
+    ok(robot.kind === 'robot');
+    robot.nextSwing = 0;
+    game.step(SIM_STEP_SEC);
+    const b = trait('chrono_turtle', 'chrono');
+    near(robot.nextSwing - site.elapsedSec, requireToolStat('slave_robot', 'swingIntervalSec', {}) /
+      (origin === 'native' ? b.nativeSlowFactor : b.deployedSpeedBoost));
+    near(site.bonusTargetSec, origin === 'native' ? 0 : b.timerExtensionPerSec * SIM_STEP_SEC);
+    near(reload(game).site!.targetSec, site.targetSec);
+  }
+});
+
+test('crab audits manual strikes and signs the modified deep-space receipt with XP and reward bonuses', () => {
+  const { game, entities, site, g, put, pick } = fixture();
+  const idx = put(0, 0, 0, 1e6);
+  entities.spawnAlien(game.makeSpecies('bureaucrat_crab'), 'native', pick(0).point);
+  const b = trait('bureaucrat_crab', 'clerk');
+  applyDamage(site, idx, 10, source(site, 'pickaxe'));
+  near(1e6 - g.hp[idx], 10 * site.damageMult * b.nativeAuditTaxMult);
+  game.startContract('local_group', 42, ['rush_order']);
+  const s = game.site!;
+  game.entities!.recallAll();
+  const index = s.grid.material.findIndex(Boolean);
+  game.entities!.spawnAlien(game.makeSpecies('bureaucrat_crab'), 'deployed', s.grid.worldOf(index));
+  game.completeContract();
+  const receipt = game.receipt!;
+  equal(receipt.xpGained, Math.round(s.template.licenseXp * s.modEffects.xpMult * (1 + b.xpBonusPerUnit)));
+  near(receipt.baseContractReward, Math.round(s.template.baseRewardCredits * s.modEffects.rewardMult * (1 + b.rewardBonusPerUnit)));
+  for (const condition of ['crab_stamped', 'deep_space', 'modifiers_active']) ok(receipt.stamps.some(st => st.condition === condition));
+});
+
+test('contract modifiers scale initial HP, freeze/thaw HP, native count, temperature, reheat and equipment bills', () => {
+  const game = new Game(new GameState());
+  game.setLicenseLevel(20);
+  fund(game);
+  const body = CELESTIAL_BODIES.find(t => t.id === 'ocean_world')!;
+  game.startContract(body.id, 42, []);
+  const base = game.site!;
+  game.startContract(body.id, 42, ['dense_crust', 'thermal_surge', 'alien_sanctuary', 'union_audit']);
+  const s = game.site!, g = s.grid;
+  near(s.tempK, base.tempK + 80);
+  near(s.ambientTempK, base.ambientTempK + 80);
+  near(s.reheatRate, base.reheatRate * 1.4);
+  ok(base.meta.nativeSpawns.length > 0);
+  equal(s.meta.nativeSpawns.length, base.meta.nativeSpawns.length * 2);
+  const i = g.material.findIndex((_, i) => g.materialDef(i)?.id === 'water');
+  ok(i >= 0);
+  const water = getMaterial('water');
+  game.setTemperature(400);
+  near(g.hp[i], getVoxelMaxHp(water, false, body.hpScale) * 1.35);
+  g.hp[i] /= 2;
+  game.setTemperature(100);
+  near(g.hp[i], getVoxelMaxHp(water, true, body.hpScale) * 1.35 / 2);
+  const loaded = reload(game).site!;
+  near(loaded.grid.hp[i], g.hp[i], 1e-5);
+  deepEqual(loaded.modifiers, s.modifiers);
+  ok(game.buyPolicy('hazard_pay_waiver'));
+  game.setUpgradeLevel('seismic_cost_mult', 2);
+  game.setUpgradeLevel('market_negotiation', 2);
+  const p = { index: i, ...g.coords(i), normal: { x: 0, y: 1, z: 0 }, point: g.worldOf(i),
+    hitPoint: g.worldOf(i), adjacentIndex: i, adjacentCoords: g.coords(i) };
+  ok(game.selectTool('seismic_thumper') && game.tools.use(p));
+  equal(s.tally.consumableSpend, getToolUsageCost('seismic_thumper', game.state.upgradeLevels, body.siteCostMult * 1.35 * 0.8));
+});
+
+test('policy purchase is atomic; bulk permit increases board size and discounts a top-tier reroll', () => {
+  const game = new Game(new GameState(), undefined, mulberry32(5));
+  equal(game.buyPolicy('bulk_permit'), false);
+  game.setLicenseLevel(8);
+  game.state.credits = 1e7;
+  const before = game.state.credits;
+  equal(game.buyPolicy('bulk_permit'), false);
+  equal(game.state.credits, before);
+  game.state.resources.civilization = 60;
+  ok(game.buyPolicy('bulk_permit'));
+  equal(game.state.resources.civilization, 0);
+  equal(game.state.credits, before - POLICY_BY_ID.bulk_permit.creditCost);
+  equal(game.buyPolicy('bulk_permit'), false);
+  equal(game.state.stats.maxPoliciesOwned, 1);
+  const boardSize = CONTRACT_BOARD_SIZE + 1;
+  equal(game.state.board.length, boardSize);
+  const seeds = game.state.board.map(o => o.seed);
+  const balance = game.state.credits;
+  let changes = 0;
+  game.bus.on('board:changed', () => changes++);
+  ok(game.rerollContractBoard());
+  equal(changes, 1);
+  equal(balance - game.state.credits, Math.round(50 * getPriceIndexForLicense(8) * 0.75));
+  ok(game.state.board.some(o => !seeds.includes(o.seed)));
+  const highest = Math.max(...CELESTIAL_BODIES.filter(t => t.unlockLicenseLevel <= 8).map(t => t.tier));
+  ok(game.state.board.some(o => CELESTIAL_BODIES.some(t => t.id === o.templateId && t.tier === highest)));
+  deepEqual(reload(game).state.board, game.state.board);
+});
+
+test('critical hits, recycled slag and depth-scaled bomb chains update payouts and lifetime counters', () => {
+  const { game, site, entities, g, put, pick } = fixture();
+  fund(game);
+  for (const policy of ['ergonomic_pickaxes', 'slag_recycling', 'chain_detonation_manual'] as const) ok(game.buyPolicy(policy));
+  const idx = put(0, 0, 0, 1e6);
+  let crits = 0;
+  game.bus.on('crit:hit', () => crits++);
+  for (let i = 0; i < 300; i++) applyDamage(site, idx, 1, source(site, 'pickaxe'));
+  ok(crits > 0 && crits < 300);
+  equal(crits, game.state.stats.criticalHits);
+  near(1e6 - g.hp[idx], site.damageMult * (300 + crits * (site.buffs.policyStats.critMult - 1)));
+  const old = site.tally.voxelIncome, units = game.state.resources.silicate;
+  applyDamage(site, put(2, 0, 0, 1, 'coprolite_slag'), 10, source(site, 'pickaxe'));
+  near(site.tally.voxelIncome - old, site.buffs.policyStats.slagCreditValue * site.template.valueScale);
+  equal(game.state.resources.silicate, units);
+  equal(game.state.stats.slagDestroyed, 1);
+  const bomb = entities.get(entities.armCharge('bomb', pick(0))!)!;
+  ok(bomb.kind === 'bomb');
+  bomb.pos = g.worldOf(idx);
+  bomb.chainDepth = 2;
+  const hp = g.hp[idx];
+  detonate(entities, bomb);
+  near(hp - g.hp[idx], site.damageMult * requireToolStat('bomb', 'power', {}) *
+    (1 + 2 * (requireToolStat('bomb', 'chainBonusPct', {}) + site.buffs.policyStats.chainBonusAdd)));
+  equal(game.state.stats.maxChainDepth, 2);
+});
+
+test('achievement unlocks once, claims a flat reward, promotes, persists, and buffs subsequent damage', () => {
+  const game = new Game(new GameState(), undefined, mulberry32(99));
+  let notices = 0;
+  game.bus.on('achievement:unlocked', e => { if (e.id === 'first_day') notices++; });
+  equal(game.claimAchievement('first_day'), false);
+  game.confirmIntro();
+  game.completeContract();
+  equal(notices, 1);
+  ok(game.unlockedAchievements().some(a => a.id === 'first_day'));
+  const medal = ACHIEVEMENT_BY_ID.first_day;
+  game.state.licenseXp = getLicenseLevelDef(2).xpRequired - medal.rewardXp;
+  const xp = game.state.licenseXp, credits = game.state.credits, earned = game.state.stats.totalCreditsEarned;
+  ok(game.claimAchievement(medal.id));
+  equal(game.state.licenseXp, xp + medal.rewardXp);
+  equal(game.licenseLevel, 2);
+  const income = medal.rewardCredits + getLicenseLevelDef(2).promotionBonusCredits;
+  equal(game.state.credits, credits + income);
+  equal(game.state.stats.totalCreditsEarned, earned + getLicenseLevelDef(2).promotionBonusCredits);
+  equal(notices, 1);
+  equal(game.claimAchievement(medal.id), false);
+  const loaded = reload(game);
+  equal(loaded.claimAchievement(medal.id), false);
+  loaded.startContract('asteroid_c', 42);
+  near(loaded.site!.damageMult, getLicenseLevelDef(2).globalDamageMult * (1 + medal.buff.value));
+});
+
+test('fusion rejects invalid pairs or insufficient funds and creates a two-trait deployable stack', () => {
+  const { game, entities, put, pick } = fixture();
+  const s = game.state;
+  s.addToBay(game.makeSpecies('chrono_turtle'));
+  s.addToBay(game.makeSpecies('bureaucrat_crab'));
+  const bay = JSON.stringify(s.bay);
+  equal(game.fuseAliens('chrono_turtle', 'chrono_turtle'), false);
+  equal(game.fuseAliens('chrono_turtle', 'missing'), false);
+  s.credits = 0;
+  equal(game.fuseAliens('chrono_turtle', 'bureaucrat_crab'), false);
+  equal(JSON.stringify(s.bay), bay);
+  s.credits = 250 * getPriceIndexForLicense(game.licenseLevel);
+  ok(game.fuseAliens('chrono_turtle', 'bureaucrat_crab'));
+  equal(s.credits, 0);
+  const key = speciesStackKey('chrono_turtle', 'bureaucrat_crab');
+  equal(Object.keys(s.bay).length, 1);
+  equal(s.bay[key].count, 1);
+  put(0);
+  ok(entities.deploy(key, pick(0).point));
+  ok(game.site!.hasDeployedCrab);
+  game.step(1);
+  ok(game.site!.bonusTargetSec > 0);
+});
+
+test('internship policy permits two more deployed workers while reserving bay space for recall', () => {
+  const { game, entities, put, pick } = fixture();
+  fund(game);
+  game.setUpgradeLevel('containment_bay', 5);
+  const baseCap = new GameState().bayCapacity;
+  const species = game.makeSpecies('intelligent');
+  put(0);
+  ok(game.state.addToBay(species, baseCap + 2) === baseCap + 2);
+  for (let i = 0; i < baseCap; i++) ok(entities.deploy('intelligent', pick(0).point));
+  equal(entities.deploy('intelligent', pick(0).point), false);
+  ok(game.buyPolicy('alien_internship'));
+  ok(entities.deploy('intelligent', pick(0).point));
+  ok(entities.deploy('intelligent', pick(0).point));
+  entities.recallAll();
+  equal(game.state.bay.intelligent.count, baseCap + 2);
+});
+
+test('spin-off preserves lifetime progress and settings, clears run state and prices permanent perks', () => {
+  const { game } = fixture();
+  const s = game.state;
+  game.setLicenseLevel(9);
+  equal(game.spinOff(), false);
+  game.setLicenseLevel(12);
+  fund(game);
+  ok(game.buyPolicy('ergonomic_pickaxes'));
+  game.setUpgradeLevel('pickaxe_power', 4);
+  s.addToBay(game.makeSpecies('intelligent'));
+  s.stats.contractsCompleted = 5;
+  ok(game.claimAchievement('first_day'));
+  s.discoveredMaterials.push('basalt');
+  s.completedTemplates.push('asteroid_c');
+  s.claimedStipends.push('basalt');
+  s.settings.reducedMotion = true;
+  s.prestigeShares = 3;
+  ok(game.buyPrestigePerk('share_power'));
+  ok(game.buyPrestigePerk('share_start'));
+  equal(s.prestigeShares, 0);
+  equal(game.buyPrestigePerk('share_power'), false);
+  const shares = calculateSpinOffShares(s.stats, game.licenseLevel, s.policies.length);
+  const stats = structuredClone(s.stats);
+  ok(game.spinOff());
+  equal(game.phase, 'board');
+  equal(s.prestige, 1);
+  equal(s.prestigeShares, shares);
+  equal(game.site, null);
+  equal(s.activeSite, null);
+  equal(game.licenseLevel, 1);
+  equal(s.credits, START_CREDITS + 2500);
+  equal(s.bayUsed, 0);
+  deepEqual(s.policies, []);
+  deepEqual(s.upgradeLevels, {});
+  deepEqual(s.claimedStipends, []);
+  ok(Object.values(s.resources).every(v => v === 0));
+  equal(s.board.length, CONTRACT_BOARD_SIZE);
+  deepEqual(s.stats, stats);
+  deepEqual(s.claimedAchievements, ['first_day']);
+  ok(s.discoveredMaterials.includes('basalt') && s.seenAlienTraits.includes('intelligent') && s.completedTemplates.includes('asteroid_c'));
+  ok(s.settings.reducedMotion && s.stats.introSeen);
+  const restored = reload(game);
+  equal(restored.state.prestigePerks.share_power, 1);
+  restored.startContract('asteroid_c', 42);
+  near(restored.site!.damageMult, 1.08 * 1.05 * 1.02);
+});
+
+test('pre-expansion v1 offer and active-site saves retain XP and default every new field', () => {
+  const game = new Game(new GameState());
+  game.startContract('ocean_world', 42, []);
+  const site = game.site!;
+  const raw = {
+    version: 1, credits: 12345, licenseXp: 1e8,
+    stats: { introSeen: true, endingSeen: true, contractsCompleted: 17 },
+    board: game.state.board.map(({ templateId, seed, targetName, noticeNumber, reasonKo }) =>
+      ({ templateId, seed, targetName, noticeNumber, reasonKo })),
+    activeSite: { templateId: site.template.id, seed: site.seed, tempK: 111, elapsedSec: 7, cleared: [], damaged: [], entities: [] }
+  };
+  const parsed = SaveSystem.parse(JSON.stringify(raw));
+  ok(parsed);
+  const restored = new Game(parsed);
+  equal(restored.licenseLevel, 12);
+  equal(restored.state.stats.maxLicenseLevel, 12);
+  equal(restored.site!.elapsedSec, 7);
+  equal(restored.site!.tempK, 111);
+  deepEqual(restored.site!.modifiers, []);
+  equal(restored.site!.bonusTargetSec, 0);
+  ok(parsed.board.every(o => o.modifiers.length === 0));
+  for (const key of ['maxChainDepth', 'criticalHits', 'aliensAbducted', 'slagDestroyed', 'maxPoliciesOwned'] as const)
+    equal(parsed.stats[key], 0);
+  deepEqual(parsed.policies, []);
+  deepEqual(parsed.claimedAchievements, []);
+  deepEqual(parsed.prestigePerks, {});
+  equal(parsed.prestigeShares, 0);
+});
+
+test('license 20 triggers a distinct multiverse ending after the level 12 ending and survives reload', () => {
+  const { game } = fixture();
+  game.state.stats.endingSeen = true;
+  game.state.licenseXp = getLicenseLevelDef(20).xpRequired - 1;
+  game.completeContract();
+  while (game.phase === 'receipt') game.confirmModal();
+  equal(game.phase, 'ending');
+  equal(game.state.endingTier, 20);
+  const restored = reload(game);
+  equal(restored.phase, 'ending');
+  restored.confirmEnding();
+  ok(restored.state.stats.multiverseEndingSeen);
+  equal(reload(restored).phase, 'board');
+});
+
+test('bulk medal claims preserve the current site, board, and queued promotion across reload', () => {
+  const game = new Game(new GameState());
+  game.confirmIntro();
+  const state = game.state, seeds = state.board.map(o => o.seed);
+  state.licenseXp = getLicenseLevelDef(2).xpRequired - 1;
+  state.stats.contractsCompleted = 1;
+  state.stats.voxelsDestroyed = 1000;
+  const earned = state.stats.totalCreditsEarned;
+  game.credits(10000, 'debug');
+  equal(state.stats.totalCreditsEarned, earned);
+  game.openModal('medals');
+  let claimEvents = 0;
+  game.bus.on('achievement:claimed', e => { claimEvents++; equal(e.ids.length, 2); });
+  ok(game.claimAllAchievements());
+  equal(game.claimAllAchievements(), false);
+  equal(claimEvents, 1);
+  equal(state.stats.totalCreditsEarned, earned + getLicenseLevelDef(2).promotionBonusCredits);
+  deepEqual(state.board.map(o => o.seed), seeds);
+  game.openModal(null);
+  equal(game.modal?.kind, 'promotion');
+  const loaded = reload(game);
+  equal(loaded.modal?.kind, 'promotion');
+  loaded.confirmModal();
+  equal(loaded.modal, null);
+  equal(loaded.phase, 'site');
+  deepEqual(loaded.state.board.map(o => o.seed), seeds);
+});
+
+test('a second spin-off awards only current-run shares after a save round trip', () => {
+  const game = new Game(new GameState());
+  game.setLicenseLevel(12);
+  game.state.stats.contractsCompleted = 100;
+  game.credits(1e12, 'contract');
+  ok(game.spinOff());
+  const loaded = reload(game), previousShares = loaded.state.prestigeShares;
+  loaded.setLicenseLevel(10);
+  ok(loaded.spinOff());
+  equal(loaded.state.prestigeShares - previousShares, 4);
+  equal(loaded.state.stats.contractsCompleted, 100);
+});
+
+test('dynamic slag placement and removal keep live telemetry totals in sync', () => {
+  const game = new Game(new GameState());
+  game.startContract('asteroid_c', 73);
+  const store = new UiStore(game), site = game.site!;
+  const checkCounts = () => {
+    store.refresh();
+    const snapshot = store.getState().site!;
+    equal(Object.values(snapshot.composition).reduce((a, b) => a + b, 0), snapshot.remainingVoxels);
+    return snapshot.composition.coprolite_slag ?? 0;
+  };
+  const before = checkCounts(), empty = site.grid.material.findIndex(code => code === 0);
+  ok(site.placeDynamicVoxel(empty, 'coprolite_slag'));
+  equal(checkCounts(), before + 1);
+  ok(applyDamage(site, empty, 1e10, source(site, 'pickaxe')).destroyed);
+  equal(checkCounts(), before);
+  store.dispose();
+});

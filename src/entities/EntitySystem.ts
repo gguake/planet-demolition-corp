@@ -1,0 +1,580 @@
+import {
+  MAX_ALIENS_PER_SITE, GLOBAL_BASE_STATS, getToolStat,
+  MAX_SPEECH_BUBBLES,
+  DYSON_HOVER_HEIGHT,
+  MAX_CHAIN_DEPTH,
+  requireToolStat,
+  ROBOT_SPEECH,
+  ROBOT_STUN_SEC,
+  SPEECH_BUBBLE_DURATION_SEC,
+  SPEECH_BUBBLE_MIN_INTERVAL_SEC,
+  speciesStackKey,
+} from '../data/index.ts';
+import type { AlienSpecies, CoolingSource, UpgradeLevels } from '../data/index.ts';
+import type { EntityKind, GameEvents } from '../core/EventBus.ts';
+import { baySlots, GameState } from '../core/GameState.ts';
+import type { SavedEntity } from '../core/GameState.ts';
+import { mulberry32 } from '../core/rng.ts';
+import type { Vec3 } from '../core/rng.ts';
+import type { ToolContext } from '../tools/actions/context.ts';
+import type { PickResult } from '../world/Picking.ts';
+import { distance, land, offset, settle } from '../world/Surface.ts';
+import type { SurfacePose } from '../world/Surface.ts';
+import type { Site } from '../world/Site.ts';
+import { FLAG_EXPOSED } from '../world/VoxelGrid.ts';
+import { behavior, blink, ignite, traitsOf, updateAlien } from './Alien.ts';
+import type { Alien } from './Alien.ts';
+import { updateRobot } from './Robot.ts';
+import type { Robot } from './Robot.ts';
+import { deviceAura, deviceCooling, deviceTool, isCoolingDevice, isDevice, pulseDevice } from './Device.ts';
+import type { Device, DeviceKind } from './Device.ts';
+import { detonate, triggerCharge } from './Charge.ts';
+import type { Charge, ChargeKind } from './Charge.ts';
+
+export interface EntityBase extends SurfacePose {
+  id: number;
+  kind: EntityKind;
+  scale: number;
+  lastSwing: number;
+  speakAt: number;
+}
+export type Entity = Alien | Robot | Device | Charge;
+export class EntitySystem {
+  readonly site: Site;
+  readonly state: GameState;
+  readonly rng: () => number;
+  private actors = new Map<number, Entity>();
+  private sequence = 0;
+  private recentLines = new Map<string, number>();
+  private speechExpires: number[] = [];
+  robotSpeed = 1;
+  robotsDisabled = false;
+  constructor(site: Site, state: GameState, skipNativeSpawn = false) {
+    this.site = site;
+    this.state = state;
+    this.rng = mulberry32(site.seed ^ 0xdecaf);
+    site.localYield = i => this.localYield(site.grid.worldOf(i));
+    site.auditDamage = i => this.auditAt(site.grid.worldOf(i));
+    if (!skipNativeSpawn && site.species)
+      for (const pos of site.meta.nativeSpawns) this.spawnAlien(site.species, 'native', pos);
+  }
+  get levels() {
+    return this.state.upgradeLevels;
+  }
+  all() {
+    return [...this.actors.values()];
+  }
+  get(id: number) {
+    return this.actors.get(id);
+  }
+  aliens() {
+    return this.all().filter((e): e is Alien => e.kind === 'alien');
+  }
+  count(kind: EntityKind) {
+    let n = 0;
+    for (const e of this.actors.values()) if (e.kind === kind) n++;
+    return n;
+  }
+  aliensInSphere(p: Vec3, r: number) {
+    return this.aliens().filter((e) => distance(p, e.pos) <= r);
+  }
+  private auditAt(pos: Vec3) {
+    let factor = 1;
+    for (const a of this.aliens()) {
+      const b = behavior(a, 'clerk');
+      if (a.origin === 'native' && b && a.stunnedUntil <= this.site.elapsedSec && distance(pos, a.pos) <= b.auraRadius) {
+        factor = Math.min(factor, b.nativeAuditTaxMult);
+        this.say(a, ['쾅. 반려. 사전 신고 미제출.', '서류 미비. 타격 30% 감액.']);
+      }
+    }
+    return factor;
+  }
+  // The leech catalog supplies its bonus chance but has no local range.
+  private static readonly leechYieldRadius = 4;
+  private localYield(pos: Vec3) {
+    let duplicate = 0, bonus = 0;
+    for (const a of this.aliens()) {
+      if (a.origin !== 'deployed' || a.swellUntil) continue;
+      const quantum = behavior(a, 'quantum'), leech = behavior(a, 'leech');
+      if (quantum && distance(pos, a.pos) <= quantum.blinkRadius) duplicate += quantum.duplicateOreChance;
+      if (leech && distance(pos, a.pos) <= EntitySystem.leechYieldRadius) bonus += leech.bonusExoticChance;
+    }
+    const units = duplicate > 0 && this.rng() < Math.min(1, duplicate) ? 2 : 1;
+    return { credits: units * (1 + bonus), units };
+  }
+  chronoSpeed(pos: Vec3) {
+    let slow = 1, boost = 1;
+    for (const a of this.aliens()) {
+      const b = behavior(a, 'chrono');
+      if (!b || a.stunnedUntil > this.site.elapsedSec || distance(pos, a.pos) > b.auraRadius) continue;
+      if (a.origin === 'native') slow = Math.min(slow, b.nativeSlowFactor);
+      else boost = Math.max(boost, b.deployedSpeedBoost);
+    }
+    return slow * boost;
+  }
+  clerkBonuses() {
+    let xp = 0, reward = 0;
+    for (const a of this.aliens()) {
+      const b = behavior(a, 'clerk');
+      if (!b || a.origin !== 'deployed' || a.swellUntil) continue;
+      xp = Math.min(b.maxXpBonus, xp + b.xpBonusPerUnit);
+      reward = Math.min(b.maxRewardBonus, reward + b.rewardBonusPerUnit);
+    }
+    return { xp, reward };
+  }
+  private base(index: number, pos: Vec3): EntityBase {
+    return {
+      id: ++this.sequence,
+      kind: 'robot',
+      pos: { ...pos },
+      up: { x: 0, y: 1, z: 0 },
+      supportIndex: index,
+      scale: 1,
+      movement: 0,
+      moving: false,
+      stepTarget: -1,
+      stepFrom: { ...pos },
+      stepTo: { ...pos },
+      stepUpFrom: { x: 0, y: 1, z: 0 },
+      stepUpTo: { x: 0, y: 1, z: 0 },
+      stepProgress: 0,
+      lastSupport: -1,
+      facing: { x: 0, y: 0, z: 1 },
+      lastSwing: -100,
+      speakAt: 0,
+    };
+  }
+  private add(e: Entity) {
+    this.actors.set(e.id, e);
+    if (e.kind === 'alien' && e.origin === 'deployed' && behavior(e, 'clerk')) this.site.hasDeployedCrab = true;
+    this.site.bus.emit('entity:spawned', { id: e.id, kind: e.kind });
+    return e.id;
+  }
+  remove(e: Entity, reason: GameEvents['entity:removed']['reason']) {
+    if (!this.actors.delete(e.id)) return;
+    if (e.kind === 'alien' && e.origin === 'native' && reason === 'killed') {
+      const hoarder = behavior(e, 'hoarder');
+      if (hoarder) this.bounty(hoarder.killBounty);
+    }
+    if (e.kind === 'alien' && e.origin === 'deployed' && behavior(e, 'clerk'))
+      this.site.hasDeployedCrab = this.clerkBonuses().xp > 0;
+    if (isCoolingDevice(e.kind) || e.kind === 'alien') this.refreshAuras();
+    this.site.bus.emit('entity:removed', {
+      id: e.id,
+      kind: e.kind,
+      reason,
+      pos: { ...e.pos },
+      colorHex: e.kind === 'alien' ? e.traits[0].colorHex : undefined,
+    });
+  }
+  say(e: EntityBase, lines: readonly string[]) {
+    const t = this.site.elapsedSec;
+    if (t < e.speakAt) return;
+    this.speechExpires = this.speechExpires.filter((exp) => exp > t);
+    if (this.speechExpires.length >= MAX_SPEECH_BUBBLES) return;
+    const available = lines.filter(line => (this.recentLines.get(line) ?? -Infinity) + 3 <= t);
+    if (!available.length) return;
+    const textKo = available[Math.floor(this.rng() * available.length)];
+    this.recentLines.set(textKo, t);
+    this.speechExpires.push(t + SPEECH_BUBBLE_DURATION_SEC);
+    e.speakAt = t + SPEECH_BUBBLE_MIN_INTERVAL_SEC + this.rng() * SPEECH_BUBBLE_DURATION_SEC;
+    this.site.bus.emit('speech', { entityId: e.id, textKo });
+  }
+  spawnRobot(p: PickResult) {
+    if (this.count('robot') >= requireToolStat('slave_robot', 'maxUnits', this.levels)) return null;
+    const e: Robot = {
+      ...this.base(p.index, p.point),
+      kind: 'robot',
+      nextSwing: this.site.elapsedSec + requireToolStat('slave_robot', 'swingIntervalSec', this.levels),
+      stunnedUntil: 0,
+      target: -1,
+    };
+    land(this.site, e, p.index);
+    this.add(e);
+    this.say(e, ROBOT_SPEECH.deployed);
+    return e.id;
+  }
+  spawnDevice(kind: DeviceKind, p: PickResult) {
+    if (this.site.grid.isEmpty(p.index) || this.count(kind) >= requireToolStat(deviceTool(kind), 'maxUnits', this.levels)) return null;
+    const e: Device = { ...this.base(p.index, p.point), kind };
+    const interval = getToolStat(deviceTool(kind), 'pulseIntervalSec', this.levels);
+    if (interval) e.nextPulse = this.site.elapsedSec + interval;
+    e.up = { ...p.normal };
+    e.pos = offset(this.site.grid.worldOf(p.index), e.up, kind === 'dyson_cooler' ? 0.5 + DYSON_HOVER_HEIGHT : 0.5);
+    this.add(e);
+    this.refreshAuras();
+    return e.id;
+  }
+  armCharge(kind: ChargeKind, p: PickResult) {
+    if (this.count(kind) >= requireToolStat(kind, 'maxArmed', this.levels)) return null;
+    const pos = offset(this.site.grid.worldOf(p.index), p.normal, 1);
+    return this.add({
+      ...this.base(p.index, pos),
+      kind,
+      up: { ...p.normal },
+      detonateAt: this.site.elapsedSec + requireToolStat(kind, 'fuseSec', this.levels),
+      chainDepth: 0,
+    });
+  }
+  spawnAlien(species: AlienSpecies, origin: Alien['origin'], pos: Vec3) {
+    if (this.count('alien') >= MAX_ALIENS_PER_SITE) return null;
+    const cap = GLOBAL_BASE_STATS.bayCapacity + this.site.buffs.policyStats.deployedCapAdd;
+    if (origin === 'deployed' && this.aliens().filter(a => a.origin === 'deployed').length >= cap) return null;
+    const g = this.site.grid;
+    let i = g.voxelAtWorld(pos.x, pos.y, pos.z);
+    if (!(g.flags[i] & FLAG_EXPOSED)) i = g.nearestExposed(pos, () => true, g.size * 2);
+    if (i < 0) return null;
+    const traits = traitsOf(species),
+      baseSize = Math.max(...traits.map((t) => t.stats.sizeVoxels)),
+      maxHp = Math.max(...traits.map((t) => t.stats.hp));
+    const e: Alien = {
+      ...this.base(i, pos),
+      kind: 'alien',
+      species,
+      origin,
+      traits,
+      scale: baseSize,
+      baseSize,
+      hp: maxHp,
+      maxHp,
+      stunnedUntil: 0,
+      hurtAt: -100,
+      speed: traits.reduce((n, t) => n + t.stats.moveSpeed, 0) / traits.length,
+      meals: 0,
+      prey: -1,
+      eatSince: 0,
+      frenzyUntil: 0,
+      swellUntil: 0,
+      fleeUntil: 0,
+      fleeFrom: { ...pos },
+      fleeTarget: -1,
+      bites: 0,
+      chainDepth: 0,
+      target: -1,
+      next: {},
+      home: g.worldOf(i),
+    };
+    const eff = origin === 'deployed' ? requireToolStat('abduction_beam', 'efficiencyMult', this.levels) * this.site.buffs.policyStats.alienEffMult : 1;
+    const divider = behavior(e, 'divider');
+    if (divider) e.next.divider = this.site.elapsedSec + divider.mitosisIntervalSec / eff;
+    const thumper = behavior(e, 'thumper');
+    if (thumper) e.next.thumper = this.site.elapsedSec + thumper.thumpIntervalSec;
+    for (const trait of traits)
+      if (!this.state.seenAlienTraits.includes(trait.id)) this.state.seenAlienTraits.push(trait.id);
+    land(this.site, e, i);
+    this.add(e);
+    if (origin === 'deployed') this.say(e, traits[0].speech.deployed);
+    return e.id;
+  }
+  bounty(base: number) {
+    const delta = base * this.site.template.siteCostMult;
+    this.state.credits += delta;
+    this.site.bus.emit('credits:changed', { credits: this.state.credits, delta, reason: 'bounty' });
+  }
+  bayChanged() {
+    this.site.bus.emit('bay:changed', { used: this.state.bayUsed, capacity: this.state.bayCapacity });
+  }
+  get freeBerths() {
+    const reserved = this.aliens().reduce((sum, e) => sum + (e.origin === 'deployed' ? baySlots(e.species) : 0), 0);
+    return this.state.bayCapacity - this.state.bayUsed - reserved;
+  }
+  abduct(p: Vec3, r: number) {
+    let changed = false;
+    for (const a of this.aliensInSphere(p, r)) {
+      if (
+        a.swellUntil ||
+        (a.origin === 'native' && baySlots(a.species) > this.freeBerths) ||
+        !this.state.addToBay(a.species)
+      )
+        continue;
+      this.say(a, a.traits[0].speech.abducted);
+      if (a.origin === 'native') {
+        this.state.stats.aliensAbducted++;
+        this.bounty(a.traits[0].stats.captureBounty);
+      }
+      this.site.tally.abducted++;
+      this.remove(a, 'abducted');
+      changed = true;
+    }
+    if (changed) this.bayChanged();
+    return changed;
+  }
+  deploy(key: string | null, pos: Vec3) {
+    const stack = this.state.bayStack(key);
+    if (!stack) return false;
+    const names = traitsOf({ ...stack, fullNameKo: '' }).map((t) => t.epithetKo);
+    const id = this.spawnAlien({ ...stack, fullNameKo: stack.nameKo + ' (' + names.join('·') + ')' }, 'deployed', pos);
+    if (id === null) return false;
+    if (--stack.count === 0) delete this.state.bay[speciesStackKey(stack.primary, stack.secondary)];
+    this.bayChanged();
+    return true;
+  }
+  coolingSources(levels: UpgradeLevels = this.levels, ambient = this.site.ambientTempK) {
+    const result: CoolingSource[] = [];
+    for (const e of this.actors.values()) {
+      if (isDevice(e) && isCoolingDevice(e.kind)) result.push(deviceCooling(e, levels));
+      if (e.kind === 'alien' && !e.swellUntil) {
+        const eff = e.origin === 'deployed' ? requireToolStat('abduction_beam', 'efficiencyMult', levels) * this.site.buffs.policyStats.alienEffMult : 1;
+        const b = behavior(e, 'cooler');
+        if (b)
+          result.push({
+            coolingKps: (b.coolingKps + ambient * b.coolingPctOfAmbient) * eff,
+            floorTempK: b.floorTempK,
+          });
+        const frost = behavior(e, 'frost_aura');
+        if (frost) result.push({ coolingKps: frost.coolingKps * eff, floorTempK: frost.floorTempK });
+        const melter = behavior(e, 'melter');
+        if (melter && e.origin === 'native') result.push({ coolingKps: -melter.heatingKps, floorTempK: 0 });
+      }
+    }
+    const { policyStats, prestigeStats } = this.site.buffs;
+    for (const source of result) {
+      if (source.coolingKps <= 0) continue;
+      source.coolingKps *= policyStats.coolingMult * prestigeStats.coolingMult;
+      source.floorTempK *= policyStats.freezeFloorMult;
+    }
+    return result;
+  }
+  auraEmitters(levels: UpgradeLevels = this.levels) {
+    const out = this.all()
+      .filter((e): e is Device => isCoolingDevice(e.kind))
+      .map((e) => deviceAura(e, levels));
+    for (const a of this.aliens()) {
+      if (a.swellUntil) continue;
+      const frost = behavior(a, 'frost_aura');
+      if (!frost) continue;
+      const deployed = a.origin === 'deployed';
+      const eff = deployed ? requireToolStat('abduction_beam', 'efficiencyMult', levels) * this.site.buffs.policyStats.alienEffMult : 1;
+      out.push({
+        pos: { ...a.pos },
+        radius: frost.auraRadius * eff,
+        factor: deployed ? frost.deployedAuraTempFactor : frost.auraTempFactor,
+      });
+    }
+    return out;
+  }
+  refreshAuras() {
+    this.site.thermal.setEmitters(this.auraEmitters());
+  }
+  hit(e: Entity, power: number, depth = 0, triggerBombs = true, minAlienFrac = 0) {
+    if (e.kind === 'alien') {
+      if (ignite(this, e, Math.min(MAX_CHAIN_DEPTH, depth + 1))) return;
+      const dmg = Math.max(power, e.maxHp * minAlienFrac);
+      e.hp -= dmg;
+      e.hurtAt = this.site.elapsedSec;
+      if (e.hp <= 0) {
+        this.remove(e, 'killed');
+      } else {
+        const t = this.site.elapsedSec;
+        e.fleeUntil = t + 4.5;
+        e.fleeFrom = { ...e.pos };
+        if (e.origin === 'native' && behavior(e, 'quantum')) blink(this, e);
+        e.fleeTarget = -1;
+        e.target = -1;
+        e.prey = -1;
+        for (const other of this.aliensInSphere(e.pos, 2.6)) {
+          if (other.id !== e.id && other.origin === 'native' && !other.swellUntil) {
+            other.fleeUntil = Math.max(other.fleeUntil, t + 3);
+            other.fleeFrom = { ...e.pos };
+            other.fleeTarget = -1;
+          }
+        }
+        this.site.bus.emit('entity:damaged', {
+          id: e.id,
+          kind: 'alien',
+          pos: { ...e.pos },
+          up: { ...e.up },
+          hpRatio: e.hp / e.maxHp,
+          colorHex: e.traits[0].colorHex,
+        });
+        e.speakAt = Math.min(e.speakAt, t);
+        this.say(e, ['아야! 사람 잡네!', '작업 구역 위반으로 신고할 거야!', '공구로 생물 치지 마세요!', '살려 주세요! 민원 넣을 거야!']);
+      }
+    } else if ((e.kind === 'bomb' || e.kind === 'cryo_bomb') && triggerBombs) triggerCharge(this, e, depth);
+  }
+  recordChain(depth: number) {
+    this.site.tally.maxChainDepth = Math.max(this.site.tally.maxChainDepth, depth);
+    if (depth > this.state.stats.maxChainDepth) {
+      this.state.stats.maxChainDepth = depth;
+      this.site.bus.emit('chain:record', { depth });
+    }
+  }
+  shockwave(center: Vec3, radius: number, power: number, depth: number, kind: GameEvents['explosion']['kind']) {
+    this.recordChain(depth);
+    const minAlienFrac = kind === 'cryo' ? 0.65 : 1;
+    for (const e of this.all()) {
+      const reach = e.kind === 'alien' ? radius + 0.85 : radius;
+      if (distance(center, e.pos) <= reach) {
+        if (e.kind === 'robot') e.stunnedUntil = this.site.elapsedSec + ROBOT_STUN_SEC;
+        else this.hit(e, power, depth, true, minAlienFrac);
+      }
+    }
+    this.site.bus.emit('explosion', { ...center, radius, kind, chainDepth: depth });
+  }
+  update(_context: ToolContext, dt: number) {
+    for (const e of this.all()) {
+      if (!this.actors.has(e.id)) continue;
+      e.moving = false;
+      if (e.kind === 'bomb' || e.kind === 'cryo_bomb') {
+        if (this.site.elapsedSec + 1e-9 >= e.detonateAt || (!e.chainDepth && this.site.grid.isEmpty(e.supportIndex)))
+          detonate(this, e);
+        else {
+          const left = e.detonateAt - this.site.elapsedSec;
+          // Half-second fuse marks are measured on the simulation clock.
+          if (Math.ceil(left * 2) !== Math.ceil((left + dt) * 2))
+            this.site.bus.emit('charge:beep', { id: e.id, remainingSec: left });
+        }
+      } else if (e.kind === 'robot' || e.kind === 'alien') {
+        settle(this.site, e, dt);
+        if (e.kind === 'robot') updateRobot(this, e, dt);
+        else updateAlien(this, e, dt);
+      } else if (isDevice(e)) {
+        settle(this.site, e, Infinity, e.kind === 'dyson_cooler' ? DYSON_HOVER_HEIGHT : 0);
+        pulseDevice(this, e);
+      }
+    }
+    let bonusSum = 0,
+      bonusCap = 0;
+    for (const a of this.aliens()) {
+      if (a.origin !== 'deployed' || a.swellUntil) continue;
+      const hoarder = behavior(a, 'hoarder');
+      if (hoarder) {
+        bonusSum += hoarder.creditBonusPerUnit;
+        bonusCap = Math.max(bonusCap, hoarder.maxCreditBonus);
+      }
+    }
+    this.site.alienCreditMult = 1 + Math.min(bonusCap, bonusSum);
+    this.refreshAuras();
+  }
+  recallAll() {
+    for (const e of this.all()) {
+      if (e.kind === 'alien' && e.origin === 'deployed' && !e.swellUntil) this.state.addToBay(e.species);
+      this.remove(e, 'recalled');
+    }
+    this.bayChanged();
+  }
+  serialize(): SavedEntity[] {
+    const out: SavedEntity[] = [];
+    for (const e of this.actors.values()) {
+      if (e.kind === 'robot') {
+        out.push({ kind: 'robot', pos: { ...e.pos }, supportIndex: e.supportIndex, stunnedUntil: e.stunnedUntil });
+      } else if (isDevice(e)) {
+        out.push({ kind: e.kind, pos: { ...e.pos }, up: { ...e.up }, supportIndex: e.supportIndex, nextPulse: e.nextPulse });
+      } else if (e.kind === 'bomb' || e.kind === 'cryo_bomb') {
+        out.push({
+          kind: e.kind,
+          pos: { ...e.pos },
+          supportIndex: e.supportIndex,
+          detonateAt: e.detonateAt,
+          chainDepth: e.chainDepth,
+        });
+      } else if (e.kind === 'alien') {
+        out.push({
+          kind: 'alien',
+          species: e.species,
+          origin: e.origin,
+          pos: { ...e.pos },
+          supportIndex: e.supportIndex,
+          hp: e.hp,
+          maxHp: e.maxHp,
+          stunnedUntil: e.stunnedUntil, next: { ...e.next },
+          meals: e.meals,
+          scale: e.scale,
+          swellUntil: e.swellUntil,
+          chainDepth: e.chainDepth,
+          home: { ...e.home },
+        });
+      }
+    }
+    return out;
+  }
+  restore(saved: readonly SavedEntity[]) {
+    const g = this.site.grid;
+    for (const raw of saved) {
+      const idx =
+        raw.supportIndex >= 0 && raw.supportIndex < g.material.length && !g.isEmpty(raw.supportIndex)
+          ? raw.supportIndex
+          : -1;
+      if (raw.kind === 'robot') {
+        const e: Robot = {
+          ...this.base(idx, raw.pos),
+          kind: 'robot',
+          nextSwing: this.site.elapsedSec + requireToolStat('slave_robot', 'swingIntervalSec', this.levels),
+          stunnedUntil: raw.stunnedUntil,
+          target: -1,
+        };
+        if (idx >= 0) land(this.site, e, idx);
+        else settle(this.site, e, Infinity);
+        this.add(e);
+      } else if (isDevice(raw)) {
+        const e: Device = { ...this.base(idx, raw.pos), kind: raw.kind, nextPulse: raw.nextPulse };
+        const hover = raw.kind === 'dyson_cooler' ? DYSON_HOVER_HEIGHT : 0;
+        if (idx >= 0 && raw.up) e.up = { ...raw.up };
+        else if (idx >= 0) land(this.site, e, idx, hover);
+        else settle(this.site, e, Infinity, hover);
+        this.add(e);
+      } else if (raw.kind === 'bomb' || raw.kind === 'cryo_bomb') {
+        const e: Charge = {
+          ...this.base(idx, raw.pos),
+          kind: raw.kind,
+          detonateAt: raw.detonateAt,
+          chainDepth: raw.chainDepth,
+        };
+        if (idx >= 0) land(this.site, e, idx, 0.5);
+        this.add(e);
+      } else if (raw.kind === 'alien') {
+        const traits = traitsOf(raw.species),
+          baseSize = Math.max(...traits.map((t) => t.stats.sizeVoxels));
+        const e: Alien = {
+          ...this.base(idx, raw.pos),
+          kind: 'alien',
+          species: raw.species,
+          origin: raw.origin,
+          traits,
+          scale: raw.scale || baseSize,
+          baseSize,
+          hp: raw.hp,
+          maxHp: Math.max(raw.maxHp, raw.hp),
+          stunnedUntil: raw.stunnedUntil ?? 0,
+          hurtAt: -100,
+          speed: traits.reduce((n, t) => n + t.stats.moveSpeed, 0) / traits.length,
+          meals: raw.meals,
+          prey: -1,
+          eatSince: 0,
+          frenzyUntil: 0,
+          swellUntil: raw.swellUntil,
+          fleeUntil: 0,
+          fleeFrom: { ...raw.pos },
+          fleeTarget: -1,
+          bites: 0,
+          chainDepth: raw.chainDepth,
+          target: -1,
+          next: {},
+          home: { ...raw.home },
+        };
+        const eff = raw.origin === 'deployed' ? requireToolStat('abduction_beam', 'efficiencyMult', this.levels) * this.site.buffs.policyStats.alienEffMult : 1;
+        const divider = behavior(e, 'divider');
+        if (divider) e.next.divider = this.site.elapsedSec + divider.mitosisIntervalSec / eff;
+        const miner = behavior(e, 'miner');
+        if (miner) e.next.miner = this.site.elapsedSec + miner.swingIntervalSec;
+        const eater = behavior(e, 'rock_eater');
+        if (eater) e.next.rock_eater = e.next.nibble = this.site.elapsedSec + eater.biteIntervalSec;
+        const thumper = behavior(e, 'thumper');
+        if (thumper) e.next.thumper = this.site.elapsedSec + thumper.thumpIntervalSec;
+        Object.assign(e.next, raw.next);
+        for (const trait of traits)
+          if (!this.state.seenAlienTraits.includes(trait.id)) this.state.seenAlienTraits.push(trait.id);
+        if (raw.origin === 'deployed' && !raw.swellUntil) {
+          const key = speciesStackKey(raw.species.primary, raw.species.secondary);
+          const stack = this.state.bay[key];
+          if (stack && stack.count > 0 && --stack.count === 0) delete this.state.bay[key];
+        }
+        if (idx >= 0) land(this.site, e, idx);
+        else settle(this.site, e, Infinity);
+        this.add(e);
+      }
+    }
+    this.refreshAuras();
+    this.site.thermal.freezePass();
+  }
+}

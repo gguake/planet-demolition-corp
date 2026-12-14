@@ -1,0 +1,21 @@
+{
+  "name": "planet-demolition-corp",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "행성철거공사 (Planetary Demolition Corp.) — 은하계 초공간 우회도로 철거 현장 복셀 클리커",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "three": "^0.172.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.172.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2",
+    "vite-plugin-singlefile": "^2.3.4"
+  }
+}
