@@ -30,6 +30,7 @@ export class VoxelGrid {
   readonly flags: Uint8Array;
   readonly flashUntil: Float32Array;
   readonly colorOverride: Uint32Array;
+  revision = 0;
   private count = 0;
   private materialCounts = new Uint32Array(MATERIALS.length + 1);
   countMaterial(id: MaterialId) {
@@ -55,6 +56,7 @@ export class VoxelGrid {
     };
   }
   markChanged(index: number) {
+    this.revision++;
     for (const fn of this.watchers) fn(index);
   }
   index(i: number, j: number, k: number) {

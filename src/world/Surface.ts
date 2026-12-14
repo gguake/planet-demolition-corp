@@ -2,6 +2,7 @@ import type { Vec3 } from '../core/rng.ts';
 import { SURFACE_FALL_SPEED } from '../data/index.ts';
 import type { Site } from './Site.ts';
 import { FLAG_EXPOSED, FLAG_FROZEN } from './VoxelGrid.ts';
+import type { VoxelGrid } from './VoxelGrid.ts';
 
 export const distance = (a: Vec3, b: Vec3) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 export function direction(a: Vec3, b: Vec3): Vec3 {
@@ -23,8 +24,19 @@ function tangentDirection(from: Vec3, to: Vec3, normal: Vec3, fallback: Vec3): V
   return normalize3(dx - dot * normal.x, dy - dot * normal.y, dz - dot * normal.z, fallback);
 }
 function lerpUnit(a: Vec3, b: Vec3, t: number): Vec3 {
+  const dot = a.x * b.x + a.y * b.y + a.z * b.z;
+  if (dot < -0.995) {
+    const px = Math.abs(a.x) < 0.9 ? 1 : 0;
+    const py = Math.abs(a.x) < 0.9 ? 0 : 1;
+    const ortho = normalize3(-a.z * py, a.z * px, a.x * py - a.y * px, { x: 0, y: 1, z: 0 });
+    const angle = Math.PI * t;
+    const c = Math.cos(angle),
+      s = Math.sin(angle);
+    return normalize3(a.x * c + ortho.x * s, a.y * c + ortho.y * s, a.z * c + ortho.z * s, b);
+  }
   return normalize3(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t, b);
 }
+export type SettleState = 'grounded' | 'falling' | 'stranded';
 export interface SurfacePose {
   pos: Vec3;
   up: Vec3;
@@ -40,6 +52,10 @@ export interface SurfacePose {
   lastSupport: number;
   facing: Vec3;
 }
+export interface SurfacePath {
+  target: number;
+  steps: number[];
+}
 export const cubeSupport = (u: Vec3) => 0.5 * (Math.abs(u.x) + Math.abs(u.y) + Math.abs(u.z));
 export function land(s: Site, e: SurfacePose, index: number, hover = 0) {
   const p = s.grid.worldOf(index);
@@ -53,42 +69,147 @@ export function land(s: Site, e: SurfacePose, index: number, hover = 0) {
   e.stepUpFrom = { ...e.up };
   e.stepUpTo = { ...e.up };
 }
-export function settle(s: Site, e: SurfacePose, dt: number, hover = 0) {
-  if (!s.grid.isEmpty(e.supportIndex)) return;
-  if (e.stepTarget >= 0 && !s.grid.isEmpty(e.stepTarget)) return;
+export function settle(s: Site, e: SurfacePose, dt: number, hover = 0): SettleState {
+  if (e.supportIndex >= 0 && !s.grid.isEmpty(e.supportIndex)) return 'grounded';
+  if (e.stepTarget >= 0 && !s.grid.isEmpty(e.stepTarget)) return 'grounded';
   e.stepTarget = -1;
   e.stepProgress = 0;
   const g = s.grid,
     center = s.gravityCenterAt(e.pos),
     inward = direction(e.pos, center);
-  let i = g.voxelAtWorld(e.pos.x, e.pos.y, e.pos.z);
   // Scan along local gravity. Keep the last position when there is no landing surface.
   const limit = distance(center, e.pos);
   for (let n = 0; n <= Math.ceil(limit * 2); n++) {
     const p = offset(e.pos, inward, Math.min(limit, n / 2));
-    i = g.voxelAtWorld(p.x, p.y, p.z);
-    if (!g.isEmpty(i)) {
+    const i = g.voxelAtWorld(p.x, p.y, p.z);
+    if (i >= 0 && !g.isEmpty(i)) {
       const support = g.worldOf(i);
       const travel = Math.max(0, distance(e.pos, support) - cubeSupport(direction(center, support)) - hover);
-      if (travel <= SURFACE_FALL_SPEED * dt) land(s, e, i, hover);
-      else {
-        e.pos = offset(e.pos, inward, SURFACE_FALL_SPEED * dt);
-        e.supportIndex = -1;
+      if (travel <= SURFACE_FALL_SPEED * dt) {
+        land(s, e, i, hover);
+        return 'grounded';
       }
-      return;
+      e.pos = offset(e.pos, inward, SURFACE_FALL_SPEED * dt);
+      e.supportIndex = -1;
+      return 'falling';
     }
   }
   e.supportIndex = -1;
+  return 'stranded';
 }
 export function minable(s: Site, i: number) {
-  return !!(s.grid.flags[i] & FLAG_FROZEN);
+  return i >= 0 && i < s.grid.flags.length && !!(s.grid.flags[i] & FLAG_FROZEN);
 }
+export function isExposed(s: Site, i: number) {
+  return i >= 0 && i < s.grid.flags.length && !!(s.grid.flags[i] & FLAG_EXPOSED);
+}
+export function isAdjacent26(g: VoxelGrid, a: number, b: number) {
+  if (a < 0 || b < 0 || a === b || a >= g.material.length || b >= g.material.length) return false;
+  const ca = g.coords(a),
+    cb = g.coords(b);
+  return Math.abs(ca.i - cb.i) <= 1 && Math.abs(ca.j - cb.j) <= 1 && Math.abs(ca.k - cb.k) <= 1;
+}
+
+let bfsVisited = new Uint32Array(0);
+let bfsParent = new Int32Array(0);
+let bfsQueue = new Int32Array(0);
+let bfsStamp = 0;
+
+function ensureBfsBuffers(len: number) {
+  if (bfsVisited.length < len) {
+    bfsVisited = new Uint32Array(len);
+    bfsParent = new Int32Array(len);
+    bfsQueue = new Int32Array(len);
+    bfsStamp = 0;
+  }
+  if (++bfsStamp === 0) {
+    bfsVisited.fill(0);
+    bfsStamp = 1;
+  }
+}
+
+export function findReachableTarget(
+  s: Site,
+  start: number,
+  predicate: (index: number) => boolean,
+): SurfacePath | null {
+  const g = s.grid;
+  if (start < 0 || start >= g.material.length || g.isEmpty(start)) return null;
+  if (predicate(start)) return { target: start, steps: [] };
+  ensureBfsBuffers(g.material.length);
+  const stamp = bfsStamp;
+  const n = g.size;
+  const n2 = n * n;
+  const flags = g.flags;
+  bfsVisited[start] = stamp;
+  bfsParent[start] = -1;
+  bfsQueue[0] = start;
+  let head = 0,
+    tail = 1;
+  let bestTarget = -1,
+    bestDist2 = Infinity;
+  const startCoords = g.coords(start);
+
+  while (head < tail && bestTarget < 0) {
+    const waveEnd = tail;
+    for (; head < waveEnd; head++) {
+      const cur = bfsQueue[head];
+      const row = Math.floor(cur / n);
+      const ci = cur % n,
+        cj = row % n,
+        ck = Math.floor(row / n);
+      const iMin = ci > 0 ? ci - 1 : 0,
+        iMax = ci + 1 < n ? ci + 1 : n - 1;
+      const jMin = cj > 0 ? cj - 1 : 0,
+        jMax = cj + 1 < n ? cj + 1 : n - 1;
+      const kMin = ck > 0 ? ck - 1 : 0,
+        kMax = ck + 1 < n ? ck + 1 : n - 1;
+      for (let kk = kMin; kk <= kMax; kk++) {
+        const kOff = kk * n2;
+        for (let jj = jMin; jj <= jMax; jj++) {
+          const jkOff = kOff + jj * n;
+          for (let ii = iMin; ii <= iMax; ii++) {
+            const next = ii + jkOff;
+            if (bfsVisited[next] === stamp || !(flags[next] & FLAG_EXPOSED)) continue;
+            bfsVisited[next] = stamp;
+            bfsParent[next] = cur;
+            if (predicate(next)) {
+              const di = ii - startCoords.i,
+                dj = jj - startCoords.j,
+                dk = kk - startCoords.k;
+              const d2 = di * di + dj * dj + dk * dk;
+              if (d2 < bestDist2) {
+                bestDist2 = d2;
+                bestTarget = next;
+              }
+            } else if (bestTarget < 0) {
+              bfsQueue[tail++] = next;
+            }
+          }
+        }
+      }
+    }
+  }
+  if (bestTarget < 0) return null;
+  const steps: number[] = [];
+  for (let cur = bestTarget; cur !== start && cur >= 0; cur = bfsParent[cur]) steps.push(cur);
+  steps.reverse();
+  return { target: bestTarget, steps };
+}
+
 function advanceStep(s: Site, e: SurfacePose, speed: number, dt: number) {
-  e.stepProgress = Math.min(1, e.stepProgress + speed * dt);
+  const span = distance(e.stepFrom, e.stepTo);
+  const longHop = span > 1.85;
+  const rate = longHop ? speed / span : speed;
+  e.stepProgress = Math.min(1, e.stepProgress + rate * dt);
   const k = e.stepProgress;
   const smooth = k * k * (3 - 2 * k);
   e.up = lerpUnit(e.stepUpFrom, e.stepUpTo, smooth);
-  const hop = 0.22 * Math.sin(k * Math.PI);
+  const align = Math.max(
+    0,
+    e.stepUpFrom.x * e.stepUpTo.x + e.stepUpFrom.y * e.stepUpTo.y + e.stepUpFrom.z * e.stepUpTo.z,
+  );
+  const hop = (longHop ? Math.min(1.2, 0.18 * span) * align : 0.22) * Math.sin(k * Math.PI);
   e.pos = {
     x: e.stepFrom.x + (e.stepTo.x - e.stepFrom.x) * smooth + e.up.x * hop,
     y: e.stepFrom.y + (e.stepTo.y - e.stepFrom.y) * smooth + e.up.y * hop,
@@ -103,6 +224,36 @@ function advanceStep(s: Site, e: SurfacePose, speed: number, dt: number) {
   }
   e.movement = e.stepProgress;
   return false;
+}
+function beginStep(s: Site, e: SurfacePose, dest: number, speed: number, dt: number, airborne = false) {
+  const destCenter = s.grid.worldOf(dest);
+  const destUp = direction(s.gravityCenterAt(destCenter), destCenter);
+  if (airborne) e.supportIndex = -1;
+  e.stepTarget = dest;
+  e.stepProgress = 0;
+  e.stepFrom = { ...e.pos };
+  e.stepUpFrom = { ...e.up };
+  e.stepUpTo = destUp;
+  e.stepTo = offset(destCenter, destUp, cubeSupport(destUp));
+  e.facing = tangentDirection(e.stepFrom, e.stepTo, e.up, e.facing);
+  return advanceStep(s, e, speed, dt);
+}
+export function continueStep(s: Site, e: SurfacePose, speed: number, dt: number): 'stepping' | 'arrived' | 'idle' {
+  if (e.stepTarget < 0) return 'idle';
+  if (s.grid.isEmpty(e.stepTarget)) {
+    e.stepTarget = -1;
+    e.stepProgress = 0;
+    e.movement = 0;
+    return 'idle';
+  }
+  return advanceStep(s, e, speed, dt) ? 'arrived' : 'stepping';
+}
+export function stepTo(s: Site, e: SurfacePose, dest: number, speed: number, dt: number, airborne = false) {
+  if (dest < 0 || dest >= s.grid.material.length || s.grid.isEmpty(dest)) {
+    e.movement = 0;
+    return false;
+  }
+  return beginStep(s, e, dest, speed, dt, airborne);
 }
 export function walk(s: Site, e: SurfacePose, target: number, speed: number, dt: number, rng: () => number) {
   const g = s.grid;
@@ -150,15 +301,6 @@ export function walk(s: Site, e: SurfacePose, target: number, speed: number, dt:
   });
   if (best < 0) best = fallback >= 0 ? fallback : fallbackLast;
   if (best < 0) return false;
-  const destCenter = g.worldOf(best);
-  const destUp = direction(s.gravityCenterAt(destCenter), destCenter);
-  e.stepTarget = best;
-  e.stepProgress = 0;
-  e.stepFrom = { ...e.pos };
-  e.stepUpFrom = { ...e.up };
-  e.stepUpTo = destUp;
-  e.stepTo = offset(destCenter, destUp, cubeSupport(destUp));
-  e.facing = tangentDirection(e.stepFrom, e.stepTo, e.up, e.facing);
-  const done = advanceStep(s, e, speed, dt);
+  const done = beginStep(s, e, best, speed, dt, false);
   return done && best === target;
 }

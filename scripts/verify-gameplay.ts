@@ -1451,3 +1451,148 @@ test('dynamic slag placement and removal keep live telemetry totals in sync', ()
   equal(checkCounts(), before);
   store.dispose();
 });
+
+test('robot ignores unreachable floating block while reachable surface blocks exist, then boost-hops smoothly to clear it', () => {
+  const { game, g, put, pick, entities } = fixture();
+  game.setTemperature(400);
+  // Connected surface: unfrozen water bridge from x=-2..2 leading to a reachable solid regolith block at x=2 (dist 4)
+  for (let x = -2; x <= 1; x++) put(x, 4, 0, 100, 'water');
+  const reachable = put(2, 4, 0, 10, 'regolith');
+  // Floating minable block hovering closer in Euclidean distance (dist 3) at (-2, 7, 0), disconnected by 2 empty cells
+  const floating = put(-2, 7, 0, 10, 'regolith');
+
+  const robId = entities.spawnRobot(pick(-2, 4, 0))!;
+  const rob = entities.get(robId)!;
+  ok(rob.kind === 'robot');
+
+  // Step until the reachable block is destroyed; the floating block must remain untouched until then
+  let prev = { ...rob.pos };
+  let maxJump = 0;
+  for (let n = 0; n < 120 && !g.isEmpty(reachable); n++) {
+    game.step(SIM_STEP_SEC);
+    const jump = Math.hypot(rob.pos.x - prev.x, rob.pos.y - prev.y, rob.pos.z - prev.z);
+    if (jump > maxJump) maxJump = jump;
+    prev = { ...rob.pos };
+  }
+  ok(g.isEmpty(reachable), 'robot should walk to and destroy reachable surface block first');
+  ok(!g.isEmpty(floating), 'floating block should not be mined before reachable block');
+
+  // Now only the floating minable block remains across empty space; robot should boost-hop smoothly and destroy it
+  for (let n = 0; n < 200 && !g.isEmpty(floating); n++) {
+    game.step(SIM_STEP_SEC);
+    const jump = Math.hypot(rob.pos.x - prev.x, rob.pos.y - prev.y, rob.pos.z - prev.z);
+    if (jump > maxJump) maxJump = jump;
+    prev = { ...rob.pos };
+  }
+  ok(g.isEmpty(floating), 'robot should boost-hop across gap to destroy remaining floating block');
+  ok(maxJump < 0.6, 'robot movement should stay smooth without teleport jumps, maxJump=' + maxJump);
+});
+
+test('robot navigates around concave U-shaped craters and replans if its bridge is destroyed mid-walk', () => {
+  const { game, g, put, pick, entities } = fixture();
+  game.setTemperature(400);
+  // U-shaped unfrozen bridge around a gap at x=0, z=0:
+  // Start at (-2, 4, 0) -> (-1, 4, 0) -> (-1, 4, 1) -> (-1, 4, 2) -> (0, 4, 2) -> (1, 4, 2) -> (1, 4, 1) -> (1, 4, 0) -> (2, 4, 0)
+  const bridgeCoords: [number, number, number][] = [
+    [-2, 4, 0], [-1, 4, 0], [-1, 4, 1], [-1, 4, 2],
+    [0, 4, 2], [1, 4, 2], [1, 4, 1], [1, 4, 0],
+  ];
+  for (const [x, y, z] of bridgeCoords) put(x, y, z, 100, 'water');
+  const goal = put(2, 4, 0, 10, 'regolith');
+  const robId = entities.spawnRobot(pick(-2, 4, 0))!;
+  const rob = entities.get(robId)!;
+  ok(rob.kind === 'robot');
+
+  game.step(8);
+  ok(g.isEmpty(goal), 'robot should follow shortest path around U-shaped gap instead of oscillating');
+
+  // Rebuild a broken-bridge scenario: robot starts walking along bridge toward targetA, bridge gets cut mid-walk -> pivots to targetB
+  const { game: g2, g: grid2, put: put2, pick: pick2, entities: ent2 } = fixture();
+  g2.setTemperature(400);
+  for (let x = 0; x <= 4; x++) put2(x, 4, 0, 100, 'water');
+  const cutCell = grid2.voxelAtWorld(2, 4, 0);
+  const targetA = put2(5, 4, 0, 10, 'regolith');
+  // Alternate longer reachable branch on the robot's side of the cut
+  for (let z = 1; z <= 3; z++) put2(0, 4, z, 100, 'water');
+  const targetB = put2(0, 4, 4, 10, 'regolith');
+
+  const r2Id = ent2.spawnRobot(pick2(0, 4, 0))!;
+  const r2 = ent2.get(r2Id)!;
+  ok(r2.kind === 'robot');
+  g2.step(0.2);
+  // Sever the bridge before robot crosses x=2
+  grid2.clear(cutCell);
+  for (let n = 0; n < 160 && !grid2.isEmpty(targetB); n++) g2.step(SIM_STEP_SEC);
+  ok(grid2.isEmpty(targetB), 'robot should immediately replan to reachable targetB after bridge is severed');
+  // And after clearing its own island, it still crosses the gap to destroy targetA
+  for (let n = 0; n < 200 && !grid2.isEmpty(targetA); n++) g2.step(SIM_STEP_SEC);
+  ok(grid2.isEmpty(targetA), 'robot should boost-hop across severed gap once its island has no minable blocks');
+});
+
+test('robot recovers when stranded over a hollow core, when waiting for cooling, and when a flight target thaws mid-air', () => {
+  // 1. Hollow core stranding recovery
+  {
+    const { game, g, put, pick, entities } = fixture();
+    const islandA = put(0, 5, 0, 1, 'regolith');
+    const islandB = put(0, -5, 0, 10, 'regolith');
+    const robId = entities.spawnRobot(pick(0, 5, 0))!;
+    const rob = entities.get(robId)!;
+    ok(rob.kind === 'robot');
+
+    // Robot destroys islandA; center is empty, so settle leaves it stranded; must boost-hop across void to islandB
+    let prev = { ...rob.pos };
+    let maxJump = 0;
+    for (let n = 0; n < 220 && !g.isEmpty(islandB); n++) {
+      game.step(SIM_STEP_SEC);
+      const jump = Math.hypot(rob.pos.x - prev.x, rob.pos.y - prev.y, rob.pos.z - prev.z);
+      if (jump > maxJump) maxJump = jump;
+      prev = { ...rob.pos };
+    }
+    ok(g.isEmpty(islandA), 'islandA should be destroyed');
+    ok(g.isEmpty(islandB), 'stranded robot over hollow core should fly to and destroy islandB');
+    ok(maxJump < 0.6, 'cross-core flight should interpolate smoothly, maxJump=' + maxJump);
+  }
+
+  // 2. Stranded over unfrozen-only site perches cleanly and wakes up on freeze
+  {
+    const { game, g, put, pick, entities } = fixture();
+    game.setTemperature(400);
+    const startBlock = put(0, 5, 0, 1, 'regolith');
+    const waterBlock = put(3, 5, 0, 1, 'water');
+    const robId = entities.spawnRobot(pick(0, 5, 0))!;
+    const rob = entities.get(robId)!;
+    ok(rob.kind === 'robot');
+
+    // Destroy startBlock; only unfrozen waterBlock remains; robot should perch on waterBlock without error
+    game.step(3);
+    ok(g.isEmpty(startBlock));
+    equal(rob.supportIndex, waterBlock);
+    ok(!g.isEmpty(waterBlock));
+    equal(g.hp[waterBlock], 1);
+
+    // Once cooled, robot immediately wakes up and destroys the newly frozen block
+    game.setTemperature(100);
+    game.step(2);
+    ok(g.isEmpty(waterBlock), 'perched robot should wake up and mine as soon as block freezes');
+  }
+
+  // 3. Airborne boost-hop redirects smoothly if its target thaws mid-flight
+  {
+    const { game, site, g, put, pick, entities } = fixture();
+    game.setTemperature(400);
+    const origin = put(-5, 4, 0, 100, 'water');
+    const flashWater = put(1, 4, 0, 10, 'water');
+    const backup = put(5, 4, 0, 10, 'regolith');
+    site.thermal.flashFreeze(g.worldOf(flashWater), 0.5, 0.4);
+    const robId = entities.spawnRobot(pick(-5, 4, 0))!;
+    const rob = entities.get(robId)!;
+    ok(rob.kind === 'robot');
+
+    game.step(0.2);
+    equal(rob.target, flashWater);
+    // Let flash-freeze expire mid-flight; robot should redirect to backup regolith without getting stuck
+    for (let n = 0; n < 200 && !g.isEmpty(backup); n++) game.step(SIM_STEP_SEC);
+    ok(g.isEmpty(backup), 'robot should redirect mid-air to backup block when flight target thaws');
+    void origin;
+  }
+});

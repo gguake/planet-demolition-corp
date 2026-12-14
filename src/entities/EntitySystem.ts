@@ -188,6 +188,9 @@ export class EntitySystem {
       nextSwing: this.site.elapsedSec + requireToolStat('slave_robot', 'swingIntervalSec', this.levels),
       stunnedUntil: 0,
       target: -1,
+      path: [],
+      pathRev: -1,
+      noTargetRev: -1,
     };
     land(this.site, e, p.index);
     this.add(e);
@@ -425,8 +428,8 @@ export class EntitySystem {
             this.site.bus.emit('charge:beep', { id: e.id, remainingSec: left });
         }
       } else if (e.kind === 'robot' || e.kind === 'alien') {
-        settle(this.site, e, dt);
-        if (e.kind === 'robot') updateRobot(this, e, dt);
+        const settled = settle(this.site, e, dt);
+        if (e.kind === 'robot') updateRobot(this, e, dt, settled);
         else updateAlien(this, e, dt);
       } else if (isDevice(e)) {
         settle(this.site, e, Infinity, e.kind === 'dyson_cooler' ? DYSON_HOVER_HEIGHT : 0);
@@ -502,6 +505,9 @@ export class EntitySystem {
           nextSwing: this.site.elapsedSec + requireToolStat('slave_robot', 'swingIntervalSec', this.levels),
           stunnedUntil: raw.stunnedUntil,
           target: -1,
+          path: [],
+          pathRev: -1,
+          noTargetRev: -1,
         };
         if (idx >= 0) land(this.site, e, idx);
         else settle(this.site, e, Infinity);
