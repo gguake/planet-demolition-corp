@@ -1,4 +1,4 @@
-import { applyDamage } from '../../world/damage.ts';
+import { areaDamage } from '../../world/damage.ts';
 import { hitCells, stats } from './context.ts';
 import type { Action } from './context.ts';
 import { drillCylinder, source } from './mining.ts';
@@ -8,10 +8,10 @@ export const drill: Action = (ctx, p) => {
     power = stat('power'),
     area = drillCylinder(site, p, ctx.camera.forward);
   const cells = new Set<number>(),
-    src = source(site, 'drill');
+    damage = areaDamage(site, area.origin, source(site, 'drill'));
   site.grid.forEachInCylinder(area.origin, area.axis, area.radius, area.depth, (i) => {
     cells.add(i);
-    applyDamage(site, i, power, src);
+    damage(i, power);
   });
   hitCells(ctx, cells, power, {
     pick: p,

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import {
-  BYPASS_PREVIEW_SEC,
+  DYSON_HOVER_HEIGHT, BYPASS_PREVIEW_SEC,
   CRUSHER_IMPLOSION_SEC,
   formatCredits,
   getMaterial,
@@ -10,9 +10,12 @@ import type { MaterialId, ToolId } from '../data/index.ts';
 import type { GameEvents } from '../core/EventBus.ts';
 import type { Vec3 } from '../core/rng.ts';
 import { corridorAxes, FLAG_EXPOSED, FLAG_FROZEN } from '../world/VoxelGrid.ts';
+import type { VoxelGrid } from '../world/VoxelGrid.ts';
 import type { Site } from '../world/Site.ts';
 import { drillCylinder, laserCylinder } from '../tools/actions/mining.ts';
-import type { CylinderArea } from '../tools/actions/mining.ts';
+import { direction, offset } from '../world/Surface.ts';
+import { isCoolingDevice } from '../entities/Device.ts';
+import type { RenderEntity } from './EntityRenderer.ts';
 import type { AssetLoader } from './AssetLoader.ts';
 import { orbitGeometry, radialTexture } from './Diorama.ts';
 import type { PickResult } from './Picking.ts';
@@ -60,7 +63,8 @@ interface FloatingLabel {
 const up = new THREE.Vector3(0, 1, 0);
 const zAxis = new THREE.Vector3(0, 0, 1);
 const maxParticles = 640;
-const maxRangeOutlines = 256;
+const maxRangeOutlines = 1536;
+const rangeVectorKey = (v: Vec3) => [Math.round(v.x * 20), Math.round(v.y * 20), Math.round(v.z * 20)];
 const rangeHalf = 1.028 / 2;
 const cubeEdgeOffsets = (() => {
   const h = rangeHalf;
@@ -71,6 +75,63 @@ const cubeEdgeOffsets = (() => {
     -h, -h, -h, -h, -h,  h,   h, -h, -h,  h, -h,  h,   h,  h, -h,  h,  h,  h,  -h,  h, -h, -h,  h,  h,
   ]);
 })();
+
+export function previewVoxel(grid: VoxelGrid, i: number, tool: ToolId): 'damage' | 'freeze' | null {
+  if (tool === 'abduction_beam' || tool === 'slave_robot') return null;
+  if (tool !== 'pickaxe' && !(grid.flags[i] & FLAG_EXPOSED)) return null;
+  const mat = grid.materialDef(i);
+  if (!mat) return null;
+  const fluid = mat.state !== 'solid' && !(grid.flags[i] & FLAG_FROZEN);
+  if (fluid && mat.requiresFreeze) return null;
+  if (isCoolingDevice(tool)) return fluid ? 'freeze' : null;
+  if (tool === 'cryo_bomb' && fluid) return 'freeze';
+  return grid.isUnfrozenGas(i) ? null : 'damage';
+}
+
+function rangePool(cold: boolean) {
+  const positions = new THREE.BufferAttribute(new Float32Array(maxRangeOutlines * 72), 3);
+  positions.setUsage(THREE.DynamicDrawUsage);
+  const geometry = new THREE.BufferGeometry().setAttribute('position', positions);
+  const rangeLines = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({
+    color: cold ? 0x9ef0ff : 0xff6b4a, opacity: cold ? 0.78 : 0.82,
+    transparent: true, depthWrite: false, toneMapped: false,
+  }));
+  const rangeFill = new THREE.InstancedMesh(new THREE.BoxGeometry(1.018, 1.018, 1.018),
+    new THREE.MeshBasicMaterial({ transparent: true, opacity: cold ? 0.18 : 0.22, depthWrite: false,
+      toneMapped: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }), maxRangeOutlines);
+  const matrix = new THREE.Matrix4(), tint = new THREE.Color(cold ? 0x4cd4ff : 0xff3b30);
+  rangeFill.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  rangeFill.frustumCulled = rangeLines.frustumCulled = false;
+  rangeFill.count = 0;
+  rangeLines.renderOrder = 2;
+  return {
+    rangeLines, rangeFill,
+    show(visible: boolean) {
+      rangeLines.visible = rangeFill.visible = visible && rangeFill.count > 0;
+    },
+    reset(through: boolean) {
+      rangeFill.count = 0;
+      rangeFill.material.depthTest = rangeLines.material.depthTest = !through;
+      rangeFill.material.opacity = through ? 0.16 : cold ? 0.18 : 0.22;
+    },
+    add(p: Vec3) {
+      const n = rangeFill.count++;
+      rangeFill.setMatrixAt(n, matrix.makeTranslation(p.x, p.y, p.z));
+      rangeFill.setColorAt(n, tint);
+      for (let v = 0; v < 72; v += 3)
+        positions.setXYZ(n * 24 + v / 3, p.x + cubeEdgeOffsets[v], p.y + cubeEdgeOffsets[v + 1], p.z + cubeEdgeOffsets[v + 2]);
+    },
+    upload() {
+      const n = rangeFill.count;
+      geometry.setDrawRange(0, n * 24);
+      if (!n) return;
+      positions.clearUpdateRanges();
+      positions.addUpdateRange(0, n * 72);
+      positions.needsUpdate = rangeFill.instanceMatrix.needsUpdate = true;
+      if (rangeFill.instanceColor) rangeFill.instanceColor.needsUpdate = true;
+    },
+  };
+}
 
 export class Effects {
   readonly group = new THREE.Group();
@@ -86,7 +147,7 @@ export class Effects {
     new THREE.SphereGeometry(0.13, 8, 6),
     new THREE.MeshBasicMaterial({ color: 0xff5950 }),
   );
-  private face = new THREE.Mesh(new THREE.PlaneGeometry(0.99, 0.99), this.beamMaterial(0xffedaa, 0.14));
+  private face = new THREE.Mesh(new THREE.PlaneGeometry(0.99, 0.99), this.beamMaterial(0xff5533, 0.28));
   private coronaMap = radialTexture([
     [0, 0.65],
     [0.62, 0.78],
@@ -114,29 +175,15 @@ export class Effects {
   private reducedMotion = false;
   private box = new THREE.LineSegments(
     new THREE.EdgesGeometry(new THREE.BoxGeometry(1.035, 1.035, 1.035)),
-    new THREE.LineBasicMaterial({ color: 0xffedaa }),
+    new THREE.LineBasicMaterial({ color: 0xffe6a3, transparent: true, opacity: 0.95, depthWrite: false, toneMapped: false }),
   );
-  private rangePositions = new Float32Array(maxRangeOutlines * 24 * 3);
-  private rangeMat = new THREE.LineBasicMaterial({
-    color: 0x84ece4,
-    transparent: true,
-    opacity: 0.72,
-    depthWrite: false,
-  });
-  private rangeLines = (() => {
-    const geo = new THREE.BufferGeometry();
-    const attr = new THREE.BufferAttribute(this.rangePositions, 3);
-    attr.setUsage(THREE.DynamicDrawUsage);
-    geo.setAttribute('position', attr);
-    geo.setDrawRange(0, 0);
-    const lines = new THREE.LineSegments(geo, this.rangeMat);
-    lines.frustumCulled = false;
-    lines.visible = false;
-    return lines;
-  })();
+  private ranges = [rangePool(false), rangePool(true)];
+  private corridor = new THREE.Mesh(new THREE.BoxGeometry(), this.beamMaterial(0xff453a, 0.1));
+  private lastSteam = 0;
   private rangeCacheKey = '';
+  private readonly rangeCandidates: number[] = [];
   private ghost = new THREE.MeshBasicMaterial({
-    color: 0x84ece4,
+    color: 0xff453a, toneMapped: false,
     transparent: true,
     opacity: 0.13,
     depthWrite: false,
@@ -144,7 +191,7 @@ export class Effects {
   private sphere = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 12), this.ghost);
   private cylinder = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 20), this.ghost);
   private previewRing = new THREE.Mesh(new THREE.TorusGeometry(1, 0.024, 6, 48), this.beamMaterial(0xa3eaf6, 0.85));
-  private previewPlane = this.sliceDisc(0xc5a3ff, 0.13);
+  private previewPlane = this.sliceDisc(0xff453a, 0.14);
   private cutPlane = this.sliceDisc(0xffc6f0, 0.55);
   private cutTime = 0;
   private shredderRay = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.3, 1, 8), this.beamMaterial(0xe59bff, 0.72));
@@ -200,6 +247,7 @@ export class Effects {
     ),
     left: 0,
     radius: 0,
+    duration: 0.6,
     implosion: false,
   }));
   private beams = {
@@ -230,7 +278,7 @@ export class Effects {
   private across = new THREE.Vector3();
   private cameraDirection = new THREE.Vector3();
   private cameraOrigin = new THREE.Vector3();
-  private selectedTool: ToolId = 'pickaxe';
+  selectedTool: ToolId = 'pickaxe';
   private orientation = new THREE.Matrix4();
   private overlay: HTMLDivElement;
   private labels: FloatingLabel[] = [];
@@ -278,7 +326,8 @@ export class Effects {
       this.face,
       this.barge,
       this.box,
-      this.rangeLines,
+      this.corridor,
+      ...this.ranges.flatMap(r => [r.rangeFill, r.rangeLines]),
       this.sphere,
       this.cylinder,
       ...Object.values(this.debrisPools),
@@ -351,7 +400,8 @@ export class Effects {
     this.shredder.visible = this.shredderRay.visible = this.cutPlane.visible = false;
     this.initialPlasma = this.hotPlasma = 0;
     this.corona.visible = false;
-    this.rangeLines.visible = false;
+    for (const r of this.ranges) r.show(false);
+    this.lastSteam = 0;
     this.rangeCacheKey = '';
     for (const line of this.guides.children) (line as THREE.LineLoop).geometry.dispose();
     this.guides.clear();
@@ -495,7 +545,17 @@ export class Effects {
           });
         }
       }),
+      bus.on('device:relocated', e => {
+        const ring = this.pulseRing(e.pos, e.radius, e.kind === 'cryo_tower' ? 0x89e5ff : 0xff6b4a);
+        ring.left = ring.duration = 0.8;
+      }),
       bus.on('entity:removed', (e) => {
+        if (e.reason === 'thermal' && e.pos) {
+          const cold = e.thermalCause === 'cold';
+          this.burst(e.pos, 8, cold ? '#bfefff' : '#ff7b39', { kind: cold ? 'shard' : 'spark' });
+          this.burst(e.pos, cold ? 6 : 8, cold ? '#dffaff' : '#4a3b38', { kind: 'puff', gravity: -1, grow: 1.8 });
+          return;
+        }
         if (e.kind !== 'alien' || (e.reason !== 'killed' && e.reason !== 'bypassed') || !e.pos) return;
         const center = site.gravityCenterAt(e.pos);
         const up = this.vec.copy(e.pos).sub(center).normalize();
@@ -543,132 +603,128 @@ export class Effects {
     );
   }
 
+  steam(entities: readonly RenderEntity[]) {
+    if (!this.site || this.reducedMotion || this.site.elapsedSec < this.lastSteam + 0.7) return;
+    this.lastSteam = this.site.elapsedSec;
+    for (const e of entities)
+      if (e.thermalState === 'heat') this.spawnParticle(e.pos, this.vec.copy(e.up), '#ffdec5',
+        { kind: 'puff', size: 0.14, speed: 1.6, life: 0.6, gravity: -0.5, grow: 1.8 });
+  }
+
   hover(hit: PickResult | null, camera?: THREE.Camera) {
     if (camera) {
       this.cameraOrigin.copy(camera.position);
       camera.getWorldDirection(this.cameraDirection);
     }
-    this.face.visible = this.box.visible = !!hit && !!this.site && hit.entityId === undefined && hit.index >= 0;
+    this.face.visible = this.box.visible = this.corridor.visible = false;
     this.sphere.visible = this.cylinder.visible = this.previewRing.visible = this.previewPlane.visible = false;
-    this.rangeLines.visible = false;
-    if (!hit || !this.site) return;
-    const p = hit.entityId !== undefined || hit.index < 0 ? hit.point : this.site.grid.worldOf(hit.index);
-    if (hit.entityId === undefined && hit.index >= 0) {
+    for (const r of this.ranges) r.show(false);
+    const site = this.site, tool = this.selectedTool;
+    if (!hit || !site || hit.deviceId !== undefined) return;
+    const grid = site.grid, levels = site.account.upgradeLevels;
+    const cooling = isCoolingDevice(tool), dual = tool === 'cryo_bomb', mint = tool === 'abduction_beam';
+    if (hit.isUnfrozenGas && !cooling && !dual) return;
+    const voxel = hit.index >= 0 && hit.entityId === undefined;
+    const p = voxel ? grid.worldOf(hit.index) : hit.point;
+    if (voxel) {
+      const immune = grid.materialDef(hit.index)?.requiresFreeze && !(grid.flags[hit.index] & FLAG_FROZEN);
+      this.face.visible = this.box.visible = true;
+      this.box.material.color.setHex(mint ? 0x7effb8 : cooling ? 0x9ef0ff : 0xffe6a3);
+      this.face.material.color.setHex(mint ? 0x5ce89c : cooling || (dual && !(grid.flags[hit.index] & FLAG_FROZEN))
+        ? 0x4cd4ff : immune || tool === 'slave_robot' ? 0xffd166 : 0xff5533);
       this.box.position.copy(p);
       this.face.position.copy(p).addScaledVector(this.axis.copy(hit.normal), 0.507);
-      this.face.quaternion.setFromUnitVectors(this.vec.set(0, 0, 1), this.axis);
+      this.face.quaternion.setFromUnitVectors(zAxis, this.axis);
     }
-    const levels = this.site.account.upgradeLevels;
-    if (!this.footprint && this.selectedTool === 'dimensional_slicer') {
-      this.placeSlice(this.previewPlane, hit.point, this.vec.copy(hit.point).sub(this.cameraOrigin).normalize(),
-        requireToolStat(this.selectedTool, 'sliceThickness', levels));
-      this.previewPlane.visible = true;
-      return;
-    }
-    if (!this.footprint && (this.selectedTool === 'entropy_inverter' || this.selectedTool === 'reality_shredder')) {
-      const cooling = this.selectedTool === 'entropy_inverter';
-      this.previewRing.visible = true;
-      this.previewRing.material.color.set(cooling ? 0x89e5ff : 0xe2a6ff);
-      this.previewRing.position.copy(hit.point).addScaledVector(this.vec.copy(hit.normal), 0.05);
-      this.previewRing.quaternion.setFromUnitVectors(zAxis, cooling ? this.vec.copy(hit.normal) : this.cameraDirection);
-      this.previewRing.scale.setScalar(requireToolStat(this.selectedTool, cooling ? 'auraRadius' : 'aoeRadius', levels));
-      return;
-    }
-    this.ghost.opacity = 0.13;
-    this.ghost.color.set(
-      this.selectedTool === 'seismic_thumper'
-        ? 0xffbd89
-        : this.selectedTool === 'nanite_swarm'
-          ? 0xb5e991
-          : this.selectedTool === 'orbital_laser'
-            ? 0xff9e63
-            : 0x84ece4,
-    );
-    const cylinderArea =
-      !this.footprint && (this.selectedTool === 'drill' || this.selectedTool === 'orbital_laser')
-        ? this.selectedTool === 'drill'
-          ? drillCylinder(this.site, hit, this.cameraDirection)
-          : laserCylinder(this.site, hit, this.cameraOrigin)
-        : null;
-    const f: Footprint | null = cylinderArea
-      ? { kind: 'cylinder', direction: cylinderArea.axis, radius: cylinderArea.radius, depth: cylinderArea.depth }
-      : (this.footprint ?? this.toolFootprint());
-    if (!f) {
-      if (hit.entityId !== undefined) {
-        this.sphere.visible = true;
-        this.sphere.position.copy(p);
-        this.sphere.scale.setScalar(1.05);
-      }
-      return;
-    }
-    if (f.kind === 'sphere') {
-      this.sphere.visible = true;
-      this.sphere.position.copy(p);
+    if (tool === 'slave_robot' && !this.footprint) return;
+    this.ghost.color.setHex(mint ? 0x5ce89c : cooling || dual ? 0x6be4ff : 0xff453a);
+    this.ghost.opacity = mint ? 0.14 : cooling || dual ? 0.12 : 0.1;
+    const ray = direction(this.cameraOrigin, hit.point);
+    const cylinder = tool === 'drill' ? drillCylinder(site, hit, this.cameraDirection)
+      : tool === 'orbital_laser' ? laserCylinder(site, hit, this.cameraOrigin) : null;
+    const f = this.footprint ?? (cylinder
+      ? { ...cylinder, kind: 'cylinder' as const, direction: cylinder.axis } : this.toolFootprint());
+    const carry = tool === 'pickaxe' ? requireToolStat(tool, 'carryVoxels', levels) : 0;
+    const width = tool === 'hyperspace_bypass' ? requireToolStat(tool, 'corridorHalfWidth', levels) : 0;
+    const thickness = tool === 'dimensional_slicer' ? requireToolStat(tool, 'sliceThickness', levels) : 0;
+    let center = hit.point;
+    if (f?.kind === 'sphere') {
+      if (tool === 'singularity_crusher') center = offset(hit.point, direction(hit.point, site.gravityCenterAt(hit.point)), f.radius / 2);
+      else if (!hit.isUnfrozenGas && (dual || tool === 'bomb')) center = offset(p, hit.normal, 1);
+      else if (!hit.isUnfrozenGas && (cooling || tool === 'seismic_thumper' || tool === 'nanite_swarm'))
+        center = offset(p, hit.normal, tool === 'dyson_cooler' ? 0.5 + DYSON_HOVER_HEIGHT : 0.5);
+      this.previewRing.visible = this.sphere.visible = true;
+      this.previewRing.material.color.setHex(mint ? 0x7effb8 : cooling || dual ? 0x89e5ff : 0xff6b4a);
+      this.previewRing.position.copy(center);
+      this.previewRing.quaternion.setFromUnitVectors(zAxis, this.cameraDirection);
+      this.previewRing.scale.setScalar(f.radius);
+      this.sphere.position.copy(center);
       this.sphere.scale.setScalar(f.radius);
-    } else {
-      const origin = cylinderArea ? cylinderArea.origin : p;
+      if (mint) return;
+    } else if (f?.kind === 'cylinder') {
+      center = cylinder?.origin ?? p;
       this.axis.copy(f.direction).normalize();
-      this.ghost.opacity = cylinderArea ? 0.065 : 0.13;
       this.cylinder.visible = true;
-      this.cylinder.position.copy(origin).addScaledVector(this.axis, f.depth / 2);
+      this.cylinder.position.copy(center).addScaledVector(this.axis, f.depth / 2);
       this.cylinder.quaternion.setFromUnitVectors(up, this.axis);
       this.cylinder.scale.set(f.radius, f.depth, f.radius);
-      if (cylinderArea) this.updateCylinderOutlines(cylinderArea, this.box.visible ? hit.index : -1);
-    }
-  }
-
-  private updateCylinderOutlines(area: CylinderArea, skipIndex: number) {
-    const site = this.site;
-    if (!site) return;
-    const grid = site.grid;
-    const tool = this.selectedTool;
-    this.rangeMat.color.setHex(tool === 'orbital_laser' ? 0xff9e63 : 0x84ece4);
-    const key = [
-      tool,
-      grid.revision,
-      skipIndex,
-      Math.round(area.origin.x * 20),
-      Math.round(area.origin.y * 20),
-      Math.round(area.origin.z * 20),
-      Math.round(area.axis.x * 200),
-      Math.round(area.axis.y * 200),
-      Math.round(area.axis.z * 200),
-      area.radius,
-      area.depth,
-    ].join('|');
-    if (key === this.rangeCacheKey) {
-      this.rangeLines.visible = this.rangeLines.geometry.drawRange.count > 0;
+    } else if (thickness) {
+      this.placeSlice(this.previewPlane, center, ray, thickness);
+      this.previewPlane.visible = true;
+    } else if (width) {
+      const axes = corridorAxes(ray)!;
+      this.corridor.visible = true;
+      this.axis.copy(ray);
+      this.corridor.position.copy(center).addScaledVector(this.axis, -this.vec.copy(center).dot(this.axis));
+      this.corridor.quaternion.setFromRotationMatrix(this.orientation.makeBasis(
+        this.across.copy(axes.right), this.vec.copy(axes.up), this.axis));
+      this.corridor.scale.set(width * 2 + 1, width * 2 + 1, site.radius * 2.2);
+    } else if (hit.entityId !== undefined) {
+      this.sphere.visible = true;
+      this.sphere.position.copy(p);
+      this.sphere.scale.setScalar(1.05);
       return;
     }
-    this.rangeCacheKey = key;
-    const out = this.rangePositions;
-    let count = 0;
-    grid.forEachInCylinder(area.origin, area.axis, area.radius, area.depth, (i) => {
-      if (count >= maxRangeOutlines || i === skipIndex || grid.isEmpty(i)) return;
-      let visible = !!(grid.flags[i] & FLAG_EXPOSED);
-      if (!visible && grid.materialDef(i)?.id !== 'air') {
-        grid.forEachNeighbor(i, (n) => {
-          if (grid.materialDef(n)?.id === 'air' && !(grid.flags[n] & FLAG_FROZEN)) visible = true;
-        });
+
+    const axis = f?.kind === 'cylinder' ? f.direction : thickness || width ? ray : null;
+    const key = JSON.stringify([tool, grid.topologyRevision, hit.index, rangeVectorKey(center),
+      f?.kind, f?.radius, f?.kind === 'cylinder' ? f.depth : null, carry, thickness, width, axis && rangeVectorKey(axis)]);
+    if (key !== this.rangeCacheKey) {
+      this.rangeCacheKey = key;
+      for (const r of this.ranges) r.reset(!!carry);
+      const candidates = this.rangeCandidates;
+      candidates.length = 0;
+      const add = (i: number) => {
+        if (previewVoxel(grid, i, tool)) candidates.push(i);
+      };
+      if (f?.kind === 'sphere') grid.forEachInSphere(center.x, center.y, center.z, f.radius, add);
+      else if (f?.kind === 'cylinder') grid.forEachInCylinder(center, f.direction, f.radius, f.depth, add);
+      else if (width) grid.forEachInCorridor(center, ray, width, add);
+      else if (thickness) {
+        for (let i = 0; i < grid.material.length; i++) {
+          if (!(grid.flags[i] & FLAG_EXPOSED)) continue;
+          const w = grid.worldOf(i);
+          if (Math.abs((w.x - center.x) * ray.x + (w.y - center.y) * ray.y + (w.z - center.z) * ray.z) <= thickness / 2) add(i);
+        }
+      } else if (carry) {
+        const gravity = site.gravityCenterAt(p);
+        let i = hit.index;
+        for (let n = 0; n <= carry && i >= 0 && !grid.isEmpty(i); n++) {
+          if (grid.materialDef(i)?.requiresFreeze && !(grid.flags[i] & FLAG_FROZEN)) break;
+          add(i);
+          i = grid.nextCarry(i, gravity);
+        }
       }
-      if (!visible) return;
-      const wp = grid.worldOf(i);
-      const base = count * 72;
-      for (let v = 0; v < 72; v += 3) {
-        out[base + v] = wp.x + cubeEdgeOffsets[v];
-        out[base + v + 1] = wp.y + cubeEdgeOffsets[v + 1];
-        out[base + v + 2] = wp.z + cubeEdgeOffsets[v + 2];
+      const count = Math.min(candidates.length, maxRangeOutlines);
+      const step = Math.max(1, candidates.length / maxRangeOutlines);
+      for (let k = 0; k < count; k++) {
+        const i = candidates[Math.floor(k * step)];
+        const effect = previewVoxel(grid, i, tool);
+        this.ranges[effect === 'freeze' ? 1 : 0].add(grid.worldOf(i));
       }
-      count++;
-    });
-    const attr = this.rangeLines.geometry.getAttribute('position') as THREE.BufferAttribute;
-    this.rangeLines.geometry.setDrawRange(0, count * 24);
-    if (count > 0) {
-      attr.clearUpdateRanges();
-      attr.addUpdateRange(0, count * 72);
-      attr.needsUpdate = true;
+      for (const r of this.ranges) r.upload();
     }
-    this.rangeLines.visible = count > 0;
+    for (const r of this.ranges) r.show(true);
   }
 
   private toolFootprint(): Footprint | null {
@@ -676,12 +732,14 @@ export class Effects {
       tool = this.selectedTool,
       levels = s.account.upgradeLevels;
     switch (tool) {
+      case 'reality_shredder':
       case 'seismic_thumper':
       case 'nanite_swarm':
       case 'bomb':
       case 'cryo_bomb':
       case 'singularity_crusher':
         return { kind: 'sphere', radius: requireToolStat(tool, 'aoeRadius', levels) };
+      case 'entropy_inverter':
       case 'cryo_tower':
       case 'dyson_cooler':
         return { kind: 'sphere', radius: requireToolStat(tool, 'auraRadius', levels) };
@@ -1074,7 +1132,7 @@ export class Effects {
     material.side = THREE.DoubleSide;
     material.blending = THREE.AdditiveBlending;
     const disc = new THREE.Mesh(new THREE.CircleGeometry(1, 72), material);
-    const rim = this.beamMaterial(color, Math.min(1, 3 * opacity));
+    const rim = color === 0xff453a ? this.beamMaterial(0xff6b4a, 0.85) : this.beamMaterial(color, Math.min(1, 3 * opacity));
     rim.blending = THREE.AdditiveBlending;
     disc.add(new THREE.Mesh(new THREE.TorusGeometry(1, 0.012, 6, 72), rim));
     return disc;
@@ -1092,7 +1150,7 @@ export class Effects {
   private pulseRing(p: Vec3, radius: number, color: number, implosion = false) {
     const ring = this.rings.find(r => r.left <= 0) ?? this.rings.reduce((a, b) => a.left < b.left ? a : b);
     ring.implosion = implosion;
-    ring.left = implosion ? 0.4 : 0.6;
+    ring.left = ring.duration = implosion ? 0.4 : 0.6;
     ring.radius = radius;
     ring.mesh.position.copy(p);
     ring.mesh.material.color.set(color);
@@ -1302,7 +1360,7 @@ export class Effects {
       r.left -= dt;
       r.mesh.visible = r.left > 0;
       if (!r.mesh.visible) continue;
-      const ratio = r.implosion ? r.left / 0.4 : 1 - r.left / 0.6;
+      const ratio = r.implosion ? r.left / 0.4 : 1 - r.left / r.duration;
       r.mesh.scale.setScalar(Math.max(0.01, r.radius * ratio));
       r.mesh.material.opacity = Math.min(0.9, r.left * 4);
       r.mesh.quaternion.copy(camera.quaternion);

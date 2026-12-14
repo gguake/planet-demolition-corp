@@ -66,7 +66,7 @@ export function guide(
         name: t.nameKo,
         tag: t.epithetKo,
         detail: t.triviaKo,
-        stat: t.utilityKo,
+        stat: t.utilityKo + ' · 적정 온도 ' + formatTemp(t.comfortTempK.minK) + ' ~ ' + formatTemp(t.comfortTempK.maxK),
         color: t.colorHex,
         hint: '현장 조우 기록 대기 중 · 생물 면담 후 열람.',
       })),

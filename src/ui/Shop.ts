@@ -1,3 +1,4 @@
+import { setTooltip } from './Tooltip.ts';
 import {
   ALL_UPGRADES,
   CATEGORY_INFO,
@@ -16,7 +17,7 @@ import type { ToolId } from '../data/index.ts';
 import { icon } from './icons.ts';
 import type { Game } from '../core/Game.ts';
 import type { UiState } from './UiStore.ts';
-import { el, button, chip, hook, put, readout, priceLabel, stateButton } from './dom.ts';
+import { meter, el, button, chip, hook, put, readout, priceLabel, stateButton } from './dom.ts';
 import { statNames } from './Toolbar.ts';
 
 const statValue = (key: string, value: number) => key === 'floorTempK' ? formatTemp(value) : Number(value.toPrecision(3));
@@ -26,8 +27,12 @@ export function makeShop(game: Game, s: UiState, selected: ToolId, browse: (id: 
   tabs.setAttribute('aria-label', '개조 장비 선택');
   for (const tool of s.tools.filter((t) => t.unlocked)) {
     const tab = button('', () => browse(tool.id));
-    tab.title = getTool(tool.id).nameKo;
-    tab.setAttribute('aria-label', tab.title);
+    const def = getTool(tool.id);
+    const bought = def.upgrades.reduce((n, u) => n + (s.upgradeLevels[u.id] ?? 0), 0);
+    const total = def.upgrades.reduce((n, u) => n + u.maxLevel, 0);
+    setTooltip(tab, def.taglineKo + '\n개조 진척도: ' + bought + ' / ' + total + '단계',
+      def.nameKo + ' [단축키 ' + def.hotkey + ']');
+    tab.setAttribute('aria-label', def.nameKo);
     tab.append(icon(tool.id));
     stateButton(tab, selected === tool.id);
     tabs.append(tab);
@@ -45,9 +50,17 @@ export function makeShop(game: Game, s: UiState, selected: ToolId, browse: (id: 
       row.dataset.id = u.id;
       const head = el('div', 'spread');
       head.append(el('b', '', u.nameKo), chip(level + ' / ' + u.maxLevel));
-      const pips = el('div', 'pips');
-      for (let i = 0; i < u.maxLevel; i++) pips.append(el('i', i < level ? 'on' : ''));
-      row.append(head, pips, el('p', 'muted', u.descKo));
+      row.append(head);
+      if (u.maxLevel > 20) {
+        const progress = meter('upgrade-progress');
+        progress.set(level / u.maxLevel);
+        row.append(progress.track);
+      } else {
+        const pips = el('div', 'pips');
+        for (let i = 0; i < u.maxLevel; i++) pips.append(el('i', i < level ? 'on' : ''));
+        row.append(pips);
+      }
+      row.append(el('p', 'muted', u.descKo));
       const preview =
         owner === 'global'
           ? GLOBAL_UPGRADE_BY_ID[u.id].effects.map((e) => ({

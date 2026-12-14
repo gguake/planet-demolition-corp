@@ -1,3 +1,5 @@
+import { isCoolingDevice } from '../entities/Device.ts';
+import { relocatable } from '../tools/ToolSystem.ts';
 import * as THREE from 'three';
 import { mulberry32 } from '../core/rng.ts';
 import type { Vec3 } from '../core/rng.ts';
@@ -109,6 +111,7 @@ export class Renderer {
 
   /** The entity system supplies read-only poses and model keys after each simulation step. */
   setEntities(entities: readonly RenderEntity[]) {
+    this.effects.steam(entities);
     this.entities.sync(entities, this.rig.camera, this.site?.radius ?? 1, this.site?.elapsedSec ?? 0);
   }
   pick(clientX: number, clientY: number): PickResult | null {
@@ -118,15 +121,31 @@ export class Renderer {
       y = (clientY - rect.top) / rect.height;
     if (x < 0 || y < 0 || x > 1 || y > 1) return null;
     this.ray.setFromCamera(this.ndc.set(2 * x - 1, 1 - 2 * y), this.rig.camera);
-    const voxel = pickVoxel(this.site.grid, this.ray.ray.origin, this.ray.ray.direction);
+    const tool = this.effects.selectedTool;
+    const cooling = isCoolingDevice(tool) || tool === 'cryo_bomb';
+    const voxel = pickVoxel(this.site.grid, this.ray.ray.origin, this.ray.ray.direction, { includeUnfrozenGas: cooling });
     const voxelDist = voxel ? this.ray.ray.origin.distanceTo(this.vec.copy(voxel.point)) : Infinity;
-    const alien = this.entities.pickAlien(this.ray.ray, voxelDist + 0.35);
-    const hitDist = alien ? alien.dist : voxelDist;
+    let limit = voxelDist + 0.35;
+    if (voxel?.isUnfrozenGas && relocatable(tool)) {
+      const { origin, direction } = this.ray.ray;
+      const solid = pickVoxel(this.site.grid, origin, direction, { includeUnfrozenGas: false });
+      // DDA can return the first gas voxel as a fallback on a gas-only ray.
+      limit = solid && !solid.isUnfrozenGas ? origin.distanceTo(this.vec.copy(solid.point)) + 0.35 : Infinity;
+    }
+    const device = relocatable(tool) ? this.entities.pickDevice(this.ray.ray, limit, [tool]) : null;
+    const alien = device || cooling || relocatable(tool) ? null : this.entities.pickAlien(this.ray.ray, limit);
+    const hitDist = device?.dist ?? alien?.dist ?? voxelDist;
     if (!Number.isFinite(hitDist)) return null;
     this.ray.far = hitDist;
     const blocked = this.effects.blocksPick(this.ray);
     this.ray.far = Infinity;
     if (blocked) return null;
+    if (device) {
+      const index = device.supportIndex;
+      const coords = index < 0 ? { i: 0, j: 0, k: 0 } : this.site.grid.coords(index);
+      return { ...coords, index, normal: device.up, point: device.pos, hitPoint: device.hitPoint,
+        adjacentIndex: -1, adjacentCoords: coords, deviceId: device.id, deviceKind: device.kind };
+    }
     if (alien) {
       const idx =
         alien.supportIndex >= 0 && !this.site.grid.isEmpty(alien.supportIndex)

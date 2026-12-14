@@ -1,6 +1,6 @@
 import { CHAIN_DETONATION_DELAY_SEC, MAX_CHAIN_DEPTH, requireToolStat } from '../data/index.ts';
 import { source } from '../tools/actions/mining.ts';
-import { applyDamage } from '../world/damage.ts';
+import { areaDamage } from '../world/damage.ts';
 import { FLAG_FROZEN } from '../world/VoxelGrid.ts';
 import type { EntityBase, EntitySystem } from './EntitySystem.ts';
 export type ChargeKind = 'bomb' | 'cryo_bomb';
@@ -30,6 +30,6 @@ export function detonate(sys: EntitySystem, e: Charge) {
   });
   if (cryo) site.thermal.flashFreeze(e.pos, radius, stat('freezeDurationSec'));
   sys.shockwave(e.pos, radius, power, e.chainDepth, cryo ? 'cryo' : 'bomb');
-  const src = source(site, e.kind);
-  for (const { i, dist } of hits) applyDamage(site, i, power * (1 + ((edge - 1) * dist) / radius), src);
+  const damage = areaDamage(site, e.pos, source(site, e.kind));
+  for (const { i, dist } of hits) damage(i, power * (1 + ((edge - 1) * dist) / radius));
 }

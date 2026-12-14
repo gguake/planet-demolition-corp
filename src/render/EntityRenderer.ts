@@ -5,6 +5,8 @@ import { orbitGeometry, radialTexture } from './Diorama.ts';
 import { DYSON_HOVER_HEIGHT, requireToolStat } from '../data/index.ts';
 import { cubeSupport, offset } from '../world/Surface.ts';
 import type { Site } from '../world/Site.ts';
+import type { DeviceKind } from '../entities/Device.ts';
+import { workFactor } from '../entities/Alien.ts';
 import type { Entity } from '../entities/EntitySystem.ts';
 import type { AssetLoader } from './AssetLoader.ts';
 export interface RenderEntity {
@@ -16,6 +18,9 @@ export interface RenderEntity {
   up: Vec3;
   facing?: Vec3;
   hurt?: number;
+  relocating?: boolean;
+  thermalState?: 'cold' | 'heat' | 'ok';
+  disasterStage?: number;
   scale: number;
   tintHex?: string;
   bob?: number;
@@ -28,13 +33,14 @@ export interface RenderEntity {
   grounded: boolean;
   surface?: Vec3;
 }
-export function entityPose(e: Entity, site: Site, reducedMotion = false): RenderEntity {
+export function entityPose(e: Entity, site: Site, reducedMotion = false, relocatingEntityId: number | null = null): RenderEntity {
   const t = site.elapsedSec,
     size = site.grid.size;
   const pose: RenderEntity = {
     time: reducedMotion ? 0 : t,
     grounded: e.supportIndex >= 0,
     id: e.id,
+    relocating: e.id === relocatingEntityId,
     kind: e.kind,
     supportIndex: e.supportIndex,
     pos: e.pos,
@@ -53,6 +59,8 @@ export function entityPose(e: Entity, site: Site, reducedMotion = false): Render
     pose.tilt = fleeing ? 0.28 * Math.sin(t * 20 + e.id) : Math.max(0, 1 - (t - e.lastSwing) * 4) * 0.7;
     if (e.kind === 'alien' && e.swellUntil) pose.pulse = 1 + 0.23 * (1 + Math.sin(t * 22));
     if (e.kind === 'alien') {
+      pose.thermalState = e.thermalState;
+      pose.disasterStage = e.origin === 'native' && e.species.primary !== 'chrono_turtle' ? site.disasterStage() : 0;
       switch (pose.modelKey) {
         case 'alien_quantum_slime': {
           const blink = Math.pow(Math.max(0, Math.cos(t * 3.4 + e.id)), 14);
@@ -68,7 +76,7 @@ export function entityPose(e: Entity, site: Site, reducedMotion = false): Render
       if (frost?.behavior.kind === 'frost_aura')
         pose.aura =
           frost.behavior.auraRadius *
-          (e.origin === 'deployed' ? requireToolStat('abduction_beam', 'efficiencyMult', site.account.upgradeLevels) : 1);
+          (e.origin === 'deployed' ? workFactor(e) * site.buffs.policyStats.alienEffMult * requireToolStat('abduction_beam', 'efficiencyMult', site.account.upgradeLevels) : 1);
     }
   } else if (e.kind === 'bomb' || e.kind === 'cryo_bomb') {
     pose.scale = Math.max(e.scale * 1.15, size / 14);
@@ -76,7 +84,7 @@ export function entityPose(e: Entity, site: Site, reducedMotion = false): Render
     pose.pulse = 1 + 0.09 * Math.sin(8 * Math.log(0.08 + Math.max(0, e.detonateAt - t)));
   } else if (e.kind === 'dyson_cooler') {
     pose.scale = Math.min(Math.max(3.2, site.radius * 0.36), 7);
-    pose.surface = offset(e.pos, e.up, -DYSON_HOVER_HEIGHT);
+    pose.surface = offset(e.pos, e.up, pose.grounded ? -DYSON_HOVER_HEIGHT : 0);
     pose.pos = offset(pose.surface, e.up, Math.max(2.6, site.radius * 0.28));
     pose.yaw = t * 0.65;
     pose.bob = 0.14 * Math.sin(t + e.id);
@@ -162,6 +170,9 @@ export class EntityRenderer {
   private trim = new THREE.LineSegments(orbitGeometry(0.978), this.cyan);
   private pulseUntil = new Map<number, number>();
   private live = new Set<number>();
+  private selectedRing = new THREE.Mesh(new THREE.TorusGeometry(1, 0.045, 8, 60),
+    new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, depthWrite: false, toneMapped: false }));
+  private deviceBounds = new Map<number, { kind: DeviceKind; center: THREE.Vector3; radius: number; pos: Vec3; up: Vec3; supportIndex: number }>();
   private alienBounds = new Map<
     number,
     { center: THREE.Vector3; radius: number; pos: Vec3; up: Vec3; supportIndex: number }
@@ -179,7 +190,8 @@ export class EntityRenderer {
   private raySphere = new THREE.Sphere();
   constructor(assets: AssetLoader) {
     this.assets = assets;
-    this.group.add(this.halo);
+    this.selectedRing.visible = false;
+    this.group.add(this.halo, this.selectedRing);
     this.halo.add(this.rim, this.trim);
     this.halo.visible = false;
     this.snowGeo.setAttribute(
@@ -310,6 +322,19 @@ export class EntityRenderer {
   beep(id: number, time: number) {
     this.pulseUntil.set(id, time + 0.19);
   }
+  pickDevice(ray: THREE.Ray, maxDist: number, kinds: readonly DeviceKind[]) {
+    let best;
+    for (const [id, b] of this.deviceBounds) {
+      if (!kinds.includes(b.kind)) continue;
+      const hit = ray.intersectSphere(this.raySphere.set(b.center, b.radius), this.v);
+      if (!hit) continue;
+      const dist = ray.origin.distanceTo(hit);
+      if (dist > maxDist || (best && dist >= best.dist)) continue;
+      best = { id, kind: b.kind, pos: b.pos, up: b.up, supportIndex: b.supportIndex, dist,
+        hitPoint: { x: hit.x, y: hit.y, z: hit.z } };
+    }
+    return best;
+  }
   pickAlien(ray: THREE.Ray, maxDist: number) {
     let best: { id: number; pos: Vec3; up: Vec3; supportIndex: number; hitPoint: Vec3; dist: number } | null = null;
     for (const [id, b] of this.alienBounds) {
@@ -342,6 +367,8 @@ export class EntityRenderer {
     }
     const live = this.live;
     live.clear();
+    this.selectedRing.visible = false;
+    this.deviceBounds.clear();
     for (const e of entities) {
       live.add(e.id);
       const key = e.modelKey + '/' + (e.tintHex ?? '');
@@ -361,6 +388,20 @@ export class EntityRenderer {
       const hurtPop = hurt > 0 ? Math.sin(hurt * Math.PI) : 0;
       o.position.copy(e.pos).addScaledVector(this.normal, (e.bob ?? 0) + hurtPop * 0.28);
       o.quaternion.setFromUnitVectors(up, this.normal);
+      if (e.kind === 'cryo_tower' || e.kind === 'seismic_thumper') {
+        this.deviceBounds.set(e.id, { kind: e.kind, center: o.position.clone().addScaledVector(this.normal, e.scale * 0.6),
+          radius: e.scale * 0.73, pos: e.pos, up: e.up, supportIndex: e.supportIndex ?? -1 });
+      }
+      if (e.relocating) {
+        const wave = Math.sin(e.time * Math.PI * 5);
+        this.selectedRing.visible = true;
+        this.selectedRing.position.copy(o.position).addScaledVector(this.normal, 0.08);
+        this.selectedRing.quaternion.setFromUnitVectors(this.v.set(0, 0, 1), this.normal);
+        this.selectedRing.scale.setScalar(e.scale * (0.87 + 0.08 * wave));
+        this.selectedRing.material.opacity = 0.8 + 0.2 * wave;
+      }
+      if (e.time && e.thermalState === 'cold') o.translateX(0.03 * Math.sin(e.time * Math.PI * 36 + e.id));
+      if (e.time && e.disasterStage) o.rotateZ(e.disasterStage * 0.034 * Math.sin(e.time * 23 + e.id));
       o.scale.setScalar(e.scale * (e.pulse ?? 1) * (1 + 0.16 * hurtPop));
       if (e.facing && (e.kind === 'robot' || e.kind === 'alien')) {
         this.tangent.copy(e.facing);
@@ -405,7 +446,13 @@ export class EntityRenderer {
           const baseIntensity = mat.userData.baseEmissiveIntensity as number | undefined;
           if (baseColor) mat.emissive.copy(baseColor);
           mat.emissiveIntensity = baseIntensity ?? 0;
-          if (e.modelKey === 'alien_quantum_slime') {
+          if (e.thermalState === 'cold') {
+            mat.emissive.set(0xbfefff);
+            mat.emissiveIntensity = 0.42;
+          } else if (e.thermalState === 'heat') {
+            mat.emissive.set(0xff531c);
+            mat.emissiveIntensity = 0.58 + 0.3 * Math.sin(e.time * 9);
+          } else if (e.modelKey === 'alien_quantum_slime') {
             mat.emissive.set(0x89dacf);
             mat.emissiveIntensity = (1 - (e.pulse ?? 1)) * 2;
           }
@@ -459,6 +506,7 @@ export class EntityRenderer {
   dispose() {
     for (const id of this.instances.keys()) this.drop(id);
     for (const resource of [
+      this.selectedRing.geometry, this.selectedRing.material,
       this.shadowMap,
       this.shadowMat,
       this.shadowGeo,

@@ -1,5 +1,5 @@
 import { getAlienTrait, getVoxelMaxHp, requireToolStat, speciesStackKey } from '../data/index.ts';
-import type { AlienBehavior, AlienSpecies, AlienTraitDef } from '../data/index.ts';
+import type { AlienComfortRange, AlienBehavior, AlienSpecies, AlienTraitDef } from '../data/index.ts';
 import { baySlots } from '../core/GameState.ts';
 import { source, swing } from '../tools/actions/mining.ts';
 import {
@@ -16,10 +16,11 @@ import {
 import type { SettleState } from '../world/Surface.ts';
 import type { Site } from '../world/Site.ts';
 import { applyDamage } from '../world/damage.ts';
-import { FLAG_EXPOSED } from '../world/VoxelGrid.ts';
 import type { EntityBase, EntitySystem } from './EntitySystem.ts';
 
-export interface Alien extends EntityBase {
+export interface Alien extends EntityBase, AlienComfortRange {
+  thermalStressSec: number;
+  thermalState: 'cold' | 'heat' | 'ok';
   kind: 'alien';
   species: AlienSpecies;
   origin: 'native' | 'deployed';
@@ -45,7 +46,7 @@ export interface Alien extends EntityBase {
   pathRev: number;
   noTargetRev: number;
   home: { x: number; y: number; z: number };
-  next: Partial<Record<AlienBehavior['kind'] | 'frenzy' | 'nibble' | 'wander' | 'flee' | 'poop', number>>;
+  next: Partial<Record<AlienBehavior['kind'] | 'frenzy' | 'nibble' | 'wander' | 'flee' | 'poop' | 'thermalSay', number>>;
 }
 export function traitsOf(s: AlienSpecies) {
   return [getAlienTrait(s.primary), ...(s.secondary ? [getAlienTrait(s.secondary)] : [])];
@@ -53,11 +54,72 @@ export function traitsOf(s: AlienSpecies) {
 export function behavior<K extends AlienBehavior['kind']>(e: Alien, kind: K) {
   return e.traits.find((t) => t.behavior.kind === kind)?.behavior as Extract<AlienBehavior, { kind: K }> | undefined;
 }
+export const civilian = (e: Alien) =>
+  ['intelligent', 'breeder', 'metallic_gleaner'].includes(e.species.primary);
+export const workFactor = (e: Alien) => e.origin === 'deployed' && e.thermalState !== 'ok' ? 0.55 : 1;
+export const dying = (e: Alien) => e.origin === 'native' && e.thermalStressSec >= 0.75 * e.surviveSec;
+
+export function disasterResponse(e: Alien, stage: 0 | 1 | 2) {
+  const response = { speed: 1, interval: 1, sense: 1, speech: 1 };
+  if (!stage || e.origin !== 'native') return response;
+  const collapse = stage === 2;
+  switch (e.species.primary) {
+    case 'intelligent': case 'breeder': case 'metallic_gleaner':
+      response.speed = collapse ? 1.5 : 1.25;
+      if (collapse) response.speech = 0.65;
+      break;
+    case 'lithovore': case 'thermovore': case 'sonic_burrower': case 'void_leech': case 'bureaucrat_crab':
+      response.interval = collapse ? 0.75 : 0.85;
+      if (collapse) response.speed = 1.2;
+      break;
+    case 'boomer': response.speed = 1.2; break;
+    case 'quantum_slime': response.interval = collapse ? 0.6 : 0.8; break;
+    case 'predator':
+      response.sense = collapse ? 1.5 : 1.25;
+      if (collapse) response.speed = 1.25;
+      break;
+    case 'entropy_eater': case 'frost_mite':
+      if (collapse) response.speed = 0.7;
+      break;
+    case 'chrono_turtle': break;
+  }
+  return response;
+}
+
+function stress(sys: EntitySystem, e: Alien, dt: number) {
+  const { site } = sys;
+  const temp = site.thermal.effectiveTempAtPos(e.pos);
+  const wasDying = dying(e);
+  const previous = e.thermalState;
+  e.thermalState = !e.thermalExemptCold && temp < e.acclMinK ? 'cold'
+    : !e.thermalExemptHeat && temp > e.acclMaxK ? 'heat' : 'ok';
+  e.thermalStressSec = e.thermalState === 'ok' ? Math.max(0, e.thermalStressSec - 0.5 * dt) : e.thermalStressSec + dt;
+  if (!wasDying && dying(e)) e.speakAt = site.elapsedSec;
+  else if (previous !== e.thermalState && e.thermalState !== 'ok' && site.elapsedSec >= (e.next.thermalSay ?? 0)) {
+    e.speakAt = site.elapsedSec;
+    e.next.thermalSay = site.elapsedSec + 6;
+  }
+  if (e.origin === 'deployed') return false;
+  if (e.thermalState !== 'ok' && e.thermalStressSec + 1e-9 >= e.surviveSec) {
+    if (e.thermalState !== 'heat' || !ignite(sys, e, 0)) sys.remove(e, 'thermal');
+    return true;
+  }
+  if (e.thermalState === 'cold' && site.tempK >= e.acclMinK) {
+    const dome = site.thermal.nearestColdEmitter(e.pos, e.acclMinK);
+    if (dome) {
+      if (previous !== 'cold') e.fleeTarget = -1;
+      e.fleeFrom = { ...dome };
+      e.fleeUntil = Math.max(e.fleeUntil, site.elapsedSec + 0.5);
+    }
+  }
+  return false;
+}
+
 export function ignite(sys: EntitySystem, e: Alien, depth: number) {
   const b = behavior(e, 'exploder');
   if (!b) return false;
   if (!e.swellUntil) {
-    e.swellUntil = sys.site.elapsedSec + b.swellSec;
+    e.swellUntil = sys.site.elapsedSec + b.swellSec * (e.origin === 'native' && sys.site.disasterStage() === 2 ? 0.75 : 1);
     e.chainDepth = depth;
     sys.say(e, getAlienTrait('boomer').speech.special);
   }
@@ -104,7 +166,7 @@ function perchIfStranded(site: Site, e: Alien, moveSpeed: number, dt: number) {
 }
 function preyCandidates(sys: EntitySystem, e: Alien, b: Extract<AlienBehavior, { kind: 'hunter' }>) {
   return sys
-    .aliensInSphere(e.pos, b.senseRadius)
+    .aliensInSphere(e.pos, b.senseRadius * disasterResponse(e, sys.site.disasterStage()).sense)
     .filter((a) => !behavior(a, 'hunter') && !a.swellUntil)
     .sort((a, c) => distance(e.pos, a.pos) - distance(e.pos, c.pos));
 }
@@ -141,7 +203,7 @@ function hunt(
     e.prey = -1;
     if (prey && canMove && stepState !== 'stepping') {
       const destOf = (a: Alien) =>
-        a.supportIndex >= 0 && !g.isEmpty(a.supportIndex)
+        a.supportIndex >= 0 && g.isSolidSupport(a.supportIndex)
           ? a.supportIndex
           : g.nearestExposed(a.pos, () => true, g.size * 2);
       if (stepState === 'idle') {
@@ -185,7 +247,7 @@ export function blink(sys: EntitySystem, e: Alien) {
   const g = sys.site.grid,
     choices: number[] = [];
   g.forEachInSphere(e.pos.x, e.pos.y, e.pos.z, b.blinkRadius, (i, d) => {
-    if (d > 1 && i !== e.supportIndex && (g.flags[i] & FLAG_EXPOSED)) choices.push(i);
+    if (d > 1 && i !== e.supportIndex && isExposed(sys.site, i)) choices.push(i);
   });
   if (choices.length) {
     land(sys.site, e, choices[Math.floor(sys.rng() * choices.length)]);
@@ -206,25 +268,45 @@ export function updateAlien(
     if (t >= e.swellUntil) {
       const b = behavior(e, 'exploder')!;
       const power = requireToolStat('bomb', 'power', sys.levels) * b.bombPowerMult;
-      sys.remove(e, 'killed');
+      const overheated = e.origin === 'native' && e.thermalState === 'heat' && e.thermalStressSec + 1e-9 >= e.surviveSec;
+      sys.remove(e, overheated ? 'thermal' : 'killed');
       sys.shockwave(e.pos, b.blastRadius, power, e.chainDepth, 'boomer');
       const src = { ...source(site, 'bomb'), toolId: null };
       g.forEachInSphere(e.pos.x, e.pos.y, e.pos.z, b.blastRadius, (i) => applyDamage(site, i, power, src));
     }
     return;
   }
-  if (e.stunnedUntil > t) return;
+  if (stress(sys, e, dt)) return;
+  const speech = e.traits[0].speech;
+  if (dying(e)) sys.say(e, speech.dying);
   const deployed = e.origin === 'deployed';
+  const canDivide = deployed || e.thermalState === 'ok';
+  if (!canDivide && e.next.divider !== undefined) e.next.divider += dt;
+  if (e.stunnedUntil > t) return;
+  const stage = deployed ? 0 : site.disasterStage();
+  const response = disasterResponse(e, stage);
   const speed = deployed ? sys.chronoSpeed(e.pos) : 1;
-  const eff = deployed ? requireToolStat('abduction_beam', 'efficiencyMult', sys.levels) * site.buffs.policyStats.alienEffMult : 1;
+  const thermalSpeed = deployed ? workFactor(e) : e.thermalState === 'cold' ? 0.6 : e.thermalState === 'heat' ? 1.35 : 1;
+  const periodFactor = response.interval * (!deployed && e.thermalState === 'cold' ? 1.35 : 1);
+  // Move pending deadlines in simulation time so ongoing cycles react immediately.
+  if (periodFactor !== 1) {
+    for (const key of ['divider', 'leech', 'quantum', 'rock_eater', 'nibble', 'poop', 'thumper', 'frenzy'] as const) {
+      if (key === 'divider' && !canDivide) continue;
+      const due = e.next[key];
+      if (due !== undefined && due > t - dt) e.next[key] = due + dt * (1 - 1 / periodFactor);
+    }
+    if (e.prey >= 0) e.eatSince += dt * (1 - 1 / periodFactor);
+  }
+  const eff = deployed ? workFactor(e) * requireToolStat('abduction_beam', 'efficiencyMult', sys.levels) * site.buffs.policyStats.alienEffMult : 1;
   const chrono = behavior(e, 'chrono');
-  if (chrono && deployed) site.bonusTargetSec += chrono.timerExtensionPerSec * dt;
+  if (chrono && deployed) site.bonusTargetSec += chrono.timerExtensionPerSec * dt * workFactor(e);
   const quantum = behavior(e, 'quantum');
   if (quantum && !deployed) {
-    e.next.quantum ??= t - dt + quantum.blinkIntervalSec;
+    e.next.quantum ??= t - dt / periodFactor + quantum.blinkIntervalSec;
     if (t + 1e-8 >= e.next.quantum) blink(sys, e);
   }
-  dt *= speed;
+  const elapsed = dt;
+  dt *= speed * response.speed * thermalSpeed;
   const canMove = settled !== 'falling';
   if (!canMove) {
     e.path.length = 0;
@@ -239,7 +321,7 @@ export function updateAlien(
           let best = -1,
             bestDist = -1;
           g.forEachInSphere(e.pos.x, e.pos.y, e.pos.z, 6.5, (i) => {
-            if (!(g.flags[i] & FLAG_EXPOSED) || i === e.supportIndex || i === e.lastSupport) return;
+            if (!isExposed(site, i) || i === e.supportIndex || i === e.lastSupport) return;
             const d = distance(g.worldOf(i), e.fleeFrom) + sys.rng() * 0.45;
             if (d > bestDist) {
               bestDist = d;
@@ -278,7 +360,9 @@ export function updateAlien(
       }
       if (stepState !== 'stepping') stepAlong(site, e, fleeSpeed, dt, stepState, true);
     }
-    sys.say(e, ['으아악! 도망쳐!', '오지 마세요! 공고 못 봤어요!', '살려 줘!', '비켜! 난 그냥 토착민이라고!']);
+    if (t - e.hurtAt > 4.5 && e.thermalState !== 'ok') sys.say(e, speech[e.thermalState]);
+    else if (t - e.hurtAt > 4.5 && stage) sys.say(e, speech.disaster);
+    else sys.say(e, ['으아악! 도망쳐!', '오지 마세요! 공고 못 봤어요!', '살려 줘!', '비켜! 난 그냥 토착민이라고!']);
     return;
   }
 
@@ -320,7 +404,7 @@ export function updateAlien(
     const b = trait.behavior;
     if (b.kind === 'leech') {
       const interval = deployed ? b.attackIntervalSec / speed : b.drainIntervalSec;
-      e.next.leech ??= t - dt + interval;
+      e.next.leech ??= t - elapsed / periodFactor + interval;
       if (t + 1e-8 >= e.next.leech) {
         e.next.leech = t + interval;
         if (deployed && minable(site, e.supportIndex)) {
@@ -339,8 +423,8 @@ export function updateAlien(
       }
     }
     if (b.kind === 'quantum' && deployed) {
-      const interval = b.mitosisIntervalSec;
-      e.next.quantum ??= t - dt + interval;
+      const interval = b.mitosisIntervalSec / workFactor(e);
+      e.next.quantum ??= t - elapsed + interval;
       if (t + 1e-8 >= e.next.quantum) {
         e.next.quantum = t + interval;
         if (sys.freeBerths >= baySlots(e.species) &&
@@ -348,7 +432,7 @@ export function updateAlien(
           sys.spawnAlien(e.species, 'deployed', e.pos);
       }
     }
-    if (b.kind === 'divider' && t >= (e.next.divider ?? Infinity)) {
+    if (b.kind === 'divider' && canDivide && t >= (e.next.divider ?? Infinity)) {
       const key = speciesStackKey(e.species.primary, e.species.secondary);
       if (
         sys.aliens().filter((a) => speciesStackKey(a.species.primary, a.species.secondary) === key).length < b.planetCap
@@ -622,14 +706,16 @@ export function updateAlien(
           (e.supportIndex !== e.target && !pathValid(site, e))
         ) {
           const miner = behavior(e, 'miner');
+          const city = stage === 1 && miner && g.countMaterial('city_block')
+            ? findReachableTarget(site, e.supportIndex, i => g.materialDef(i)?.id === 'city_block') : null;
           const homeOk = (i: number) =>
-            !miner || !site.meta.hasCities || distance(e.home, g.worldOf(i)) <= miner.homeWanderRadius;
-          const picked =
+            stage > 0 || !miner || !site.meta.hasCities || distance(e.home, g.worldOf(i)) <= miner.homeWanderRadius;
+          const picked = (city?.steps.length ? city : null) ??
             findBestReachableTarget(
               site,
               e.supportIndex,
               (i) => (i !== e.supportIndex && i !== e.lastSupport && homeOk(i) ? sys.rng() : -Infinity),
-              3.2,
+              stage === 2 && civilian(e) ? Infinity : 3.2,
             ) ??
             findBestReachableTarget(
               site,
@@ -645,12 +731,14 @@ export function updateAlien(
             e.target = -1;
             e.path.length = 0;
           }
-          e.next.wander = t + 2 + sys.rng() * 3;
+          e.next.wander = t + (e.thermalState === 'heat' ? 0.35 + sys.rng() * 0.6 : 2 + sys.rng() * 3);
         }
         stepAlong(site, e, e.speed, dt, stepState, false);
       }
     }
   }
-  const speech = e.traits[0].speech;
-  sys.say(e, working || e.origin === 'deployed' ? speech.working : speech.idle);
+  if (t < e.speakAt) return;
+  if (e.thermalState !== 'ok') sys.say(e, speech[e.thermalState]);
+  else if (stage && sys.rng() < (stage === 2 ? 0.85 : 0.45)) sys.say(e, speech.disaster);
+  else sys.say(e, working || deployed ? speech.working : speech.idle);
 }

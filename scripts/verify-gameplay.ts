@@ -1,4 +1,5 @@
 import {
+  MIN_TEMPERATURE_K, resolveAlienComfortTemp, TOOLS, UPGRADE_COSTS, getLiquidRegenPerSec, getGasOverheadDamageMult, getLocalAuraTemp,
   ALIEN_TRAITS, CELESTIAL_BODIES, CONTRACT_BOARD_SIZE, POLICY_BY_ID, getPriceIndexForLicense,
   calculateSpinOffShares, START_CREDITS, speciesStackKey, ACHIEVEMENT_BY_ID,
   BUREAUCRATIC_EVENTS,
@@ -22,16 +23,21 @@ import {
   SIM_STEP_SEC,
   UI_TEXT,
 } from '../src/data/index.ts';
-import type { AlienBehavior, AlienTraitId, MaterialId } from '../src/data/index.ts';
+import type { AlienBehavior, AlienTraitId, ContractModifierId, MaterialId } from '../src/data/index.ts';
 import { applyDamage } from '../src/world/damage.ts';
-import { drillCylinder, source } from '../src/tools/actions/mining.ts';
+import { swing, drillCylinder, source } from '../src/tools/actions/mining.ts';
+import { disasterResponse, workFactor } from '../src/entities/Alien.ts';
 import { detonate } from '../src/entities/Charge.ts';
-import { UiStore } from '../src/ui/UiStore.ts';
+import { uiSnapshot, UiStore } from '../src/ui/UiStore.ts';
 import { Game } from '../src/core/Game.ts';
 import { GameState } from '../src/core/GameState.ts';
 import { SaveSystem } from '../src/core/SaveSystem.ts';
 import { mulberry32 } from '../src/core/rng.ts';
-import { FLAG_FLASH, FLAG_FROZEN } from '../src/world/VoxelGrid.ts';
+import { previewVoxel } from '../src/render/Effects.ts';
+import { tooltipPosition } from '../src/ui/Tooltip.ts';
+import { pickVoxel } from '../src/world/Picking.ts';
+import { settle, stepTo } from '../src/world/Surface.ts';
+import { FLAG_EXPOSED, FLAG_FLASH, FLAG_FROZEN } from '../src/world/VoxelGrid.ts';
 import type { PickResult } from '../src/world/Picking.ts';
 
 function ok(value: unknown, message = 'assertion failed'): asserts value {
@@ -499,7 +505,7 @@ test('save round-trip, legacy migration, malformed backup, field validation and 
   store.removeItem(SAVE_KEY);
   store.setItem(LEGACY_SAVE_KEY, JSON.stringify(raw));
   const loaded = SaveSystem.load(store);
-  equal(loaded.upgradeLevels.pickaxe_power, 40);
+  equal(loaded.upgradeLevels.pickaxe_power, 65);
   ok(!Object.hasOwn(loaded.upgradeLevels, 'unknown'));
   ok(MATERIAL_CATEGORIES.every((c) => loaded.resources[c] === 0));
   ok(data.has(SAVE_KEY));
@@ -509,6 +515,11 @@ test('save round-trip, legacy migration, malformed backup, field validation and 
   SaveSystem.reset(store);
   equal(data.size, 0);
   equal(SaveSystem.save(state, null), false);
+  const game = new Game(state, undefined, mulberry32(8), true, store);
+  ok(game.save());
+  near(SaveSystem.load(store).credits, state.credits);
+  game.resetSave();
+  ok(!data.has(SAVE_KEY));
   deepEqual(
     SaveSystem.load({
       ...store,
@@ -954,7 +965,7 @@ test('thumper and hive pulse on schedule, bill once, and restore placement limit
     const cost = getToolUsageCost(tool, {}, site.effectiveCostMult);
     ok(game.tools.use(pick(0)));
     equal(game.tools.placedCount(tool), 1);
-    equal(game.tools.use(pick(0)), false);
+    equal(game.tools.use(pick(0)), tool === 'seismic_thumper');
     equal(site.tally.consumableSpend, cost);
     const interval = requireToolStat(tool, 'pulseIntervalSec', {});
     game.step(interval - SIM_STEP_SEC);
@@ -1773,4 +1784,588 @@ test('hover-to-mine allowlists only pickaxe/drill, persists hoverMine with legac
   equal(formatHp(0.04), '0.1');
   equal(formatHp(0.85), '0.9');
   equal(formatHp(4e10), '400억');
+});
+
+test('a base tower freezes double-heated hot Jupiter gas but leaves stellar thresholds intact', () => {
+  const game = new Game(new GameState(), undefined, mulberry32(5));
+  const factor = requireToolStat('cryo_tower', 'auraTempFactor', {});
+  const floor = requireToolStat('cryo_tower', 'floorTempK', {});
+  for (const [id, material, expected] of [
+    ['hot_jupiter', 'hydrogen_helium', 13.908],
+    ['red_dwarf', 'fusion_core_plasma', 24.32],
+    ['blue_supergiant', 'stellar_plasma', 87.4],
+  ] as const) {
+    game.startContract(id, 42, id === 'hot_jupiter' ? ['thermal_surge', 'superheated_core'] : []);
+    const site = game.site!, temp = getLocalAuraTemp(site.initialTempK, factor, floor);
+    near(temp, expected);
+    const fp = getMaterial(material).freezingPointK!;
+    if (id === 'hot_jupiter') {
+      near(site.initialTempK, 1830);
+      ok(temp < fp);
+      const i = site.grid.material.findIndex((_, index) => site.grid.isUnfrozenGas(index));
+      ok(i >= 0);
+      site.thermal.setEmitters([{ pos: site.grid.worldOf(i), radius: 4, factor, floorTempK: floor }]);
+      ok(site.grid.flags[i] & FLAG_FROZEN);
+      site.thermal.update(1, [{ coolingKps: -trait('thermovore', 'melter').heatingKps, floorTempK: 0 }]);
+      ok(site.tempK > 1830 && site.thermal.effectiveTemp(i) < fp);
+    } else ok(temp > fp);
+  }
+});
+
+test('native frost mites keep their own cooling floor under player policies', () => {
+  const { game, entities, put, pick } = fixture();
+  game.setLicenseLevel(20);
+  fund(game);
+  ok(game.buyPolicy('orbital_mirror_tax'));
+  put(0);
+  ok(entities.spawnDevice('cryo_tower', pick(0)));
+  for (const origin of ['native', 'deployed'] as const)
+    ok(entities.spawnAlien(game.makeSpecies('frost_mite'), origin, { x: 0, y: 0, z: 0 }));
+  for (const sources of [entities.auraEmitters(), entities.coolingSources()]) {
+    near(sources[0].floorTempK, 8 * 0.7);
+    near(sources[1].floorTempK, 10);
+    near(sources[2].floorTempK, 10 * 0.7);
+  }
+});
+
+test('overlapping local domes honor floors, track temperature, and cannot bypass helium or protected fluid', () => {
+  const { game, site, g, put, pick, entities } = fixture();
+  const anchor = put(0), helium = put(1, 0, 0, 4, 'superfluid_helium');
+  const nearGas = put(2, 0, 0, 5, 'hydrogen_helium'), farGas = put(-5, 0, 0, 5, 'hydrogen_helium');
+  const dark = put(-1, 0, 0, 3, 'dark_matter');
+  game.setTemperature(1350);
+  ok(entities.spawnDevice('cryo_tower', pick(0)));
+  near(site.thermal.effectiveTemp(nearGas), 10.26);
+  near(site.thermal.effectiveTemp(dark), 1350);
+  near(entities.coolingSources()[0].coolingKps, 1.2);
+  ok(g.flags[nearGas] & FLAG_FROZEN);
+  ok(g.isUnfrozenGas(farGas));
+  game.setTemperature(55);
+  near(site.thermal.effectiveTemp(helium), 8);
+  ok(!(g.flags[helium] & FLAG_FROZEN));
+  game.setUpgradeLevel('cryo_helium', 1);
+  near(site.thermal.effectiveTemp(helium), 2);
+  ok(g.flags[helium] & FLAG_FROZEN);
+  const pos = g.worldOf(anchor);
+  const a = { pos, radius: 4, factor: 0.001, floorTempK: 8 };
+  const b = { ...a, factor: 0.05, floorTempK: 1 };
+  site.thermal.setEmitters([a, b]);
+  near(site.thermal.effectiveTempAtPos(pos), 2.75);
+  game.setTemperature(300);
+  near(site.thermal.effectiveTemp(helium), 8);
+  site.thermal.setEmitters([{ ...a, floorTempK: 2 }, b]);
+  ok(g.flags[helium] & FLAG_FROZEN);
+  near(getLocalAuraTemp(1, 0.04, 8), 1);
+});
+
+test('liquids regenerate with sparse redraws, pause when frozen, resume on thaw and stop at full HP', () => {
+  const { game, site, g, put, pick } = fixture();
+  const m = getMaterial('water'), max = getVoxelMaxHp(m, false, site.hpScale);
+  const i = put(0, 0, 0, max, 'water');
+  game.setTemperature(400);
+  const src = source(site, 'pickaxe');
+  applyDamage(site, i, max, src, 1);
+  ok(site.damagedLiquids.has(i));
+  game.pick = pick(0);
+  equal(uiSnapshot(game).site!.hover!.warningKo, UI_TEXT.unfrozenLiquidWarning);
+  const hp = g.hp[i], rev = g.revision;
+  site.thermal.update(0.01);
+  near(g.hp[i], hp + 0.01 * getLiquidRegenPerSec(max, site.tempK, m.freezingPointK!));
+  equal(g.revision, rev);
+  site.thermal.update(0.18);
+  ok(g.revision > rev);
+  game.setTemperature(1);
+  ok(!site.damagedLiquids.has(i));
+  const frozen = g.hp[i];
+  site.thermal.update(0.1);
+  near(g.hp[i], frozen);
+  game.setTemperature(400);
+  ok(site.damagedLiquids.has(i));
+  site.thermal.update(2);
+  near(g.hp[i], max);
+  ok(!site.damagedLiquids.has(i));
+  applyDamage(site, i, max, src, 1);
+  ok(applyDamage(site, i, max * 100, src, 1).destroyed && !site.damagedLiquids.has(i));
+  near(getLiquidRegenPerSec(100, 1000, 10), 35);
+});
+
+test('gas transitions update each neighboring voxel once and HP changes keep the preview cache valid', () => {
+  const { game, site, g, put } = fixture();
+  game.setTemperature(300);
+  const rock = put(0), a = put(1, 0, 0, 4, 'air'), b = put(2, 0, 0, 4, 'air');
+  equal(g.unfrozenGasCount, 2);
+  const topology = g.topologyRevision;
+  applyDamage(site, rock, 1, source(site, 'pickaxe'));
+  equal(g.topologyRevision, topology);
+  const notifications: number[] = [];
+  const off = g.onChange(i => notifications.push(i));
+  game.setTemperature(1);
+  ok(g.topologyRevision > topology);
+  equal(g.unfrozenGasCount, 0);
+  deepEqual(notifications.sort(), [rock, a, b].sort());
+  notifications.length = 0;
+  game.setTemperature(300);
+  deepEqual(notifications.sort(), [rock, a, b].sort());
+  off();
+  equal(g.unfrozenGasCount, 2);
+  g.set(a, 'regolith', 100);
+  equal(g.unfrozenGasCount, 1);
+  g.clear(b);
+  equal(g.unfrozenGasCount, 0);
+  const protectedGas = put(3, 0, 0, 1, 'dark_matter');
+  ok(applyDamage(site, protectedGas, 1e12, { ...source(site, 'pickaxe'), settlement: true }).immune);
+  equal(g.hp[protectedGas], 1);
+});
+
+test('an area hit disturbs once and an immune blast never disturbs', () => {
+  const { game, site, put, pick, entities } = fixture();
+  site.destroyedVoxels = Math.ceil(0.4 * site.initialVoxelCount);
+  let calls = 0;
+  site.disturb = () => { calls++; };
+  for (let x = 0; x <= 4; x++) put(x, 0, 0, 1e6);
+  game.selectTool('drill');
+  ok(game.tools.use(pick(4)));
+  equal(calls, 1);
+  for (const kind of ['bomb', 'cryo_bomb'] as const) {
+    const e = entities.get(entities.armCharge(kind, pick(2))!);
+    ok(e?.kind === kind);
+    detonate(entities, e);
+  }
+  equal(calls, 3);
+  game.setTemperature(300);
+  put(-6, 0, 0, 5, 'air');
+  const charge = entities.get(entities.armCharge('cryo_bomb', pick(-6))!);
+  ok(charge?.kind === 'cryo_bomb');
+  detonate(entities, charge);
+  equal(calls, 3);
+});
+
+test('gas is transparent to DDA, carry and gravity, attenuates damage, and refreshes exposure when frozen', () => {
+  const { game, site, g, put, pick, entities } = fixture();
+  game.setTemperature(300);
+  const rock = put(0), gas = put(0, 1, 0, 4, 'air'), outer = put(0, 2, 0, 4, 'air');
+  const origin = { x: 0, y: 10, z: 0 }, ray = { x: 0, y: -1, z: 0 };
+  equal(pickVoxel(g, origin, ray)?.index, rock);
+  const first = pickVoxel(g, origin, ray, { includeUnfrozenGas: true })!;
+  ok(first.isUnfrozenGas && first.index === outer);
+  equal(g.countUnfrozenGasAbove(rock, g.worldOf(rock)), 2);
+  near(getGasOverheadDamageMult(8), 0.25);
+  const src = source(site, 'pickaxe');
+  for (const t of TOOLS) ok(applyDamage(site, gas, 1e12, source(site, t.id)).immune);
+  near(applyDamage(site, rock, 10, src, 1).dealt, 6.4);
+  game.pick = pick(0);
+  ok(uiSnapshot(game).site!.hover!.warningKo?.includes('64%'));
+  const robot = entities.get(entities.spawnRobot(pick(0))!)!;
+  robot.supportIndex = -1;
+  robot.pos = { ...origin };
+  equal(settle(site, robot, Infinity), 'grounded');
+  equal(robot.supportIndex, rock);
+  equal(stepTo(site, robot, gas, 1, 1), false);
+  for (const [x,y,z] of [[1,0,0],[-1,0,0],[0,0,1],[0,0,-1],[0,-1,0]]) put(x,y,z);
+  ok(g.flags[rock] & FLAG_EXPOSED);
+  game.setTemperature(1);
+  ok(!(g.flags[rock] & FLAG_EXPOSED));
+  near(applyDamage(site, rock, 10, src, 1).dealt, 10);
+  settle(site, robot, 0);
+  ok(g.flags[robot.supportIndex] & FLAG_EXPOSED);
+  game.setTemperature(300);
+  ok(g.flags[rock] & FLAG_EXPOSED);
+  for (let i = 0; i < g.material.length; i++) if (!g.isUnfrozenGas(i)) g.clear(i);
+  const fallback = pickVoxel(g, origin, ray)!;
+  ok(fallback.index === outer && fallback.isUnfrozenGas);
+  game.state.credits = 10000;
+  game.selectTool('orbital_laser');
+  ok(!game.tools.use(fallback));
+  equal(game.state.credits, 10000);
+  const start = put(0, 4, 0, 1), middle = put(0, 3, 0, 1);
+  put(0, 0, 0, 1);
+  swing(site, start, 10000);
+  ok(g.isEmpty(start) && g.isEmpty(middle) && g.isEmpty(rock) && g.isUnfrozenGas(gas));
+  ok(applyDamage(site, gas, 1e10, { ...src, settlement: true }).destroyed);
+});
+
+test('cooling can anchor directly in gas, while a floating cryo charge waits for its fuse', () => {
+  for (const kind of ['cryo_tower', 'dyson_cooler', 'entropy_inverter', 'cryo_bomb'] as const) {
+    const { game, site, g, put, pick, entities } = fixture();
+    game.setLicenseLevel(20);
+    game.setTemperature(300);
+    game.state.credits = 1e9;
+    const gas = put(2, 0, 0, 1, 'carbon_dioxide');
+    const p = { ...pick(2), isUnfrozenGas: true };
+    game.selectTool(kind);
+    game.pick = p;
+    equal(uiSnapshot(game).site!.hover!.warningKo, UI_TEXT.unfrozenGasCryoReady);
+    ok(game.tools.use(p));
+    game.step(0.1);
+    const device = entities.all().find(e => e.kind === kind)!;
+    equal(device.supportIndex, -1);
+    deepEqual(device.pos, p.point);
+    if (kind === 'cryo_bomb') {
+      ok(g.isUnfrozenGas(gas));
+      game.step(requireToolStat(kind, 'fuseSec', {}));
+      equal(entities.count(kind), 0);
+    }
+    ok(g.flags[gas] & FLAG_FROZEN);
+    ok(site.tempK > 194.7);
+  }
+});
+
+test('reload lands mobile actors on dome-frozen gas even when the tower is saved last', () => {
+  const { game, entities, g, put, pick } = fixture();
+  game.setTemperature(300);
+  const support = put(2, 0, 0, 1, 'hydrogen_helium');
+  ok(entities.spawnDevice('cryo_tower', pick(2)));
+  ok(g.flags[support] & FLAG_FROZEN);
+  ok(entities.spawnRobot(pick(2)));
+  ok(entities.spawnAlien(game.makeSpecies('intelligent'), 'native', g.worldOf(support)));
+  const snapshot = game.saveState();
+  snapshot.activeSite!.entities.reverse();
+  const restored = new Game(SaveSystem.parse(SaveSystem.export(snapshot))!);
+  ok(restored.site!.grid.flags[support] & FLAG_FROZEN);
+  for (const kind of ['robot', 'alien'] as const) {
+    const before = entities.all().find(e => e.kind === kind)!;
+    const after = restored.entities!.all().find(e => e.kind === kind)!;
+    equal(after.supportIndex, support);
+    deepEqual(after.pos, before.pos);
+    equal(settle(restored.site!, after, SIM_STEP_SEC), 'grounded');
+    equal(after.supportIndex, support);
+  }
+});
+
+test('removing a selected device cancels relocation immediately and restores its cost', () => {
+  const { game, entities, put, pick } = fixture();
+  put(0);
+  game.selectTool('cryo_tower');
+  const deviceId = entities.spawnDevice('cryo_tower', pick(0))!;
+  ok(game.tools.use({ ...pick(0), deviceId, deviceKind: 'cryo_tower' }));
+  equal(game.tools.relocatingEntityId, deviceId);
+  entities.remove(entities.get(deviceId)!, 'recalled');
+  equal(game.tools.relocatingEntityId, null);
+  ok(!game.tools.isFreeRelocate('cryo_tower', pick(0)));
+});
+
+test('manual and oldest-first relocation at zero credits preserve bills, aura, cooldown, pulse and save order', () => {
+  for (const kind of ['cryo_tower', 'seismic_thumper'] as const) {
+    const { game, site, g, put, pick, entities } = fixture();
+    game.setTemperature(350);
+    for (const x of [-4, 0, 4]) put(x, 0, 0, 1e6);
+    const ice = put(-4, 1, 0, 10, 'water');
+    game.state.credits = 1e6;
+    game.setUpgradeLevel('seismic_max_units', 1);
+    game.selectTool(kind);
+    ok(game.tools.use(pick(-4)));
+    const first = entities.oldestDevice(kind)!;
+    const devicePick = { ...pick(-4), deviceId: first.id, deviceKind: kind };
+    game.pick = devicePick;
+    equal(uiSnapshot(game).site!.hover?.kind, 'device');
+    const balance = game.state.credits;
+    game.state.credits = 0;
+    ok(game.tools.use(devicePick));
+    equal(game.tools.relocatingEntityId, first.id);
+    if (kind === 'seismic_thumper') equal(uiSnapshot(game).site!.hover?.warningKo, UI_TEXT.seismicHoverSelectedHint);
+    ok(uiSnapshot(game).tools.find(t => t.id === kind)?.moving);
+    ok(game.tools.use(devicePick));
+    equal(game.tools.relocatingEntityId, null);
+    ok(game.tools.use(devicePick));
+    game.openModal('shop');
+    equal(game.tools.relocatingEntityId, null);
+    game.openModal(null);
+    game.step(0.1);
+    const deadline = first.nextPulse;
+    ok(game.tools.use(devicePick) && game.tools.use(pick(4)));
+    equal(first.nextPulse, deadline);
+    equal(first.supportIndex, pick(4).index);
+    equal(site.tally.consumablesUsed, 1);
+    if (kind === 'cryo_tower') ok(!(g.flags[ice] & FLAG_FROZEN));
+    game.step(0.55);
+    game.state.credits = balance;
+    ok(game.tools.use(pick(0)));
+    game.state.credits = 0;
+    const spend = site.tally.consumableSpend;
+    game.step(0.1);
+    if (kind === 'seismic_thumper') first.nextPulse = site.elapsedSec + 0.01;
+    ok(game.tools.use(pick(-4)));
+    equal(first.supportIndex, pick(-4).index);
+    if (kind === 'seismic_thumper') near(first.nextPulse!, site.elapsedSec + 0.6);
+    else ok(g.flags[ice] & FLAG_FROZEN);
+    ok(!game.tools.use(pick(4)));
+    equal(site.tally.consumablesUsed, 2);
+    equal(site.tally.consumableSpend, spend);
+    equal(game.state.credits, 0);
+    const loaded = reload(game);
+    near(loaded.entities!.oldestDevice(kind)!.lastPlacedAt, Math.floor(0.65 / SIM_STEP_SEC) * SIM_STEP_SEC);
+    const moved = loaded.entities!.all().find(e => e.kind === kind && e.supportIndex === first.supportIndex);
+    ok(moved && moved.kind === kind);
+    near(moved.lastPlacedAt, first.lastPlacedAt);
+    equal(moved.nextPulse, first.nextPulse);
+    game.step(0.55);
+    ok(game.tools.use(pick(4)));
+    equal(entities.oldestDevice(kind)?.id, first.id);
+  }
+});
+
+test('native comfort covers every template and trait with either or both heat modifiers', () => {
+  const variants: ContractModifierId[][] = [
+    [], ['thermal_surge'], ['superheated_core'], ['thermal_surge', 'superheated_core'],
+  ];
+  equal(CELESTIAL_BODIES.length, 41);
+  for (const body of CELESTIAL_BODIES) for (const mods of variants) {
+    const game = new Game(new GameState(), undefined, mulberry32(5));
+    ok(game.startContract(body.id, 17, mods));
+    const site = game.site!, entities = game.entities!;
+    near(site.initialTempK, Math.max(MIN_TEMPERATURE_K, body.initialTempK + site.modEffects.tempOffsetK));
+    near(site.tempK, site.initialTempK);
+    for (const id of body.allowedAlienTraits) {
+      const spawned = entities.spawnAlien(game.makeSpecies(id), 'native', { x: 0, y: 0, z: 0 });
+      ok(spawned !== null, body.id + ' failed to spawn ' + id);
+    }
+    for (const a of entities.aliens()) {
+      equal(a.thermalStressSec, 0);
+      equal(a.thermalState, 'ok');
+      for (const temp of [site.initialTempK, site.ambientTempK])
+        ok(a.acclMinK <= temp && temp <= a.acclMaxK, [body.id, ...mods, a.species.primary, temp].join(' '));
+    }
+  }
+});
+
+test('composite traits and suit exemptions use their union', () => {
+  const native = resolveAlienComfortTemp(['intelligent', 'chrono_turtle'], 5800, 'native', MIN_TEMPERATURE_K);
+  near(native.acclMinK, 3);
+  near(native.acclMaxK, 7830);
+  near(native.surviveSec, 30);
+  near(resolveAlienComfortTemp(['bureaucrat_crab'], 4, 'native', MIN_TEMPERATURE_K).acclMinK, 1.8);
+  for (const a of ALIEN_TRAITS) {
+    const suit = resolveAlienComfortTemp([a.id], 4, 'deployed', MIN_TEMPERATURE_K);
+    near(suit.acclMinK, a.comfortTempK.minK * 0.15);
+    near(suit.acclMaxK, a.comfortTempK.maxK * 3);
+    equal(suit.thermalExemptCold, ['entropy_eater', 'frost_mite'].includes(a.id));
+    equal(suit.thermalExemptHeat, ['entropy_eater', 'thermovore'].includes(a.id));
+    for (const lines of Object.values(a.speech)) ok(lines.length >= 4);
+  }
+});
+
+test('disaster escalates on city loss or progress, changes all five groups, and triggers civilian flight', () => {
+  const { game, site, put, pick, entities } = fixture('ocean_world');
+  ok(site.initialCivVoxels);
+  equal(site.disasterStage(), 0);
+  site.tally.civilizationDestroyed = Math.ceil(site.initialCivVoxels / 2);
+  equal(site.disasterStage(), 1);
+  site.tally.civilizationDestroyed = 0;
+  site.destroyedVoxels = Math.ceil(0.35 * site.initialVoxelCount);
+  equal(site.disasterStage(), 1);
+  const i = put(0, 0, 0, 1e6);
+  const spawnNative = (id: AlienTraitId) => {
+    const e = entities.get(entities.spawnAlien(game.makeSpecies(id), 'native', pick(0).point)!);
+    ok(e?.kind === 'alien');
+    return e;
+  };
+  const civilian = spawnNative('intelligent'), guard = spawnNative('sonic_burrower');
+  const slime = spawnNative('quantum_slime'), predator = spawnNative('predator');
+  const frost = spawnNative('frost_mite'), turtle = spawnNative('chrono_turtle');
+  applyDamage(site, i, 1, source(site, 'pickaxe'));
+  near(civilian.fleeUntil, 3.5);
+  equal(guard.fleeUntil, 0);
+  near(disasterResponse(civilian, 1).speed, 1.25);
+  near(disasterResponse(guard, 1).interval, 0.85);
+  near(disasterResponse(slime, 1).interval, 0.8);
+  near(disasterResponse(predator, 1).sense, 1.25);
+  site.destroyedVoxels = Math.ceil(0.7 * site.initialVoxelCount);
+  equal(site.disasterStage(), 2);
+  near(disasterResponse(civilian, 2).speech, 0.65);
+  near(disasterResponse(spawnNative('boomer'), 2).speed, 1.2);
+  near(disasterResponse(guard, 2).interval, 0.75);
+  near(disasterResponse(slime, 2).interval, 0.6);
+  near(disasterResponse(predator, 2).speed, 1.25);
+  near(disasterResponse(frost, 2).speed, 0.7);
+  deepEqual(disasterResponse(turtle, 2), disasterResponse(turtle, 0));
+});
+
+test('native quantum blink deadlines advance at the current disaster rate from the first tick', () => {
+  for (const [progress, factor] of [[0.4, 0.8], [0.75, 0.6]]) {
+    const { game, site, put, pick, entities } = fixture();
+    put(0);
+    game.setTemperature(200);
+    site.destroyedVoxels = Math.ceil(progress * site.initialVoxelCount);
+    const e = entities.get(entities.spawnAlien(game.makeSpecies('quantum_slime'), 'native', pick(0).point)!);
+    ok(e?.kind === 'alien');
+    const interval = trait('quantum_slime', 'quantum').blinkIntervalSec;
+    game.step(interval * factor - SIM_STEP_SEC);
+    ok(e.next.quantum! > site.elapsedSec && e.next.quantum! < site.elapsedSec + 2 * SIM_STEP_SEC);
+    game.step(SIM_STEP_SEC);
+    near(e.next.quantum!, site.elapsedSec + interval);
+  }
+});
+
+test('native breeders pause mitosis in cold and heat, resume on recovery and leave no survivors under sustained stress', () => {
+  for (const state of ['cold', 'heat'] as const) {
+    const { game, site, put, pick, entities } = fixture('ocean_world');
+    put(0);
+    const id = entities.spawnAlien(game.makeSpecies('intelligent', 'breeder'), 'native', pick(0).point)!;
+    const parent = entities.get(id);
+    ok(parent?.kind === 'alien');
+    const extreme = state === 'cold' ? parent.acclMinK / 2 : parent.acclMaxK * 2;
+    game.step(trait('breeder', 'divider').mitosisIntervalSec - 1);
+    game.setTemperature(extreme);
+    game.step(3);
+    equal(parent.thermalState, state);
+    equal(entities.aliens().length, 1);
+    near(parent.next.divider! - site.elapsedSec, 1);
+
+    game.setTemperature(site.initialTempK);
+    game.step(1 - SIM_STEP_SEC);
+    equal(parent.thermalState, 'ok');
+    equal(entities.aliens().length, 1);
+    game.step(2 * SIM_STEP_SEC);
+    equal(entities.aliens().length, 2);
+
+    // Start both generations at zero stress before testing the full survival window.
+    game.step(5);
+    near(parent.thermalStressSec, 0);
+    game.setTemperature(extreme);
+    game.step(parent.surviveSec - SIM_STEP_SEC);
+    equal(parent.thermalState, state);
+    equal(entities.aliens().length, 2);
+    game.step(SIM_STEP_SEC);
+    equal(entities.aliens().length, 0);
+  }
+});
+
+test('local cold prompts flight, stress recovers gradually, dying speech wins and thermal death pays no bounty', () => {
+  const { game, site, put, pick, entities } = fixture();
+  put(0);
+  game.setTemperature(300);
+  const e = entities.get(entities.spawnAlien(game.makeSpecies('metallic_gleaner'), 'native', pick(0).point)!);
+  ok(e?.kind === 'alien');
+  const tower = entities.get(entities.spawnDevice('cryo_tower', pick(0))!)!;
+  const lines: string[] = [];
+  let cause = '';
+  site.bus.on('speech', event => lines.push(event.textKo));
+  site.bus.on('entity:removed', event => { if (event.reason === 'thermal') cause = event.thermalCause!; });
+  game.step(1);
+  equal(e.thermalState, 'cold');
+  deepEqual(e.fleeFrom, tower.pos);
+  ok(e.fleeUntil > site.elapsedSec);
+  near(e.thermalStressSec, 1);
+  const restored = reload(game).entities!.aliens()[0];
+  near(restored.thermalStressSec, 1);
+  near(restored.acclMinK, e.acclMinK);
+  equal(restored.thermalState, 'cold');
+  near(restored.next.thermalSay!, e.next.thermalSay!);
+  const raw = JSON.parse(SaveSystem.export(game.saveState()));
+  for (const actor of raw.activeSite.entities)
+    for (const key of ['thermalStressSec', 'thermalState', 'acclMinK', 'acclMaxK', 'lastPlacedAt']) delete actor[key];
+  const legacy = new Game(SaveSystem.parse(JSON.stringify(raw))!).entities!;
+  equal(legacy.aliens()[0].thermalStressSec, 0);
+  equal(legacy.aliens()[0].thermalState, 'ok');
+  near(legacy.aliens()[0].acclMinK, e.acclMinK);
+  equal(legacy.oldestDevice('cryo_tower')!.lastPlacedAt, 0);
+  entities.remove(tower, 'recalled');
+  game.step(1);
+  near(e.thermalStressSec, 0.5);
+  const balance = game.state.credits;
+  const previousSpeech = e.speakAt;
+  game.setTemperature(1);
+  game.step(SIM_STEP_SEC);
+  equal(e.speakAt, previousSpeech);
+  e.thermalStressSec = 0.75 * e.surviveSec - 0.01;
+  game.step(SIM_STEP_SEC);
+  ok(e.traits[0].speech.dying.includes(lines.at(-1)!));
+  e.thermalStressSec = e.surviveSec - 0.01;
+  game.step(SIM_STEP_SEC);
+  equal(cause, 'cold');
+  equal(entities.get(e.id), undefined);
+  equal(game.state.credits, balance);
+});
+
+test('overheat kills natives, accelerates collapsing boomer ignition and only impairs deployed workers', () => {
+  for (const id of ['intelligent', 'boomer'] as const) {
+    const { game, site, entities, put, pick } = fixture();
+    put(0, 0, 0, 1e6);
+    const e = entities.get(entities.spawnAlien(game.makeSpecies(id), 'native', pick(0).point)!);
+    ok(e?.kind === 'alien');
+    site.destroyedVoxels = Math.ceil(0.7 * site.initialVoxelCount);
+    game.setTemperature(5000);
+    e.thermalStressSec = e.surviveSec - 0.01;
+    let cause = '', exploded = false;
+    site.bus.on('entity:removed', event => { cause = event.thermalCause ?? ''; });
+    site.bus.on('explosion', event => { exploded = event.kind === 'boomer'; });
+    game.step(SIM_STEP_SEC);
+    if (id === 'boomer') {
+      near(e.swellUntil - site.elapsedSec, trait('boomer', 'exploder').swellSec * 0.75);
+      game.step(2);
+      ok(exploded);
+    }
+    equal(cause, 'heat');
+    equal(entities.get(e.id), undefined);
+  }
+  const { game, site, spawn, entities, put, g } = fixture();
+  const rock = put(0, 0, 0, 1e8);
+  const worker = entities.get(spawn('intelligent', 0)!);
+  ok(worker?.kind === 'alien');
+  game.setTemperature(5000);
+  worker.thermalStressSec = worker.surviveSec;
+  game.step(SIM_STEP_SEC);
+  equal(worker.thermalState, 'heat');
+  near(workFactor(worker), 0.55);
+  near(1e8 - g.hp[rock], trait('intelligent', 'miner').powerMult * 0.55 *
+    requireToolStat('abduction_beam', 'efficiencyMult', {}) * site.damageMult);
+  ok(entities.get(worker.id));
+});
+
+test('expanded upgrade prices and capped stats stay finite, positive and bounded', () => {
+  const upgrades = TOOLS.flatMap(t => t.upgrades);
+  equal(upgrades.length, Object.keys(UPGRADE_COSTS).length);
+  const max = Object.fromEntries(upgrades.map(u => [u.id, u.maxLevel]));
+  equal(max.pickaxe_power, 65);
+  equal(max.drill_power, 55);
+  near(requireToolStat('slave_robot', 'maxUnits', max), 21);
+  near(requireToolStat('cryo_tower', 'auraRadius', max), 10);
+  near(requireToolStat('cryo_tower', 'maxUnits', max), 7);
+  near(requireToolStat('singularity_crusher', 'armorPiercePct', max), 0.68);
+  for (const t of TOOLS) for (const u of t.upgrades) {
+    const value = requireToolStat(t.id, u.stat, max);
+    ok(value > 0 && Number.isFinite(value));
+    if (u.stat === 'yieldMult') ok(value <= 1);
+    if (u.stat === 'armorPiercePct') ok(value < 1);
+    if (u.stat === 'pulseIntervalSec') ok(value > 0.6);
+    let previous = 0;
+    for (let n = 0; n < u.maxLevel; n++) {
+      const cost = getUpgradeCost(u.id, n)!;
+      ok(cost.credits > previous && cost.credits <= 1e15 && Number.isSafeInteger(cost.resource?.amount ?? 0));
+      previous = cost.credits;
+    }
+    equal(getUpgradeCost(u.id, u.maxLevel), null);
+  }
+});
+
+test('range previews distinguish ice, damage, protected matter and buried carry targets', () => {
+  const { game, g, put } = fixture();
+  game.setTemperature(400);
+  const solid = put(0), gas = put(1, 0, 0, 3, 'air'), liquid = put(-1, 0, 0, 3, 'water');
+  const dark = put(0, 1, 0, 3, 'dark_matter');
+  for (const { id } of TOOLS) {
+    const cooling = ['cryo_tower', 'dyson_cooler', 'entropy_inverter'].includes(id);
+    const utility = id === 'slave_robot' || id === 'abduction_beam';
+    equal(previewVoxel(g, dark, id), null);
+    equal(previewVoxel(g, gas, id), cooling || id === 'cryo_bomb' ? 'freeze' : null);
+    equal(previewVoxel(g, liquid, id), cooling || id === 'cryo_bomb' ? 'freeze' : utility ? null : 'damage');
+    equal(previewVoxel(g, solid, id), cooling || utility ? null : 'damage');
+  }
+  game.setTemperature(1);
+  equal(previewVoxel(g, gas, 'cryo_bomb'), 'damage');
+  put(0, -1); put(0, 0, 1); put(0, 0, -1); put(0, 1);
+  equal(previewVoxel(g, solid, 'pickaxe'), 'damage');
+  equal(previewVoxel(g, solid, 'bomb'), null);
+});
+
+test('tooltip placements flip above, below and sideways and stay inside narrow viewports', () => {
+  for (const left of [0, 120, 280]) for (const top of [0, 100, 210]) {
+    const a = { left, right: left + 20, top, bottom: top + 20 };
+    const p = tooltipPosition(a, 110, 120, 300, 230);
+    ok(p.left >= 10 && p.left <= 180 && p.top >= 10 && p.top <= 100);
+    if (!top) equal(p.top, 30);
+    if (top === 210) equal(p.top, 80);
+    if (top === 100 && !left) equal(p.left, 30);
+    if (top === 100 && left === 280) equal(p.left, 160);
+  }
 });

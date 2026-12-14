@@ -1,11 +1,10 @@
 import { requireToolStat } from '../data/index.ts';
-import type { UpgradeLevels } from '../data/index.ts';
+import type { CoolingDeviceKind, DeviceKind, UpgradeLevels } from '../data/index.ts';
 import type { EntityBase, EntitySystem } from './EntitySystem.ts';
 import { source } from '../tools/actions/mining.ts';
-import { applyDamage } from '../world/damage.ts';
+import { areaDamage } from '../world/damage.ts';
 
-export type CoolingDeviceKind = 'cryo_tower' | 'dyson_cooler' | 'entropy_inverter';
-export type DeviceKind = CoolingDeviceKind | 'seismic_thumper' | 'nanite_hive';
+export type { CoolingDeviceKind, DeviceKind } from '../data/index.ts';
 export const isCoolingDevice = (kind: string): kind is CoolingDeviceKind =>
   kind === 'dyson_cooler' || kind === 'cryo_tower' || kind === 'entropy_inverter';
 export function isDevice<T extends { kind: string }>(entity: T): entity is Extract<T, { kind: DeviceKind }> {
@@ -14,6 +13,7 @@ export function isDevice<T extends { kind: string }>(entity: T): entity is Extra
 export const deviceTool = (kind: DeviceKind) => kind === 'nanite_hive' ? 'nanite_swarm' : kind;
 export interface Device extends EntityBase {
   kind: DeviceKind;
+  lastPlacedAt: number;
   nextPulse?: number;
 }
 export function deviceCooling(e: Device, levels: UpgradeLevels) {
@@ -25,6 +25,7 @@ export function deviceCooling(e: Device, levels: UpgradeLevels) {
 export function deviceAura(e: Device, levels: UpgradeLevels) {
   return {
     pos: e.pos,
+    floorTempK: requireToolStat(deviceTool(e.kind), 'floorTempK', levels),
     radius: requireToolStat(deviceTool(e.kind), 'auraRadius', levels),
     factor: requireToolStat(deviceTool(e.kind), 'auraTempFactor', levels),
   };
@@ -39,8 +40,8 @@ export function pulseDevice(sys: EntitySystem, e: Device) {
   if (site.elapsedSec + 1e-9 < e.nextPulse) return;
   e.nextPulse += interval;
   const pos = { ...e.pos }, radius = requireToolStat(tool, 'aoeRadius', levels);
-  const power = requireToolStat(tool, 'power', levels), src = source(site, tool);
-  site.grid.forEachInSphere(pos.x, pos.y, pos.z, radius, i => applyDamage(site, i, power, src));
+  const power = requireToolStat(tool, 'power', levels), damage = areaDamage(site, pos, source(site, tool));
+  site.grid.forEachInSphere(pos.x, pos.y, pos.z, radius, i => damage(i, power));
   if (e.kind === 'seismic_thumper') {
     for (const a of sys.aliensInSphere(pos, radius))
       if (a.origin === 'native') a.stunnedUntil = Math.max(a.stunnedUntil, site.elapsedSec + requireToolStat(tool, 'stunSec', levels));

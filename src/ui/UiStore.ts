@@ -1,4 +1,5 @@
 import {
+  formatTemp, getGasOverheadDamageMult, getTool, requireToolStat, MIN_TEMPERATURE_K, resolveAlienComfortTemp,
   CMB_TEMP_K,
   COMPLETION_THRESHOLD,
   estimateBody,
@@ -14,6 +15,8 @@ import {
 } from '../data/index.ts';
 import type { CelestialBodyTemplate, MaterialId } from '../data/index.ts';
 import type { Game } from '../core/Game.ts';
+import { isCoolingDevice } from '../entities/Device.ts';
+import { dying } from '../entities/Alien.ts';
 import { FLAG_FROZEN } from '../world/VoxelGrid.ts';
 
 const estimates = new WeakMap<CelestialBodyTemplate, ReturnType<typeof estimateBody>>();
@@ -47,8 +50,31 @@ export function uiSnapshot(
   const traitWarning = alien?.kind === 'alien'
     ? alien.traits.map(t => traitWarnings[t.id]).filter(Boolean).join(' · ') : '';
   const unlockedAchievements = game.unlockedAchievements().map(a => a.id);
+  const natives = game.entities?.aliens().filter(a => a.origin === 'native') ?? [];
+  const native = natives[0] ?? (s?.species && resolveAlienComfortTemp(
+    s.species.secondary ? [s.species.primary, s.species.secondary] : [s.species.primary],
+    s.initialTempK, 'native', MIN_TEMPERATURE_K));
+  const thermalSummaryKo = natives.some(a => a.thermalState === 'cold')
+    ? '저체온 스트레스 감지 (냉각으로 동사 진행 중)' : natives.some(a => a.thermalState === 'heat')
+      ? '과열 스트레스 감지 (고온으로 열사 진행 중)' : '안정 (적정 온도 범위 내)';
+  const device = game.pick?.deviceId !== undefined ? game.entities?.get(game.pick.deviceId) : null;
   const hover =
-    s && alien?.kind === 'alien'
+    s && device && (device.kind === 'cryo_tower' || device.kind === 'seismic_thumper') ? (() => {
+      const tool = device.kind, cooling = tool === 'cryo_tower';
+      const radius = requireToolStat(tool, cooling ? 'auraRadius' : 'aoeRadius', state.upgradeLevels).toFixed(1);
+      const remain = Math.max(0, (device.nextPulse ?? 0) - s.elapsedSec);
+      const selected = device.id === tools.relocatingEntityId;
+      return {
+        kind: 'device' as const, targetKey: 'd:' + device.id, nameKo: getTool(tool).nameKo,
+        formula: cooling ? '국소 돔 반경 ' + radius + '칸 · 하한 ' +
+          formatTemp(requireToolStat(tool, 'floorTempK', state.upgradeLevels) * s.buffs.policyStats.freezeFloorMult)
+          : '반경 ' + radius + '칸 · 다음 진동 ' + remain.toFixed(1) + '초',
+        hp: 0, maxHp: 0, hpRatio: 0, colorHex: selected ? '#ffd166' : getTool(tool).accentHex,
+        frozen: true, requiresFreeze: false, state: 'solid' as const,
+        warningKo: !selected ? UI_TEXT.seismicHoverHint
+          : cooling ? '재배치 대상 선택됨 — 새 위치 클릭으로 무료 이동 (우클릭·ESC 취소)' : UI_TEXT.seismicHoverSelectedHint,
+      };
+    })() : s && alien?.kind === 'alien'
       ? {
           kind: 'alien' as const,
           targetKey: 'a:' + alien.id,
@@ -61,11 +87,17 @@ export function uiSnapshot(
           frozen: true,
           requiresFreeze: false,
           state: 'solid' as const,
-          warningKo: traitWarning || (
+          thermalState: alien.thermalState,
+          warningKo: ['적정 온도 ' + formatTemp(alien.acclMinK) + ' ~ ' + formatTemp(alien.acclMaxK),
+            alien.thermalState === 'ok' ? '안정' : (alien.thermalState === 'cold' ? '저체온' : '과열') +
+              (deployed ? ' · 작업 효율 55%' : (dying(alien) ? ' · 임종 경고' : '') +
+                ' ' + alien.thermalStressSec.toFixed(1) + '/' + alien.surviveSec + '초'),
+            !deployed && ['평시', '비상 경보', '행성 붕괴'][s.disasterStage()],
+            traitWarning || (
             s.elapsedSec < alien.fleeUntil
               ? '도망치는 중'
               : alien.traits.some((t) => t.id === 'boomer')
-                ? '충격 시 폭발!'
+                ? '충격 시 폭발'
                 : alien.origin === 'deployed'
                   ? '파견 인력'
                   : alien.traits.some((t) => t.id === 'metallic_gleaner')
@@ -74,11 +106,23 @@ export function uiSnapshot(
                       ? '행성 가열 중'
                       : alien.traits.some((t) => t.id === 'frost_mite')
                         ? '이동식 냉각 오라'
-                        : '토착 방해 생물'),
+                        : '토착 방해 생물')].filter(Boolean).join(' · '),
         }
       : s && m
         ? (() => {
             const maxHp = getVoxelMaxHp(m, frozen, s.hpScale);
+            const warnings: string[] = [];
+            if (!frozen) {
+              if (m.requiresFreeze) warnings.push(UI_TEXT.requiresFreezeWarning);
+              else if (m.state === 'gas') warnings.push(
+                (isCoolingDevice(tools.selected) || tools.selected === 'cryo_bomb')
+                ? UI_TEXT.unfrozenGasCryoReady : UI_TEXT.unfrozenGasWarning);
+              else warnings.push(m.state === 'liquid' ? UI_TEXT.unfrozenLiquidWarning : UI_TEXT.unfrozenWarning);
+            }
+            const layers = s.grid.countUnfrozenGasAbove(i, s.gravityCenterAt(s.grid.worldOf(i)));
+            if (layers && (frozen || (m.state !== 'gas' && !m.requiresFreeze)))
+              warnings.push(UI_TEXT.gasOverheadWarningFmt.replace('{layers}', String(layers))
+                .replace('{pct}', String(Math.round(1000 * getGasOverheadDamageMult(layers)) / 10)));
             const palette = s.template.paletteOverrides?.[m.id];
             const colorHex =
               (frozen && m.state !== 'solid'
@@ -96,11 +140,7 @@ export function uiSnapshot(
               frozen,
               requiresFreeze: m.requiresFreeze,
               state: m.state,
-              warningKo: frozen
-                ? null
-                : m.requiresFreeze
-                  ? UI_TEXT.requiresFreezeWarning
-                  : UI_TEXT.unfrozenWarning,
+              warningKo: warnings.join('\n') || null,
             };
           })()
         : null;
@@ -119,14 +159,18 @@ export function uiSnapshot(
     license: { ...getLicenseProgress(state.licenseXp), xp: state.licenseXp, rank },
     upgradeVersion,
     upgradeLevels: state.upgradeLevels,
+    relocatingEntityId: tools.relocatingEntityId,
+    relocatingKind: tools.relocatingKind,
     tools: TOOLS.map((t) => {
-      const cost = tools.freeUses[t.id]
+      const moving = tools.isFreeRelocate(t.id, null);
+      const cost = moving || tools.freeUses[t.id]
         ? 0
         : getToolUsageCost(t.id, state.upgradeLevels, s?.effectiveCostMult ?? 1);
       return {
         id: t.id,
         unlocked: level >= t.unlockLicenseLevel,
         selected: t.id === tools.selected,
+        moving,
         affordable: state.credits >= cost,
         cost,
         cooldownRatio: tools.cooldownRatio(t.id),
@@ -151,6 +195,7 @@ export function uiSnapshot(
           tier: s.template.tier,
           targetName: s.targetName,
           noticeNumber: s.noticeNumber,
+          initialTempK: s.initialTempK,
           tempK: s.tempK,
           ambientTempK: s.ambientTempK,
           freezeStagesK: s.freezeStagesK,
@@ -170,12 +215,14 @@ export function uiSnapshot(
           composition, initialComposition: s.meta.compositionByMaterial,
           radius: Math.max(...s.meta.bodies.map((b) => b.radius), 0),
           reasonKo: s.reasonKo,
-          native: s.species && {
+          disasterStage: s.disasterStage(),
+          native: s.species && native && {
+            acclMinK: native.acclMinK, acclMaxK: native.acclMaxK, thermalSummaryKo,
             name: s.species.fullNameKo,
             primary: s.species.primary,
             secondary: s.species.secondary,
           },
-          nativeCount: game.entities?.aliens().filter((a) => a.origin === 'native').length ?? 0,
+          nativeCount: natives.length,
           hover,
         }
       : null,

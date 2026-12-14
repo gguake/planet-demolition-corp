@@ -1,3 +1,4 @@
+import { setTooltip } from './Tooltip.ts';
 import { CELESTIAL_BODY_BY_ID, COSMIC_TIERS, MATERIALS, formatTemp, getAlienTrait } from '../data/index.ts';
 import type { UiState } from './UiStore.ts';
 import { el, hook, metric, put } from './dom.ts';
@@ -38,9 +39,8 @@ export function makeTelemetry(s: UiState) {
     table,
   );
   const rows = MATERIALS.map((m) => {
-    const segment = el('i');
+    const segment = el('i', 'seg');
     segment.style.background = m.colorHex;
-    segment.title = m.nameKo;
     composition.append(segment);
     const line = metric(m.nameKo + ' · ' + m.formula, '');
     table.append(line);
@@ -83,6 +83,10 @@ export function makeTelemetry(s: UiState) {
           composition.append(segment);
           table.append(line);
           segment.style.width = pct + '%';
+          const stateKo = { solid: '고체', liquid: '액체', gas: '기체', plasma: '플라스마' }[m.state];
+          setTooltip(segment, '잔존 비중: ' + pct.toFixed(1) + '% (' + n.toLocaleString('ko-KR') + '칸)\n상태: ' +
+            stateKo + (m.freezingPointK === null ? ' · 상시 고체' : ' · 동결점 ' + formatTemp(m.freezingPointK)),
+            m.nameKo + ' (' + m.formula + ')');
           put(line.lastElementChild as HTMLElement, display.toFixed(1) + '%');
         }
         const massKg = t.realMassKg * densitySum / Math.max(Number.MIN_VALUE, initialDensitySum);

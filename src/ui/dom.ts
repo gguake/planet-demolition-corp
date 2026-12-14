@@ -1,3 +1,4 @@
+import { setTooltip } from './Tooltip.ts';
 import type { ContractModifierId } from '../data/index.ts';
 import { CONTRACT_MODIFIER_BY_ID, formatCredits } from '../data/index.ts';
 
@@ -43,7 +44,8 @@ export function chip(label: string, color?: string) {
 export function modifierChip(id: ContractModifierId) {
   const m = CONTRACT_MODIFIER_BY_ID[id];
   const badge = chip(m.glyph + ' ' + m.nameKo, m.positive ? '#9ce2cc' : '#ffc48c');
-  badge.title = m.descKo;
+  setTooltip(badge, m.descKo + '\n※ 계약 수주 시 자동 적용되며 철거 완료 정산서에 반영됩니다.',
+    m.glyph + ' ' + m.nameKo + (m.positive ? ' (유리 특약)' : ' (가중 특약)'));
   badge.tabIndex = 0;
   return badge;
 }

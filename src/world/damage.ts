@@ -1,5 +1,6 @@
-import { getGlobalStat, getTool, getToolStat, getVoxelCredits, getVoxelMaxHp, getVoxelResourceUnits } from '../data/index.ts';
+import { getGasOverheadDamageMult, getGlobalStat, getTool, getToolStat, getVoxelCredits, getVoxelMaxHp, getVoxelResourceUnits } from '../data/index.ts';
 import type { ToolFluidRule, ToolId } from '../data/index.ts';
+import type { Vec3 } from '../core/rng.ts';
 import type { Site } from './Site.ts';
 import { FLAG_FROZEN } from './VoxelGrid.ts';
 
@@ -10,12 +11,26 @@ export interface DamageSource {
   yieldMult: number;
   carry?: boolean;
   settlement?: boolean;
+  skipDisturb?: boolean;
 }
 export interface DamageResult {
   dealt: number;
   destroyed: boolean;
   overflow: number;
   immune: boolean;
+}
+
+/** One disturbance at the impact center on the first damaging hit of this action. */
+export function areaDamage(site: Site, center: Vec3, source: DamageSource) {
+  const src = { ...source, skipDisturb: true };
+  let hit = false;
+  return (index: number, power: number) => {
+    const result = applyDamage(site, index, power, src);
+    if (!hit && result.dealt > 0) {
+      hit = true;
+      if (site.disasterStage() === 1) site.disturb(center);
+    }
+  };
 }
 
 /** The optional flat multiplier is 1 for a carry hit whose power already includes the license bonus. */
@@ -29,7 +44,7 @@ export function applyDamage(
   const grid = site.grid,
     material = grid.materialDef(index);
   const frozen = !!(grid.flags[index] & FLAG_FROZEN);
-  const immune = !!material?.requiresFreeze && !frozen;
+  const immune = !frozen && (!!material?.requiresFreeze || (material?.state === 'gas' && !src.settlement));
   const empty = { dealt: 0, destroyed: false, overflow: 0, immune };
   if (!material || immune) return empty;
   const fluid = material.state !== 'solid' && !frozen;
@@ -42,16 +57,21 @@ export function applyDamage(
   const critChance = Math.min(1, policyStats.critChance + prestigeStats.critChance);
   const critical = manual && !src.carry && critChance > 0 && site.rng() < critChance;
   if (critical && src.toolId) site.bus.emit('crit:hit', { index, toolId: src.toolId });
-  const damage = (basePower * flatMult + src.armorPiercePct * max) * multiplier * audit * (critical ? policyStats.critMult : 1);
+  const overhead = src.settlement || !grid.unfrozenGasCount ? 1 : getGasOverheadDamageMult(
+    grid.countUnfrozenGasAbove(index, site.gravityCenterAt(grid.worldOf(index))),
+  );
+  const damage = overhead * (basePower * flatMult + src.armorPiercePct * max) * multiplier * audit * (critical ? policyStats.critMult : 1);
+  if (!src.skipDisturb && !src.settlement && damage > 0 && site.disasterStage() === 1) site.disturb(grid.worldOf(index));
   const before = grid.hp[index],
     left = before - damage;
   if (left > 0) {
     grid.hp[index] = left;
+    if (fluid && material.state === 'liquid' && !material.requiresFreeze) site.thermal.trackLiquid(index);
     grid.markChanged(index);
     site.bus.emit('voxel:damaged', { index, hpRatio: left / max });
     return { dealt: damage, destroyed: false, overflow: 0, immune: false };
   }
-  const yieldScale = (fluid ? src.fluid.yieldMult : 1) * src.yieldMult;
+  const yieldScale = fluid && material.state === 'gas' ? 0 : (fluid ? src.fluid.yieldMult : 1) * src.yieldMult;
   const local = site.localYield(index);
   const account = site.account, levels = account.upgradeLevels;
   const valueMult = getGlobalStat('voxelCreditMult', levels) * site.eventVoxelCreditMult * site.alienCreditMult *
@@ -68,6 +88,7 @@ export function applyDamage(
   if (material.state !== 'solid') site.tally.fluidDestroyed++;
   if (fluid) site.tally.unfrozenDestroyed++;
   if (material.category === 'civilization') site.tally.civilizationDestroyed++;
+  if (material.state === 'liquid') site.thermal.untrackLiquid(index);
   grid.clear(index);
   site.destroyedVoxels++;
   if (credits) site.bus.emit('credits:changed', { credits: account.credits, delta: credits, reason: 'voxel' });

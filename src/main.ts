@@ -35,10 +35,16 @@ async function boot(app: HTMLElement) {
   ui.append(loading);
   app.replaceChildren(canvas, ui);
   await assets.preloadAll();
-  const state = SaveSystem.load(),
+  let storage: Storage | null = null;
+  try {
+    storage = window.localStorage;
+  } catch {
+    // Storage may be disabled in private browsing.
+  }
+  const state = SaveSystem.load(storage),
     renderer = new Renderer(canvas, assets),
     bus = new EventBus();
-  const game = new Game(state, bus, Math.random, true);
+  const game = new Game(state, bus, Math.random, true, storage);
   const audio = new AudioManager(
     bus,
     () => state.settings,
@@ -111,6 +117,7 @@ async function boot(app: HTMLElement) {
       !shiftPaused &&
       !!pointer &&
       !!game.pick &&
+      !game.pick.isUnfrozenGas && game.pick.deviceId === undefined &&
       !isDeployedAlien &&
       !hoveredVoxelImmune &&
       !game.blockingOverlay &&
@@ -127,7 +134,7 @@ async function boot(app: HTMLElement) {
     if (dt > 0) game.update(dt);
     renderer.reducedMotion = state.settings.reducedMotion;
     renderer.setEntities(
-      game.entities?.all().map((e) => entityPose(e, game.site!, state.settings.reducedMotion)) ?? [],
+      game.entities?.all().map((e) => entityPose(e, game.site!, state.settings.reducedMotion, game.tools.relocatingEntityId)) ?? [],
     );
     renderer.frame(dt, game.pick);
     audio.update(dt, game.tools.firingHold && !!game.pick);
@@ -156,10 +163,22 @@ async function boot(app: HTMLElement) {
   }
   const events = new AbortController(),
     options = { signal: events.signal };
+  let rightDown: { x: number; y: number } | null = null;
+  const capture = { ...options, capture: true };
+  window.addEventListener('pointerdown', e => {
+    if (e.button === 2) rightDown = { x: e.clientX, y: e.clientY };
+  }, capture);
+  window.addEventListener('pointerup', e => {
+    if (e.button !== 2) return;
+    if (rightDown && Math.hypot(e.clientX - rightDown.x, e.clientY - rightDown.y) < 6) game.tools.cancelRelocate();
+    rightDown = null;
+  }, capture);
+  window.addEventListener('pointercancel', () => { rightDown = null; }, capture);
   const hiddenInput = () => { if (document.hidden) renderNow(); };
   window.addEventListener(
     'keydown',
     (e) => {
+      if (e.code === 'Escape') game.tools.cancelRelocate();
       shiftPaused = e.shiftKey;
       if (
         e.code === 'KeyH' &&
@@ -195,6 +214,7 @@ async function boot(app: HTMLElement) {
   window.addEventListener(
     'blur',
     () => {
+      rightDown = null;
       shiftPaused = false;
       hoverDwellSec = 0;
       game.tools.hovering = false;

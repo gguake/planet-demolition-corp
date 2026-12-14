@@ -201,8 +201,8 @@ export class VoxelMesh {
       bumpScale: 0.03,
       roughness: 0.46,
       transparent: true,
-      opacity: 0.95,
-      depthWrite: true,
+      opacity: 0.36,
+      depthWrite: false,
     });
     this.fluidMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
@@ -211,7 +211,7 @@ export class VoxelMesh {
       bumpScale: 0.03,
       roughness: 0.30,
       transparent: true,
-      opacity: 0.58,
+      opacity: 0.4,
       depthWrite: false,
     });
     const airMat = new THREE.MeshStandardMaterial({
@@ -233,7 +233,7 @@ export class VoxelMesh {
       vertexColors: true,
       map: b.exotic.map,
       transparent: true,
-      opacity: 0.58,
+      opacity: 0.4,
       depthWrite: false,
       roughness: 0.35,
     });
@@ -316,7 +316,6 @@ export class VoxelMesh {
 
     const gridOff = site.grid.onChange((i) => {
       this.dirty.add(i);
-      if (site.grid.materialDef(i)?.id === 'air') site.grid.forEachNeighbor(i, (n) => this.dirty.add(n));
     });
     const hitOff = site.bus.on('voxel:damaged', ({ index }) => {
       this.flashes.add(index);
@@ -450,12 +449,7 @@ export class VoxelMesh {
       flags = grid.flags[i];
     const frozen = !!(flags & FLAG_FROZEN);
     let next = -1;
-    let visible = !!(flags & FLAG_EXPOSED);
-    if (m && !visible && m.id !== 'air')
-      grid.forEachNeighbor(i, (n) => {
-        if (grid.materialDef(n)?.id === 'air' && !(grid.flags[n] & FLAG_FROZEN)) visible = true;
-      });
-    if (m && visible) next = batchFor(m, frozen);
+    if (m && flags & FLAG_EXPOSED) next = batchFor(m, frozen);
 
     const old = this.batch[i];
     if (old !== next && old >= 0) this.remove(i, old);
@@ -561,7 +555,7 @@ export class VoxelMesh {
       }
     }
     this.elapsed += dt;
-    this.fluidMat.opacity = 0.62 + 0.035 * Math.sin(2 * this.elapsed);
+    this.fluidMat.opacity = 0.4 + 0.035 * Math.sin(2 * this.elapsed);
     this.glowMat.opacity = 0.94 + 0.015 * Math.sin(2.7 * this.elapsed);
 
     if (!reducedMotion && dt > 0) {

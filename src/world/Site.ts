@@ -65,6 +65,7 @@ export class Site {
   bonusTargetSec = 0;
   hasDeployedCrab = false;
   localYield: (index: number) => { credits: number; units: number } = () => ({ credits: 1, units: 1 });
+  disturb: (pos: Vec3) => void = () => {};
   auditDamage: (index: number) => number = () => 1;
   get hpScale() { return this.template.hpScale * this.modEffects.hpMult; }
   get ambientTempK() { return Math.max(0.01, this.template.ambientTempK + this.modEffects.tempOffsetK); }
@@ -86,6 +87,8 @@ export class Site {
   readonly bus: EventBus;
   readonly account: SiteAccount;
   readonly initialMaterial: Uint8Array;
+  readonly initialCivVoxels: number;
+  readonly damagedLiquids = new Set<number>();
   readonly tally: SiteTally = {
     voxelIncome: 0,
     consumableSpend: 0,
@@ -96,6 +99,7 @@ export class Site {
     unfrozenDestroyed: 0,
     civilizationDestroyed: 0,
   };
+  readonly initialTempK: number;
   tempK: number;
   elapsedSec = 0;
   destroyedVoxels = 0;
@@ -125,12 +129,15 @@ export class Site {
       licenseXp: 0,
       upgradeLevels: {},
     };
-    this.tempK = Math.max(MIN_TEMPERATURE_K, template.initialTempK + this.modEffects.tempOffsetK);
+    this.initialTempK = Math.max(MIN_TEMPERATURE_K, template.initialTempK + this.modEffects.tempOffsetK);
+    this.tempK = this.initialTempK;
     const { grid, meta } = generateBody({
       ...template, hpScale: this.hpScale, initialTempK: this.tempK,
     }, seed, this.modEffects.nativeSpawnMult);
     this.grid = grid;
     this.meta = meta;
+    this.initialCivVoxels = MATERIALS.reduce((n, m) =>
+      n + (m.category === 'civilization' ? meta.compositionByMaterial[m.id] ?? 0 : 0), 0);
     this.initialMaterial = new Uint8Array(grid.material);
     this.freezeStagesK = [
       ...new Set(
@@ -171,6 +178,11 @@ export class Site {
   }
   get completed() {
     return this.isComplete();
+  }
+  disasterStage(): 0 | 1 | 2 {
+    if (this.progress() >= 0.70) return 2;
+    return this.progress() >= 0.35 ||
+      (this.initialCivVoxels > 0 && this.tally.civilizationDestroyed >= this.initialCivVoxels * 0.5) ? 1 : 0;
   }
   progress() {
     return Math.max(0, this.destroyedVoxels / (this.initialVoxelCount + this.addedVoxels));
@@ -230,6 +242,8 @@ export class Site {
       if (!mat || !Number.isFinite(hp) || hp <= 0) continue;
       const maxHp = getVoxelMaxHp(mat, !!(this.grid.flags[index] & FLAG_FROZEN), this.hpScale);
       this.grid.hp[index] = Math.max(0.01, Math.min(maxHp, hp));
+      if (mat.state === 'liquid' && !mat.requiresFreeze && !(this.grid.flags[index] & FLAG_FROZEN) && hp < maxHp)
+        this.thermal.trackLiquid(index);
       this.grid.markChanged(index);
     }
     for (const [index, hp] of damaged) {
@@ -238,6 +252,8 @@ export class Site {
       if (!mat || !Number.isFinite(hp) || hp <= 0) continue;
       const maxHp = getVoxelMaxHp(mat, !!(this.grid.flags[index] & FLAG_FROZEN), this.hpScale);
       this.grid.hp[index] = Math.max(0.01, Math.min(maxHp, hp));
+      if (mat.state === 'liquid' && !mat.requiresFreeze && !(this.grid.flags[index] & FLAG_FROZEN) && hp < maxHp)
+        this.thermal.trackLiquid(index);
       this.grid.markChanged(index);
     }
   }

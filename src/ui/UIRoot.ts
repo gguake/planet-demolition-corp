@@ -1,9 +1,10 @@
+import { setTooltip, mountTooltip } from './Tooltip.ts';
 import type { Game } from '../core/Game.ts';
 import type { AudioManager } from '../audio/AudioManager.ts';
 import type { AssetLoader } from '../render/AssetLoader.ts';
 import type { Renderer } from '../render/Renderer.ts';
 import type { ToolId } from '../data/index.ts';
-import { ACHIEVEMENT_BY_ID, formatHp, getToolByHotkeyCode } from '../data/index.ts';
+import { UI_TEXT, ACHIEVEMENT_BY_ID, formatHp, getToolByHotkeyCode } from '../data/index.ts';
 import { HOVER_MINE_TOOLS } from '../tools/ToolSystem.ts';
 import { UiStore, siteKey, type UiState } from './UiStore.ts';
 import { makeHud } from './Hud.ts';
@@ -89,7 +90,9 @@ export function mountUi(
   targetHead.append(targetSwatch, targetName, targetFormula, targetHpText);
   targetPlate.append(targetHead, targetBar.track, targetWarn);
   targetPlate.hidden = true;
-  topStack.append(targetPlate, hud.guidance, toasts.chain);
+  const banner = el('aside', 'relocate-banner glass');
+  banner.setAttribute('role', 'status');
+  topStack.append(banner, targetPlate, hud.guidance, toasts.chain);
   hudStack.append(hud.root, topStack);
   const fieldDock = el('div', 'field-dock'),
     hoverToggle = button(
@@ -107,6 +110,7 @@ export function mountUi(
   const field = el('div', 'field');
   field.append(hudStack, fieldDock, toolbar.root, drawer, popup.root);
   root.replaceChildren(speech.root, field, overlay, toasts.root);
+  const tooltip = mountTooltip(root);
   let panel: { root: HTMLElement; update: (s: UiState) => void } | null = null,
     drawerKey = '',
     modalKey = '',
@@ -190,9 +194,14 @@ export function mountUi(
     }
     panel?.update(s);
     placePopup(s, tab);
+    banner.hidden = s.relocatingEntityId === null;
+    if (!banner.hidden) put(banner, s.relocatingKind === 'cryo_tower' ? UI_TEXT.cryoRelocatePrompt : UI_TEXT.seismicRelocatePrompt);
     const sample = s.site?.hover;
     targetPlate.hidden = !sample;
     if (sample) {
+      targetPlate.dataset.kind = sample.kind;
+      targetPlate.dataset.state = sample.kind === 'alien' ? sample.thermalState : sample.frozen ? 'solid' : sample.state;
+      targetBar.track.hidden = targetHpText.hidden = sample.kind === 'device';
       const changed = sample.targetKey !== lastTargetKey;
       lastTargetKey = sample.targetKey;
       targetSwatch.style.backgroundColor = sample.colorHex;
@@ -230,10 +239,14 @@ export function mountUi(
           ? '호버 대기 [H]'
           : '호버 채굴 OFF [H]',
     );
-    hoverToggle.title =
-      hoverState === 'standby'
-        ? '곡괭이·드릴 선택 시 마우스 올리기로 자동 채굴됩니다 (Shift 일시정지)'
-        : '마우스를 올리기만 해도 곡괭이·드릴로 채굴합니다 (Shift 일시정지)';
+    if (hoverState === 'active') setTooltip(hoverToggle,
+      '클릭 없이 마우스 커서를 올리기만 해도 곡괭이·드릴로 자동 채굴합니다.\nShift 키를 누르고 있는 동안에는 일시 정지됩니다.',
+      '호버 채굴 작동 중 [H]');
+    else if (hoverState === 'standby') setTooltip(hoverToggle,
+      '호버 채굴이 켜져 있으나 현재 선택한 장비는 수동 조작 전용입니다.\n곡괭이(1)나 드릴(2)로 전환하면 즉시 자동 채굴이 재개됩니다.',
+      '호버 채굴 대기 상태 [H]');
+    else setTooltip(hoverToggle, '좌클릭으로만 채굴합니다.\n켜면 곡괭이·드릴 사용 시 마우스를 올리는 것만으로 연속 채굴할 수 있습니다.',
+      '호버 채굴 꺼짐 [H]');
     put(
       hint,
       hoverState === 'active'
@@ -371,7 +384,7 @@ export function mountUi(
   const offMedal = game.bus.on('achievement:unlocked', ({ id }) => {
     game.bus.emit('toast', { textKo: '공로 훈장 수령 가능 · ' + ACHIEVEMENT_BY_ID[id].nameKo, tone: 'good', medalId: id });
   });
-  const off = store.subscribe(update);
+  const off = store.subscribe(s => { update(s); tooltip.refresh(); });
   update(store.getState());
   const keys = (e: KeyboardEvent) => {
     if (e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
@@ -388,7 +401,7 @@ export function mountUi(
     if (!overlay.hidden) {
       if (e.code === 'Tab') {
         const nodes = Array.from(
-          overlay.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled)'),
+          overlay.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),[tabindex="0"]'),
         ).filter((n) => n.getClientRects().length);
         const first = nodes[0],
           last = nodes.at(-1);
@@ -410,7 +423,7 @@ export function mountUi(
     if (
       e.code === 'Tab' &&
       !e.shiftKey &&
-      !(e.target instanceof HTMLElement && e.target.closest('button:not(.drawer-handle)'))
+      !(e.target instanceof HTMLElement && e.target.closest('button:not(.drawer-handle), [tabindex="0"]'))
     ) {
       e.preventDefault();
       if (!e.repeat) toggle();
@@ -436,6 +449,7 @@ export function mountUi(
     dispose() {
       window.removeEventListener('resize', onResize);
       document.removeEventListener('keydown', keys);
+      tooltip.dispose();
       offMedal();
       off();
       store.dispose();

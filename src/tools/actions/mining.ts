@@ -55,6 +55,6 @@ export function swing(s: Site, index: number, mult = 1, by: ToolId | null = 'pic
     const result = applyDamage(s, index, power, n ? { ...src, carry: true } : src, n === 0 ? s.damageMult : 1);
     if (!result.destroyed || result.overflow <= 0) break;
     power = result.overflow;
-    index = s.grid.stepToward(index, center);
+    index = s.grid.nextCarry(index, center);
   }
 }

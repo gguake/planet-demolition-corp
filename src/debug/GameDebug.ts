@@ -42,7 +42,7 @@ function aim(game: Game, index: number): PickResult | null {
     { x: 0, y: 0, z: -1 },
   ];
   normals.sort((a, b) => (b.x - a.x) * v.x + (b.y - a.y) * v.y + (b.z - a.z) * v.z);
-  const normal = normals.find((n) => g.isEmpty(g.voxelAtWorld(p.x + n.x, p.y + n.y, p.z + n.z))) ?? normals[0];
+  const normal = normals.find((n) => !g.isSolidSupport(g.voxelAtWorld(p.x + n.x, p.y + n.y, p.z + n.z))) ?? normals[0];
   const { i, j, k } = g.coords(index),
     adjacentCoords = { i: i + normal.x, j: j + normal.y, k: k + normal.z };
   const point = offset(p, normal, 0.5);
@@ -56,6 +56,7 @@ function aim(game: Game, index: number): PickResult | null {
     hitPoint: point,
     adjacentIndex: g.voxelAtWorld(p.x + normal.x, p.y + normal.y, p.z + normal.z),
     adjacentCoords,
+    isUnfrozenGas: g.isUnfrozenGas(index),
   };
 }
 export function installGameDebug(

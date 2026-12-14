@@ -1,5 +1,6 @@
+import { setTooltip } from './Tooltip.ts';
 import {
-  CELESTIAL_BODY_BY_ID,
+  COSMIC_TIERS, LICENSE_LEVELS, CELESTIAL_BODY_BY_ID,
   CATEGORY_INFO,
   RANK_BY_ID,
   MATERIALS,
@@ -31,7 +32,6 @@ export function makeHud(logo: string, open: (name: string) => void) {
     heat = meter('heat'),
     ticks = el('div', 'ticks');
   const lock = button('', () => open('dyson'), 'horizon');
-  lock.title = '다이슨 사이펀 개조 서류 열기';
   lock.append(icon('lock'), ' 블랙홀');
   const warning = el('small', 'cmb', UI_TEXT.belowCmbWarning);
   const progressBox = el('div', 'instrument'),
@@ -47,7 +47,8 @@ export function makeHud(logo: string, open: (name: string) => void) {
   heat.track.append(ticks);
   const guidance = el('p', 'freeze-guidance');
   heatBox.append(tLine, heat.track, warning);
-  warning.title = UI_TEXT.belowCmbWarning;
+  setTooltip(warning, '현재 현장 온도가 우주 평균 배경 온도보다 낮습니다.\n열역학 제2법칙 위반 과태료 고지 대상이나 단속반 인력 부족으로 작업은 정상 진행됩니다.',
+    '우주배경복사(2.725 K) 미만');
   warning.textContent = 'CMB 미만';
   progressBox.append(pLine, completion.track);
   const account = el('div', 'account'),
@@ -90,27 +91,40 @@ export function makeHud(logo: string, open: (name: string) => void) {
       prestige.hidden = s.license.level < 10 && s.prestige === 0;
       badge.hidden = !s.unclaimedAchievementsCount;
       put(badge, String(s.unclaimedAchievementsCount));
-      badge.title = '수령 대기 훈장';
+      setTooltip(badge, '달성한 공로 훈장의 포상 크레딧과 영구 버프가 결재 대기 중입니다.\n은하 도감 버튼을 눌러 일괄 수령하십시오.',
+        '수령 대기 공로 훈장 ' + s.unclaimedAchievementsCount + '건');
       guidance.hidden = !site.freezeGuidance;
       put(guidance, site.freezeGuidance === 'ultraCryoGuidance' ? UI_TEXT.ultraCryoGuidance : UI_TEXT.horizonGuidance);
       mute.setAttribute('aria-pressed', String(s.settings.sfxVolume === 0));
-      mute.title = s.settings.sfxVolume ? '전체 음소거' : '전체 소리 켜기';
-      mute.setAttribute('aria-label', mute.title);
+      const muteLabel = s.settings.sfxVolume ? '사내 음향 전체 음소거' : '사내 음향 다시 켜기';
+      setTooltip(mute, s.settings.sfxVolume ? '효과음과 사내 방송 음량을 0으로 전환합니다. 현장 소음 민원 회피에 유용합니다.'
+        : '이전 설정 음량으로 효과음과 사내 방송을 복구합니다.', muteLabel);
+      mute.setAttribute('aria-label', muteLabel);
       const template = CELESTIAL_BODY_BY_ID[site.templateId];
       put(target, site.targetName);
-      target.title = site.targetName;
+      const tier = COSMIC_TIERS[site.tier - 1];
+      setTooltip(target, '분류 ' + template.spectralCode + ' · T' + site.tier + ' (' + tier.nameKo +
+        ')\n모형 축척: ' + tier.voxelScaleKo + '\n고시 번호: ' + site.noticeNumber, site.targetName);
       put(code, 'T' + site.tier + ' · ' + template.spectralCode);
       native.hidden = !site.nativeCount;
-      native.title = site.native?.name ?? '';
+      if (site.native) setTooltip(native, '잔존 토착 개체: ' + site.nativeCount + '마리\n적정 온도: ' +
+        formatTemp(site.native.acclMinK) + ' ~ ' + formatTemp(site.native.acclMaxK) +
+        ' (이탈 시 열 스트레스)\n현재 상태: ' + site.native.thermalSummaryKo +
+        '\n※ 납치 광선(6)으로 회수해 다른 현장에 파견할 수 있습니다.', site.native.name);
       readout(progress, site.progress, (site.progress * 100).toFixed(1) + '%');
       completion.set(site.progress);
       completion.track.style.setProperty('--threshold', site.threshold * 100 + '%');
       lock.hidden = !site.eventHorizonRemaining;
+      setTooltip(lock, '잔여 사건의 지평선: ' + site.eventHorizonRemaining +
+        '칸\n면허 11급에서 다이슨 냉각 사이펀의 「호킹 동결 인가」(0.005 K)를 개조해 동결해야 철거할 수 있습니다.\n클릭하면 다이슨 사이펀 개조 서류를 엽니다.',
+        '중앙 블랙홀 미철거 (준공 반려)');
       readout(timer, site.elapsedSec, seconds(site.elapsedSec));
-      timer.title = '준공 목표 ' + seconds(site.targetSec) + (site.bonusTargetSec ? ' · 연장 ' + seconds(site.bonusTargetSec) : '');
+      setTooltip(timer, '준공 목표 시간: ' + seconds(site.targetSec) +
+        (site.bonusTargetSec ? '\n시계 거북이 연장분: +' + seconds(site.bonusTargetSec) : '') +
+        '\n목표 시간 내 준공 시 완료 보상 +20% (공기 단축 장려금)가 가산됩니다.', '공사 기한 계측기');
       readout(temp, site.tempK, formatTemp(site.tempK));
       warning.hidden = !site.belowCmb;
-      const top = Math.max(template.initialTempK, template.ambientTempK, ...site.freezeStagesK, 1);
+      const top = Math.max(site.initialTempK, site.ambientTempK, ...site.freezeStagesK, 1);
       const floor = site.freezeStagesK.length ? Math.max(MIN_TEMPERATURE_K * 0.5, Math.min(...site.freezeStagesK) * 0.25) : MIN_TEMPERATURE_K;
       heat.track.hidden = !site.freezeStagesK.length;
       const ratio = (k: number) =>
@@ -136,7 +150,6 @@ export function makeHud(logo: string, open: (name: string) => void) {
           const tick = el('button', 'tick');
           tick.type = 'button';
           tick.setAttribute('aria-label', label);
-          tick.dataset.tip = label;
           tick.style.left = ratio(k) * 100 + '%';
           tick.onclick = () => {
             thresholds.open = !thresholds.open;
@@ -145,13 +158,21 @@ export function makeHud(logo: string, open: (name: string) => void) {
           ticks.append(tick);
         }
       }
-      Array.from(ticks.children).forEach((tick, i) =>
-        tick.classList.toggle('frozen', site.tempK <= site.freezeStagesK[i]),
-      );
+      Array.from(ticks.children).forEach((tick, i) => {
+        const k = site.freezeStagesK[i], frozen = site.tempK <= k;
+        tick.classList.toggle('frozen', frozen);
+        const names = MATERIALS.filter(m => m.freezingPointK === k && site.initialComposition[m.id]).map(m => m.nameKo).join(', ');
+        setTooltip(tick as HTMLElement, '상태: ' + (frozen ? '동결 완료 (정상 채굴 및 100% 정산 가능)'
+          : '미동결 유체 (동결 전 보상 없음 · 액체 회복 / 기체 타격 불가)') +
+          '\n클릭하면 이 현장의 전체 동결 단계 목록을 펼칩니다.', names + ' 동결점 (' + formatTemp(k) + ')');
+      });
       readout(credits, s.credits, formatCredits(s.credits) + ' Cr');
       readout(license, s.license.level, '면허 ' + s.license.level + '급 · ' + RANK_BY_ID[s.license.rank].titleKo);
       xp.set(s.license.progress);
-      xp.track.title = s.license.current + ' / ' + s.license.needed + ' XP';
+      const nextUnlock = LICENSE_LEVELS[s.license.level]?.perkKo;
+      setTooltip(xp.track, '누적 진행: ' + s.license.current + ' / ' + s.license.needed + ' XP' +
+        (nextUnlock ? '\n다음 등급 특전: ' + nextUnlock : '\n최고 면허 등급에 도달했습니다.'),
+        '철거 면허 ' + s.license.level + '급 · ' + RANK_BY_ID[s.license.rank].titleKo);
       surge.hidden = !s.market.category;
       if (s.market.category) put(surge, CATEGORY_INFO[s.market.category].nameKo + ' ×1.5');
     },

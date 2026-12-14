@@ -20,13 +20,6 @@ export interface SaveStorage {
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
 }
-function storage(): SaveStorage | null {
-  try {
-    return globalThis.localStorage ?? null;
-  } catch {
-    return null;
-  }
-}
 function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
@@ -60,13 +53,15 @@ function parseSavedEntity(value: unknown): SavedEntity | null {
     case 'entropy_inverter':
     case 'nanite_hive':
     case 'seismic_thumper':
-      return { kind: e.kind, pos, up: e.up ? vec3(e.up) : undefined, supportIndex, nextPulse: typeof e.nextPulse === 'number' ? positive(e.nextPulse) : undefined };
+      return { kind: e.kind, pos, up: e.up ? vec3(e.up) : undefined, supportIndex,
+        lastPlacedAt: positive(e.lastPlacedAt), nextPulse: typeof e.nextPulse === 'number' ? positive(e.nextPulse) : undefined };
     case 'bomb':
     case 'cryo_bomb':
       return {
         kind: e.kind,
         pos,
         supportIndex,
+        up: e.up ? vec3(e.up) : undefined,
         detonateAt: positive(e.detonateAt),
         chainDepth: Math.floor(positive(e.chainDepth)),
       };
@@ -94,10 +89,14 @@ function parseSavedEntity(value: unknown): SavedEntity | null {
         maxHp: Math.max(0.1, positive(e.maxHp, 10)),
         stunnedUntil: positive(e.stunnedUntil),
         next: Object.fromEntries(Object.entries(record(e.next)).filter(([key, time]) =>
-          ['divider', 'leech', 'quantum', 'miner', 'rock_eater', 'thumper', 'nibble', 'poop', 'wander', 'melter'].includes(key) &&
+          ['divider', 'leech', 'quantum', 'miner', 'rock_eater', 'thumper', 'nibble', 'poop', 'wander', 'melter', 'thermalSay'].includes(key) &&
           typeof time === 'number' && Number.isFinite(time) && time >= 0)),
         meals: Math.floor(positive(e.meals)),
         scale: Math.max(0.2, positive(e.scale, 1)),
+        acclMinK: positive(e.acclMinK) || undefined,
+        acclMaxK: positive(e.acclMaxK) || undefined,
+        thermalState: e.thermalState === 'heat' || e.thermalState === 'cold' ? e.thermalState : 'ok',
+        thermalStressSec: positive(e.thermalStressSec),
         swellUntil: positive(e.swellUntil),
         chainDepth: Math.floor(positive(e.chainDepth)),
         home: vec3(e.home, pos),
@@ -275,7 +274,7 @@ export class SaveSystem {
       return null;
     }
   }
-  static load(store = storage()) {
+  static load(store: SaveStorage | null = null) {
     try {
       const key = store?.getItem(SAVE_KEY) != null ? SAVE_KEY : LEGACY_SAVE_KEY;
       const json = store?.getItem(key);
@@ -298,7 +297,7 @@ export class SaveSystem {
     }
     return GameState.createNew();
   }
-  static save(state: GameState, store = storage()) {
+  static save(state: GameState, store: SaveStorage | null = null) {
     try {
       if (!store) return false;
       store.setItem(SAVE_KEY, this.export(state));
@@ -307,7 +306,7 @@ export class SaveSystem {
       return false;
     }
   }
-  static reset(store = storage()) {
+  static reset(store: SaveStorage | null = null) {
     try {
       for (const k of [SAVE_KEY, LEGACY_SAVE_KEY]) {
         store?.removeItem(k);

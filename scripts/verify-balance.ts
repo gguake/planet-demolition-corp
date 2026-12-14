@@ -51,7 +51,7 @@ import {
   estimateCoolTimeSec,
   formatCredits,
   generateTargetName,
-  getGlobalStat,
+  getGasOverheadDamageMult, getLocalAuraTemp, getGlobalStat,
   getLicenseLevelDef,
   getLicenseLevelForXp,
   getPolicyStats,
@@ -272,6 +272,13 @@ function validate(): void {
     for (const up of t.upgrades) {
       check(!upIds.has(up.id), `업그레이드 ID 중복: ${up.id}`);
       upIds.add(up.id);
+      let previous = 0;
+      for (let n = 0; n < up.maxLevel; n++) {
+        const cost = getUpgradeCost(up.id, n)!;
+        check(cost.credits > previous && cost.credits <= 1e15 && Number.isSafeInteger(cost.resource?.amount ?? 0),
+          up.id + ': 가격 곡선 오류 ' + n);
+        previous = cost.credits;
+      }
       check(t.baseStats[up.stat] !== undefined, `${up.id}: ${t.id} 의 baseStats 에 ${up.stat} 이 없다`);
       check(UPGRADE_COSTS[up.id] !== undefined, `${up.id}: 가격표 없음`);
     }
@@ -289,8 +296,10 @@ function validate(): void {
   check(ALIEN_TRAITS.length === 14, `외계 특성 수 ${ALIEN_TRAITS.length} (14개 필요)`);
   for (const a of ALIEN_TRAITS) {
     for (const c of a.comboWith) check(traitIds.has(c), `${a.id}: comboWith 에 알 수 없는 특성 ${c}`);
-    for (const key of ['idle', 'abducted', 'deployed', 'working', 'special'] as const) {
-      check(a.speech[key].length >= 3, `${a.id}: 말풍선 ${key} 가 3개 미만`);
+    const { minK, maxK, surviveSec } = a.comfortTempK;
+    check(minK > 0 && maxK > minK && surviveSec > 0 && Number.isFinite(maxK + surviveSec), a.id + ': 적정 온도 오류');
+    for (const key of ['idle', 'abducted', 'deployed', 'working', 'special', 'disaster', 'cold', 'heat', 'dying'] as const) {
+      check(a.speech[key].length >= 4, `${a.id}: 말풍선 ${key} 가 4개 미만`);
     }
   }
 
@@ -612,7 +621,7 @@ const DPS_UPGRADES = new Set([
     ['power','aoeRadius','pulseIntervalSec','maxUnits','sliceThickness','armorPiercePct','cooldownSec','ticksPerSec'].includes(u.stat)
     && t.id !== 'entropy_inverter').map(u => u.id)),
 ]);
-const COOLING_UPGRADES = ['cryo_rate', 'cryo_capacity', 'dyson_rate', 'dyson_capacity', 'entropy_cooling_kps', 'entropy_max_units', 'entropy_floor_temp_k'];
+const COOLING_UPGRADES = ['cryo_rate', 'cryo_range', 'cryo_capacity', 'dyson_rate', 'dyson_capacity', 'entropy_cooling_kps', 'entropy_max_units', 'entropy_floor_temp_k'];
 
 function totalCost(state: SimState, id: string): number | null {
   const cost = getUpgradeCost(id, state.levels[id] ?? 0);
@@ -809,14 +818,17 @@ function runContract(state: SimState, template: CelestialBodyTemplate): Contract
   const site = body.siteCostMult;
 
   // 냉각 단계: 어는점이 초기 온도보다 낮은 유체들의 체력 묶음
-  const stages: { fp: number; hp: number }[] = [];
+  const gasShells: { fp: number; count: number }[] = [];
+  const stages: { fp: number; hp: number; requiresFreeze: boolean }[] = [];
   for (const [id, count] of Object.entries(est.byMaterial) as [MaterialId, number][]) {
     const m = MATERIAL_BY_ID[id];
+    if (m.state === 'gas' && !m.requiresFreeze && m.freezingPointK !== null)
+      gasShells.push({ fp: m.freezingPointK, count });
     if (m.freezingPointK !== null && m.freezingPointK < body.initialTempK) {
       const hp = count * (m.frozenDurability ?? m.durability) * body.hpScale;
-      const s = stages.find((x) => x.fp === m.freezingPointK);
+      const s = stages.find((x) => x.fp === m.freezingPointK && x.requiresFreeze === !!m.requiresFreeze);
       if (s) s.hp += hp;
-      else stages.push({ fp: m.freezingPointK, hp });
+      else stages.push({ fp: m.freezingPointK, hp, requiresFreeze: !!m.requiresFreeze });
     }
   }
   stages.sort((a, b) => b.fp - a.fp);
@@ -914,12 +926,27 @@ function runContract(state: SimState, template: CelestialBodyTemplate): Contract
     lastManual = eff.tool;
     endDps = eff.dps;
 
-    const unlockedHp = solidHp + stages.reduce((a, s) => a + (temp <= s.fp ? s.hp : 0), 0);
-    const frozenAvail = Math.max(0, unlockedHp - mined);
-    const nextStage = stages.find((s) => temp > s.fp);
+    // Wait for ice instead of spending DPS on regenerating liquid or immune gas.
+    const domeTemp = towers ? getLocalAuraTemp(temp, st('cryo_tower', 'auraTempFactor', state.levels),
+      st('cryo_tower', 'floorTempK', state.levels) * policy.freezeFloorMult) : Infinity;
+    const domeRadius = st('cryo_tower', 'auraRadius', state.levels);
+    const coverage = Math.min(1, towers * (4 / 3) * Math.PI * domeRadius ** 3 / Math.max(1, est.voxelCount));
+    const localEff = 0.42 + 0.58 * coverage;
+    const globalUnlockedHp = solidHp + stages.reduce((a, s) => a + (temp <= s.fp ? s.hp : 0), 0);
+    const localOnlyHp = stages.reduce((a, s) => a + (!s.requiresFreeze && temp > s.fp && domeTemp <= s.fp ? s.hp : 0), 0);
+    const frozenAvail = Math.max(0, globalUnlockedHp + localOnlyHp - mined);
+    const nextStage = stages.find(s => temp > s.fp && (s.requiresFreeze || domeTemp > s.fp));
 
     if (frozenAvail > 0) {
-      const dmg = Math.min(frozenAvail, eff.dps * dt);
+      const unfrozenGasCount = gasShells.reduce((sum, shell) => sum + (temp > shell.fp ? shell.count : 0), 0);
+      const gasFrac = unfrozenGasCount / Math.max(1, est.voxelCount);
+      const gasLayers = gasFrac > 0
+        ? Math.max(1, Math.round(body.gridSize * 0.5 * (1 - Math.cbrt(Math.max(0, 1 - gasFrac)))))
+        : 0;
+      const overheadMult = gasLayers > 0 ? coverage + (1 - coverage) * getGasOverheadDamageMult(gasLayers) : 1;
+      const availableDamage = eff.dps * dt;
+      const globalDamage = Math.min(Math.max(0, globalUnlockedHp - mined), availableDamage * overheadMult);
+      const dmg = Math.min(frozenAvail, globalDamage + (availableDamage - globalDamage) * localEff);
       mined += dmg;
       if (temp <= horizonFp) horizonHp = Math.max(0, horizonHp - dmg);
       const credits = dmg * creditPerHp * eff.creditWeighted;
@@ -928,7 +955,7 @@ function runContract(state: SimState, template: CelestialBodyTemplate): Contract
       voxelIncome += credits;
       const frac = dmg / est.totalHp;
       for (const k of MATERIAL_CATEGORIES) state.resources[k] += est.byCategory[k] * frac * resourceMult() * eff.yieldWeighted;
-      spend(eff.costPerSec * dt * (dmg / Math.max(1e-9, eff.dps * dt)));
+      spend(eff.costPerSec * dt * (dmg / Math.max(1e-9, availableDamage)));
       dpsIntegral += dmg;
       activeSec += dt;
     } else if (nextStage) {
@@ -1225,6 +1252,10 @@ if (CALIBRATE) {
   console.log('@@JSON@@' + JSON.stringify(Object.fromEntries([...hpOverride].map(([id, h]) => [id, { hpScale: h }]))));
 }
 
+const covered = new Set([...ROUTE_STANDARD, ...ROUTE_ALT]);
+for (const body of CELESTIAL_BODIES) {
+  if (!covered.has(body.id)) errors.push('검증 경로에서 누락된 천체 ' + body.id);
+}
 const a = runRoute('표준 경로', ROUTE_STANDARD);
 const b = runRoute('대체 경로', ROUTE_ALT);
 

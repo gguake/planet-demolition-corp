@@ -58,6 +58,10 @@ export interface SurfacePath {
 }
 export const cubeSupport = (u: Vec3) => 0.5 * (Math.abs(u.x) + Math.abs(u.y) + Math.abs(u.z));
 export function land(s: Site, e: SurfacePose, index: number, hover = 0) {
+  if (!s.grid.isSolidSupport(index)) {
+    e.supportIndex = e.stepTarget = -1;
+    return;
+  }
   const p = s.grid.worldOf(index);
   e.supportIndex = index;
   e.up = direction(s.gravityCenterAt(p), p);
@@ -70,8 +74,25 @@ export function land(s: Site, e: SurfacePose, index: number, hover = 0) {
   e.stepUpTo = { ...e.up };
 }
 export function settle(s: Site, e: SurfacePose, dt: number, hover = 0): SettleState {
-  if (e.supportIndex >= 0 && !s.grid.isEmpty(e.supportIndex)) return 'grounded';
-  if (e.stepTarget >= 0 && !s.grid.isEmpty(e.stepTarget)) return 'grounded';
+  const grid = s.grid;
+  if (grid.isSolidSupport(e.supportIndex)) {
+    const body = offset(e.pos, e.up, 0.15);
+    const inside = grid.voxelAtWorld(body.x, body.y, body.z);
+    if (!(grid.flags[e.supportIndex] & FLAG_EXPOSED) ||
+        (inside !== e.supportIndex && grid.isSolidSupport(inside) && grid.materialDef(inside)?.state === 'gas')) {
+      const free = (i: number) => {
+        if (!grid.isSolidSupport(i)) return false;
+        const p = grid.worldOf(i), up = direction(s.gravityCenterAt(p), p);
+        const above = offset(p, up, cubeSupport(up) + hover + 0.15);
+        return !grid.isSolidSupport(grid.voxelAtWorld(above.x, above.y, above.z));
+      };
+      let safe = grid.nearestExposed(e.pos, free, 3);
+      if (safe < 0) safe = grid.nearestExposed(e.pos, free, grid.size * 2);
+      if (safe >= 0) land(s, e, safe, hover);
+    }
+    return 'grounded';
+  }
+  if (isExposed(s, e.stepTarget)) return 'grounded';
   e.stepTarget = -1;
   e.stepProgress = 0;
   const g = s.grid,
@@ -82,7 +103,7 @@ export function settle(s: Site, e: SurfacePose, dt: number, hover = 0): SettleSt
   for (let n = 0; n <= Math.ceil(limit * 2); n++) {
     const p = offset(e.pos, inward, Math.min(limit, n / 2));
     const i = g.voxelAtWorld(p.x, p.y, p.z);
-    if (i >= 0 && !g.isEmpty(i)) {
+    if (i >= 0 && g.isSolidSupport(i)) {
       const support = g.worldOf(i);
       const travel = Math.max(0, distance(e.pos, support) - cubeSupport(direction(center, support)) - hover);
       if (travel <= SURFACE_FALL_SPEED * dt) {
@@ -101,7 +122,7 @@ export function minable(s: Site, i: number) {
   return i >= 0 && i < s.grid.flags.length && !!(s.grid.flags[i] & FLAG_FROZEN);
 }
 export function isExposed(s: Site, i: number) {
-  return i >= 0 && i < s.grid.flags.length && !!(s.grid.flags[i] & FLAG_EXPOSED);
+  return i >= 0 && i < s.grid.flags.length && s.grid.isSolidSupport(i) && !!(s.grid.flags[i] & FLAG_EXPOSED);
 }
 export function isAdjacent26(g: VoxelGrid, a: number, b: number) {
   if (a < 0 || b < 0 || a === b || a >= g.material.length || b >= g.material.length) return false;
@@ -134,7 +155,7 @@ export function findReachableTarget(
   predicate: (index: number) => boolean,
 ): SurfacePath | null {
   const g = s.grid;
-  if (start < 0 || start >= g.material.length || g.isEmpty(start)) return null;
+  if (start < 0 || start >= g.material.length || !g.isSolidSupport(start)) return null;
   if (predicate(start)) return { target: start, steps: [] };
   ensureBfsBuffers(g.material.length);
   const stamp = bfsStamp;
@@ -170,7 +191,7 @@ export function findReachableTarget(
           const jkOff = kOff + jj * n;
           for (let ii = iMin; ii <= iMax; ii++) {
             const next = ii + jkOff;
-            if (bfsVisited[next] === stamp || !(flags[next] & FLAG_EXPOSED)) continue;
+            if (bfsVisited[next] === stamp || !(flags[next] & FLAG_EXPOSED) || !g.isSolidSupport(next)) continue;
             bfsVisited[next] = stamp;
             bfsParent[next] = cur;
             if (predicate(next)) {
@@ -204,7 +225,7 @@ export function findBestReachableTarget(
   maxRadius = Infinity,
 ): SurfacePath | null {
   const g = s.grid;
-  if (start < 0 || start >= g.material.length || g.isEmpty(start)) return null;
+  if (start < 0 || start >= g.material.length || !g.isSolidSupport(start)) return null;
   ensureBfsBuffers(g.material.length);
   const stamp = bfsStamp;
   const n = g.size;
@@ -245,7 +266,7 @@ export function findBestReachableTarget(
         const jkOff = kOff + jj * n;
         for (let ii = iMin; ii <= iMax; ii++) {
           const next = ii + jkOff;
-          if (bfsVisited[next] === stamp || !(flags[next] & FLAG_EXPOSED)) continue;
+          if (bfsVisited[next] === stamp || !(flags[next] & FLAG_EXPOSED) || !g.isSolidSupport(next)) continue;
           const di = ii - startCoords.i,
             dj = jj - startCoords.j,
             dk = kk - startCoords.k;
@@ -314,7 +335,7 @@ function beginStep(s: Site, e: SurfacePose, dest: number, speed: number, dt: num
 }
 export function continueStep(s: Site, e: SurfacePose, speed: number, dt: number): 'stepping' | 'arrived' | 'idle' {
   if (e.stepTarget < 0) return 'idle';
-  if (s.grid.isEmpty(e.stepTarget)) {
+  if (!isExposed(s, e.stepTarget)) {
     e.stepTarget = -1;
     e.stepProgress = 0;
     e.movement = 0;
@@ -323,7 +344,7 @@ export function continueStep(s: Site, e: SurfacePose, speed: number, dt: number)
   return advanceStep(s, e, speed, dt) ? 'arrived' : 'stepping';
 }
 export function stepTo(s: Site, e: SurfacePose, dest: number, speed: number, dt: number, airborne = false) {
-  if (dest < 0 || dest >= s.grid.material.length || s.grid.isEmpty(dest)) {
+  if (dest < 0 || dest >= s.grid.material.length || !isExposed(s, dest)) {
     e.movement = 0;
     return false;
   }
@@ -332,7 +353,7 @@ export function stepTo(s: Site, e: SurfacePose, dest: number, speed: number, dt:
 export function walk(s: Site, e: SurfacePose, target: number, speed: number, dt: number, rng: () => number) {
   const g = s.grid;
   if (e.stepTarget >= 0) {
-    if (g.isEmpty(e.stepTarget)) {
+    if (!isExposed(s, e.stepTarget)) {
       e.stepTarget = -1;
       e.stepProgress = 0;
       e.movement = 0;
@@ -341,7 +362,7 @@ export function walk(s: Site, e: SurfacePose, target: number, speed: number, dt:
       return done && e.supportIndex === target;
     }
   }
-  if (target < 0) {
+  if (!g.isSolidSupport(target)) {
     e.movement = 0;
     return false;
   }
@@ -360,7 +381,7 @@ export function walk(s: Site, e: SurfacePose, target: number, speed: number, dt:
     fallbackLast = -1,
     neighbors = 0;
   g.forEachInSphere(from.x, from.y, from.z, Math.sqrt(3) + 1e-8, (i) => {
-    if (!(g.flags[i] & FLAG_EXPOSED) || i === e.supportIndex) return;
+    if (!isExposed(s, i) || i === e.supportIndex) return;
     const w = g.worldOf(i);
     const d = distance(w, goal);
     if (i === e.lastSupport) {

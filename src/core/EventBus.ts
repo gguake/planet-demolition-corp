@@ -92,12 +92,14 @@ export interface GameEvents {
     chainDepth: number;
   };
   'temp:changed': { tempK: number };
+  'device:relocated': { id: number; kind: 'cryo_tower' | 'seismic_thumper'; pos: Vec3; up: Vec3; radius: number };
   'entity:spawned': { id: number; kind: EntityKind };
   'entity:damaged': { id: number; kind: EntityKind; pos: Vec3; up: Vec3; hpRatio: number; colorHex: string };
   'entity:removed': {
     id: number;
     kind: EntityKind;
-    reason: 'recalled' | 'killed' | 'abducted' | 'expired' | 'bypassed';
+    reason: 'recalled' | 'killed' | 'abducted' | 'expired' | 'bypassed' | 'thermal';
+    thermalCause?: 'cold' | 'heat';
     pos?: Vec3;
     colorHex?: string;
   };

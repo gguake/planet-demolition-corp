@@ -20,6 +20,7 @@ export interface ToolContext {
   selectedBayKey: string | null;
   later: (delay: number, action: () => void) => void;
 }
+export type DeviceAction = (ctx: ToolContext, pick: PickResult, relocateId?: number) => boolean;
 export type Action = (ctx: ToolContext, pick: PickResult) => boolean;
 export function stats(ctx: ToolContext, id: ToolId) {
   return (key: ToolStatKey) => requireToolStat(id, key, ctx.site.account.upgradeLevels);

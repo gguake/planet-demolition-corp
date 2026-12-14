@@ -74,6 +74,7 @@ import { between, mulberry32, shuffle } from './rng.ts';
 import { GameState, baySlots, fusionCost } from './GameState.ts';
 import type { SavedSite } from './GameState.ts';
 import { SaveSystem } from './SaveSystem.ts';
+import type { SaveStorage } from './SaveSystem.ts';
 
 const medalsByMetric = new Map<AchievementMetric, AchievementDef[]>();
 for (const medal of ACHIEVEMENTS) {
@@ -113,7 +114,10 @@ export class Game {
   private announced = new Set<string>();
   private belowCmb = false;
   private horizonNoticeShown = false;
-  constructor(state = SaveSystem.load(), bus = new EventBus(), rng = Math.random, deferStart = false) {
+  private readonly storage: SaveStorage | null;
+  constructor(state = GameState.createNew(), bus = new EventBus(), rng = Math.random, deferStart = false,
+    storage: SaveStorage | null = null) {
+    this.storage = storage;
     this.state = state;
     this.bus = bus;
     this.rng = rng;
@@ -143,11 +147,14 @@ export class Game {
       }
       this.saveDirty = true;
     });
+    bus.on('entity:removed', ({ id }) => {
+      if (id === this.tools.relocatingEntityId) this.tools.cancelRelocate();
+    });
     bus.on('bay:changed', ({ used }) => {
       if (!used && this.tools.abductionMode === 'deploy') this.tools.setAbductionMode('abduct');
       this.saveDirty = true;
     });
-    for (const evt of ['resources:changed', 'entity:spawned', 'entity:removed', 'tool:used', 'event:resolved', 'tool:selected'] as const)
+    for (const evt of ['resources:changed', 'entity:spawned', 'entity:removed', 'device:relocated', 'tool:used', 'event:resolved', 'tool:selected'] as const)
       bus.on(evt, () => {
         this.saveDirty = true;
       });
@@ -619,6 +626,7 @@ export class Game {
     return !!this.modal || this.overlay !== null && !['shop', 'bay', 'market', 'telemetry', 'policies'].includes(this.overlay);
   }
   openModal(name: string | null) {
+    this.tools.cancelRelocate();
     this.tools.pointerUp();
     this.overlay = name;
     this.bus.emit('ui:changed', { overlay: name });
@@ -637,6 +645,7 @@ export class Game {
     return levelUps;
   }
   completeContract() {
+    this.tools.cancelRelocate();
     const s = this.site;
     if (!s || this.phase !== 'site') return;
     const { template, tally } = s;
@@ -751,7 +760,7 @@ export class Game {
     const e = this.entities,
       g = this.site.grid,
       indices: number[] = [];
-    for (let i = 0; i < g.material.length; i++) if (g.flags[i] & FLAG_EXPOSED) indices.push(i);
+    for (let i = 0; i < g.material.length; i++) if (g.flags[i] & FLAG_EXPOSED && g.isSolidSupport(i)) indices.push(i);
     if (!indices.length) return 0;
     const species = this.makeSpecies(trait, secondary);
     let n = 0;
@@ -1015,7 +1024,7 @@ export class Game {
   save() {
     this.saveDirty = false;
     this.dirtyElapsed = 0;
-    const written = SaveSystem.save(this.saveState());
+    const written = SaveSystem.save(this.saveState(), this.storage);
     if (written) this.bus.emit('save:written', { at: Date.now() });
     return written;
   }
@@ -1036,6 +1045,6 @@ export class Game {
     if (this.spinOff() && replayIntro) this.changePhase('intro');
   }
   resetSave() {
-    this.replaceState(SaveSystem.reset());
+    this.replaceState(SaveSystem.reset(this.storage));
   }
 }

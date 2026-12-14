@@ -1,4 +1,4 @@
-import { getAlienTrait, getTool, formatCredits, speciesStackKey, UI_TEXT } from '../data/index.ts';
+import { formatTemp, resolveAlienComfortTemp, MIN_TEMPERATURE_K, getAlienTrait, getTool, formatCredits, speciesStackKey, UI_TEXT } from '../data/index.ts';
 import { baySlots, fusionCost } from '../core/GameState.ts';
 import type { Game } from '../core/Game.ts';
 import type { UiState } from './UiStore.ts';
@@ -22,6 +22,8 @@ export function makeBay(game: Game, s: UiState, cycle: (step: number) => void) {
   for (const stack of s.bay.stacks) {
     const key = speciesStackKey(stack.primary, stack.secondary),
       trait = getAlienTrait(stack.primary);
+    const comfort = resolveAlienComfortTemp(stack.secondary ? [stack.primary, stack.secondary] : [stack.primary],
+      0, 'deployed', MIN_TEMPERATURE_K);
     const row = hook(el('article', 'inventory-card'), 'bay-stack');
     row.dataset.key = key;
     row.dataset.selected = String(key === s.bay.selectedKey);
@@ -46,6 +48,8 @@ export function makeBay(game: Game, s: UiState, cycle: (step: number) => void) {
       metric(stack.nameKo, '×' + stack.count),
       badges,
       el('p', '', trait.utilityKo),
+      el('small', 'cyan', '작업복 적정 온도 ' + formatTemp(comfort.acclMinK) + ' ~ ' + formatTemp(comfort.acclMaxK)
+        + (comfort.thermalExemptCold ? ' · 저온 면제' : '') + (comfort.thermalExemptHeat ? ' · 고온 면제' : '')),
       el('small', 'muted', '추천 조합 · ' + trait.comboWith.map((t) => getAlienTrait(t).nameKo).join(' / ')),
       deploy,
     );

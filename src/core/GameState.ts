@@ -44,9 +44,10 @@ export interface PlayerStats {
 }
 export type SavedEntity =
   | { kind: 'robot'; pos: Vec3; supportIndex: number; stunnedUntil: number }
-  | { kind: DeviceKind; pos: Vec3; up?: Vec3; supportIndex: number; nextPulse?: number }
+  | { kind: DeviceKind; pos: Vec3; up?: Vec3; supportIndex: number; lastPlacedAt?: number; nextPulse?: number }
   | {
       kind: 'bomb' | 'cryo_bomb';
+      up?: Vec3;
       pos: Vec3;
       supportIndex: number;
       detonateAt: number;
@@ -64,6 +65,10 @@ export type SavedEntity =
       next?: Alien['next'];
       meals: number;
       scale: number;
+      acclMinK?: number;
+      acclMaxK?: number;
+      thermalState?: 'cold' | 'heat' | 'ok';
+      thermalStressSec?: number;
       swellUntil: number;
       chainDepth: number;
       home: Vec3;

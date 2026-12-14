@@ -1,5 +1,5 @@
 import {
-  MAX_ALIENS_PER_SITE, GLOBAL_BASE_STATS, getToolStat,
+  resolveAlienComfortTemp, MIN_TEMPERATURE_K, MAX_ALIENS_PER_SITE, GLOBAL_BASE_STATS, getToolStat,
   MAX_SPEECH_BUBBLES,
   DYSON_HOVER_HEIGHT,
   MAX_CHAIN_DEPTH,
@@ -22,7 +22,7 @@ import { distance, land, offset, settle } from '../world/Surface.ts';
 import type { SurfacePose } from '../world/Surface.ts';
 import type { Site } from '../world/Site.ts';
 import { FLAG_EXPOSED } from '../world/VoxelGrid.ts';
-import { behavior, blink, ignite, traitsOf, updateAlien } from './Alien.ts';
+import { disasterResponse, dying, civilian, workFactor, behavior, blink, ignite, traitsOf, updateAlien } from './Alien.ts';
 import type { Alien } from './Alien.ts';
 import { updateRobot } from './Robot.ts';
 import type { Robot } from './Robot.ts';
@@ -54,6 +54,15 @@ export class EntitySystem {
     this.state = state;
     this.rng = mulberry32(site.seed ^ 0xdecaf);
     site.localYield = i => this.localYield(site.grid.worldOf(i));
+    site.disturb = pos => {
+      if (site.disasterStage() !== 1) return;
+      for (const a of this.actors.values()) {
+        if (a.kind !== 'alien' || a.origin !== 'native' || !civilian(a) || distance(pos, a.pos) > 5) continue;
+        a.fleeUntil = Math.max(a.fleeUntil, site.elapsedSec + 3.5);
+        a.fleeFrom = { ...pos };
+        a.fleeTarget = -1;
+      }
+    };
     site.auditDamage = i => this.auditAt(site.grid.worldOf(i));
     if (!skipNativeSpawn && site.species)
       for (const pos of site.meta.nativeSpawns) this.spawnAlien(site.species, 'native', pos);
@@ -96,8 +105,8 @@ export class EntitySystem {
     for (const a of this.aliens()) {
       if (a.origin !== 'deployed' || a.swellUntil) continue;
       const quantum = behavior(a, 'quantum'), leech = behavior(a, 'leech');
-      if (quantum && distance(pos, a.pos) <= quantum.blinkRadius) duplicate += quantum.duplicateOreChance;
-      if (leech && distance(pos, a.pos) <= EntitySystem.leechYieldRadius) bonus += leech.bonusExoticChance;
+      if (quantum && distance(pos, a.pos) <= quantum.blinkRadius) duplicate += quantum.duplicateOreChance * workFactor(a);
+      if (leech && distance(pos, a.pos) <= EntitySystem.leechYieldRadius) bonus += leech.bonusExoticChance * workFactor(a);
     }
     const units = duplicate > 0 && this.rng() < Math.min(1, duplicate) ? 2 : 1;
     return { credits: units * (1 + bonus), units };
@@ -108,7 +117,7 @@ export class EntitySystem {
       const b = behavior(a, 'chrono');
       if (!b || a.stunnedUntil > this.site.elapsedSec || distance(pos, a.pos) > b.auraRadius) continue;
       if (a.origin === 'native') slow = Math.min(slow, b.nativeSlowFactor);
-      else boost = Math.max(boost, b.deployedSpeedBoost);
+      else boost = Math.max(boost, 1 + (b.deployedSpeedBoost - 1) * workFactor(a));
     }
     return slow * boost;
   }
@@ -117,8 +126,8 @@ export class EntitySystem {
     for (const a of this.aliens()) {
       const b = behavior(a, 'clerk');
       if (!b || a.origin !== 'deployed' || a.swellUntil) continue;
-      xp = Math.min(b.maxXpBonus, xp + b.xpBonusPerUnit);
-      reward = Math.min(b.maxRewardBonus, reward + b.rewardBonusPerUnit);
+      xp = Math.min(b.maxXpBonus, xp + b.xpBonusPerUnit * workFactor(a));
+      reward = Math.min(b.maxRewardBonus, reward + b.rewardBonusPerUnit * workFactor(a));
     }
     return { xp, reward };
   }
@@ -163,6 +172,7 @@ export class EntitySystem {
       id: e.id,
       kind: e.kind,
       reason,
+      thermalCause: reason === 'thermal' && e.kind === 'alien' && e.thermalState !== 'ok' ? e.thermalState : undefined,
       pos: { ...e.pos },
       colorHex: e.kind === 'alien' ? e.traits[0].colorHex : undefined,
     });
@@ -170,6 +180,8 @@ export class EntitySystem {
   say(e: EntityBase, lines: readonly string[]) {
     const t = this.site.elapsedSec;
     if (t < e.speakAt) return;
+    const actor = this.get(e.id);
+    if (actor?.kind === 'alien' && dying(actor)) lines = actor.traits[0].speech.dying;
     this.speechExpires = this.speechExpires.filter((exp) => exp > t);
     if (this.speechExpires.length >= MAX_SPEECH_BUBBLES) return;
     const available = lines.filter(line => (this.recentLines.get(line) ?? -Infinity) + 3 <= t);
@@ -177,10 +189,12 @@ export class EntitySystem {
     const textKo = available[Math.floor(this.rng() * available.length)];
     this.recentLines.set(textKo, t);
     this.speechExpires.push(t + SPEECH_BUBBLE_DURATION_SEC);
-    e.speakAt = t + SPEECH_BUBBLE_MIN_INTERVAL_SEC + this.rng() * SPEECH_BUBBLE_DURATION_SEC;
+    const cadence = actor?.kind === 'alien' ? disasterResponse(actor, this.site.disasterStage()).speech : 1;
+    e.speakAt = t + (SPEECH_BUBBLE_MIN_INTERVAL_SEC + this.rng() * SPEECH_BUBBLE_DURATION_SEC) * cadence;
     this.site.bus.emit('speech', { entityId: e.id, textKo });
   }
   spawnRobot(p: PickResult) {
+    if (!this.site.grid.isSolidSupport(p.index)) return null;
     if (this.count('robot') >= requireToolStat('slave_robot', 'maxUnits', this.levels)) return null;
     const e: Robot = {
       ...this.base(p.index, p.point),
@@ -197,22 +211,59 @@ export class EntitySystem {
     this.say(e, ROBOT_SPEECH.deployed);
     return e.id;
   }
+  oldestDevice(kind: DeviceKind) {
+    let oldest: Device | undefined;
+    for (const e of this.actors.values())
+      if (isDevice(e) && e.kind === kind && (!oldest || e.lastPlacedAt < oldest.lastPlacedAt)) oldest = e;
+    return oldest;
+  }
+  private anchor(e: Device, p: PickResult) {
+    const g = this.site.grid;
+    if (g.isEmpty(p.index) || p.deviceId !== undefined) return false;
+    const gas = g.isUnfrozenGas(p.index) || p.isUnfrozenGas;
+    if (gas && !isCoolingDevice(e.kind)) return false;
+    e.supportIndex = gas ? -1 : p.index;
+    e.up = { ...p.normal };
+    e.pos = gas ? { ...p.point } : offset(g.worldOf(p.index), e.up, e.kind === 'dyson_cooler' ? 0.5 + DYSON_HOVER_HEIGHT : 0.5);
+    e.lastPlacedAt = this.site.elapsedSec;
+    e.stepTarget = -1;
+    e.stepProgress = 0;
+    return true;
+  }
+  relocateDevice(id: number, p: PickResult) {
+    const e = this.get(id);
+    if (!e || !isDevice(e) || (e.kind !== 'seismic_thumper' && e.kind !== 'cryo_tower') || !this.anchor(e, p)) return false;
+    const t = this.site.elapsedSec;
+    // Equal timestamps (including pre-upgrade saves) rotate in placement order.
+    this.actors.delete(id);
+    this.actors.set(id, e);
+    if (e.kind === 'seismic_thumper') {
+      const interval = requireToolStat(e.kind, 'pulseIntervalSec', this.levels);
+      e.nextPulse = Math.max(e.nextPulse ?? t + interval, t + Math.min(0.6, interval * 0.5));
+    } else this.refreshAuras();
+    this.site.bus.emit('device:relocated', {
+      id, kind: e.kind, pos: { ...e.pos }, up: { ...e.up },
+      radius: requireToolStat(e.kind, e.kind === 'cryo_tower' ? 'auraRadius' : 'aoeRadius', this.levels),
+    });
+    return true;
+  }
   spawnDevice(kind: DeviceKind, p: PickResult) {
-    if (this.site.grid.isEmpty(p.index) || this.count(kind) >= requireToolStat(deviceTool(kind), 'maxUnits', this.levels)) return null;
-    const e: Device = { ...this.base(p.index, p.point), kind };
+    if (this.count(kind) >= requireToolStat(deviceTool(kind), 'maxUnits', this.levels)) return null;
+    const e: Device = { ...this.base(p.index, p.point), kind, lastPlacedAt: this.site.elapsedSec };
+    if (!this.anchor(e, p)) return null;
     const interval = getToolStat(deviceTool(kind), 'pulseIntervalSec', this.levels);
     if (interval) e.nextPulse = this.site.elapsedSec + interval;
-    e.up = { ...p.normal };
-    e.pos = offset(this.site.grid.worldOf(p.index), e.up, kind === 'dyson_cooler' ? 0.5 + DYSON_HOVER_HEIGHT : 0.5);
     this.add(e);
     this.refreshAuras();
     return e.id;
   }
   armCharge(kind: ChargeKind, p: PickResult) {
     if (this.count(kind) >= requireToolStat(kind, 'maxArmed', this.levels)) return null;
-    const pos = offset(this.site.grid.worldOf(p.index), p.normal, 1);
+    const gas = this.site.grid.isUnfrozenGas(p.index) || p.isUnfrozenGas;
+    if (gas && kind !== 'cryo_bomb') return null;
+    const pos = gas ? { ...p.point } : offset(this.site.grid.worldOf(p.index), p.normal, 1);
     return this.add({
-      ...this.base(p.index, pos),
+      ...this.base(gas ? -1 : p.index, pos),
       kind,
       up: { ...p.normal },
       detonateAt: this.site.elapsedSec + requireToolStat(kind, 'fuseSec', this.levels),
@@ -225,7 +276,7 @@ export class EntitySystem {
     if (origin === 'deployed' && this.aliens().filter(a => a.origin === 'deployed').length >= cap) return null;
     const g = this.site.grid;
     let i = g.voxelAtWorld(pos.x, pos.y, pos.z);
-    if (!(g.flags[i] & FLAG_EXPOSED)) i = g.nearestExposed(pos, () => true, g.size * 2);
+    if (!g.isSolidSupport(i) || !(g.flags[i] & FLAG_EXPOSED)) i = g.nearestExposed(pos, () => true, g.size * 2);
     if (i < 0) return null;
     const traits = traitsOf(species),
       baseSize = Math.max(...traits.map((t) => t.stats.sizeVoxels)),
@@ -236,6 +287,8 @@ export class EntitySystem {
       species,
       origin,
       traits,
+      ...resolveAlienComfortTemp(traits, this.site.initialTempK, origin, MIN_TEMPERATURE_K),
+      thermalStressSec: 0, thermalState: 'ok',
       scale: baseSize,
       baseSize,
       hp: maxHp,
@@ -317,27 +370,34 @@ export class EntitySystem {
   }
   coolingSources(levels: UpgradeLevels = this.levels, ambient = this.site.ambientTempK) {
     const result: CoolingSource[] = [];
+    const { policyStats, prestigeStats } = this.site.buffs;
     for (const e of this.actors.values()) {
-      if (isDevice(e) && isCoolingDevice(e.kind)) result.push(deviceCooling(e, levels));
+      if (isDevice(e) && isCoolingDevice(e.kind)) {
+        const source = deviceCooling(e, levels);
+        source.floorTempK *= policyStats.freezeFloorMult;
+        result.push(source);
+      }
       if (e.kind === 'alien' && !e.swellUntil) {
-        const eff = e.origin === 'deployed' ? requireToolStat('abduction_beam', 'efficiencyMult', levels) * this.site.buffs.policyStats.alienEffMult : 1;
+        const eff = e.origin === 'deployed' ? workFactor(e) * requireToolStat('abduction_beam', 'efficiencyMult', levels) * this.site.buffs.policyStats.alienEffMult : 1;
+        const floorMult = e.origin === 'deployed' ? policyStats.freezeFloorMult : 1;
         const b = behavior(e, 'cooler');
         if (b)
           result.push({
             coolingKps: (b.coolingKps + ambient * b.coolingPctOfAmbient) * eff,
-            floorTempK: b.floorTempK,
+            floorTempK: b.floorTempK * floorMult,
           });
         const frost = behavior(e, 'frost_aura');
-        if (frost) result.push({ coolingKps: frost.coolingKps * eff, floorTempK: frost.floorTempK });
+        if (frost) result.push({ coolingKps: frost.coolingKps * eff, floorTempK: frost.floorTempK * floorMult });
         const melter = behavior(e, 'melter');
-        if (melter && e.origin === 'native') result.push({ coolingKps: -melter.heatingKps, floorTempK: 0 });
+        if (melter && e.origin === 'native') {
+          const period = disasterResponse(e, this.site.disasterStage()).interval * (e.thermalState === 'cold' ? 1.35 : 1);
+          result.push({ coolingKps: -melter.heatingKps / period, floorTempK: 0 });
+        }
       }
     }
-    const { policyStats, prestigeStats } = this.site.buffs;
     for (const source of result) {
       if (source.coolingKps <= 0) continue;
       source.coolingKps *= policyStats.coolingMult * prestigeStats.coolingMult;
-      source.floorTempK *= policyStats.freezeFloorMult;
     }
     return result;
   }
@@ -345,15 +405,18 @@ export class EntitySystem {
     const out = this.all()
       .filter((e): e is Device => isCoolingDevice(e.kind))
       .map((e) => deviceAura(e, levels));
+    const floorMult = this.site.buffs.policyStats.freezeFloorMult;
+    for (const emitter of out) emitter.floorTempK *= floorMult;
     for (const a of this.aliens()) {
       if (a.swellUntil) continue;
       const frost = behavior(a, 'frost_aura');
       if (!frost) continue;
       const deployed = a.origin === 'deployed';
-      const eff = deployed ? requireToolStat('abduction_beam', 'efficiencyMult', levels) * this.site.buffs.policyStats.alienEffMult : 1;
+      const eff = deployed ? workFactor(a) * requireToolStat('abduction_beam', 'efficiencyMult', levels) * this.site.buffs.policyStats.alienEffMult : 1;
       out.push({
         pos: { ...a.pos },
         radius: frost.auraRadius * eff,
+        floorTempK: frost.floorTempK * (deployed ? floorMult : 1),
         factor: deployed ? frost.deployedAuraTempFactor : frost.auraTempFactor,
       });
     }
@@ -408,6 +471,7 @@ export class EntitySystem {
     }
   }
   shockwave(center: Vec3, radius: number, power: number, depth: number, kind: GameEvents['explosion']['kind']) {
+    if (kind === 'boomer') this.site.disturb(center);
     this.recordChain(depth);
     const minAlienFrac = kind === 'cryo' ? 0.65 : 1;
     for (const e of this.all()) {
@@ -424,7 +488,7 @@ export class EntitySystem {
       if (!this.actors.has(e.id)) continue;
       e.moving = false;
       if (e.kind === 'bomb' || e.kind === 'cryo_bomb') {
-        if (this.site.elapsedSec + 1e-9 >= e.detonateAt || (!e.chainDepth && this.site.grid.isEmpty(e.supportIndex)))
+        if (this.site.elapsedSec + 1e-9 >= e.detonateAt || (!e.chainDepth && e.supportIndex >= 0 && this.site.grid.isEmpty(e.supportIndex)))
           detonate(this, e);
         else {
           const left = e.detonateAt - this.site.elapsedSec;
@@ -437,7 +501,9 @@ export class EntitySystem {
         if (e.kind === 'robot') updateRobot(this, e, dt, settled);
         else updateAlien(this, e, dt, settled);
       } else if (isDevice(e)) {
-        settle(this.site, e, Infinity, e.kind === 'dyson_cooler' ? DYSON_HOVER_HEIGHT : 0);
+        // Freezing a shell around a stationary emitter must not move its own dome.
+        if (!this.site.grid.isSolidSupport(e.supportIndex) && (e.supportIndex !== -1 || !isCoolingDevice(e.kind)))
+          settle(this.site, e, Infinity, e.kind === 'dyson_cooler' ? DYSON_HOVER_HEIGHT : 0);
         pulseDevice(this, e);
       }
     }
@@ -447,7 +513,7 @@ export class EntitySystem {
       if (a.origin !== 'deployed' || a.swellUntil) continue;
       const hoarder = behavior(a, 'hoarder');
       if (hoarder) {
-        bonusSum += hoarder.creditBonusPerUnit;
+        bonusSum += hoarder.creditBonusPerUnit * workFactor(a);
         bonusCap = Math.max(bonusCap, hoarder.maxCreditBonus);
       }
     }
@@ -467,13 +533,13 @@ export class EntitySystem {
       if (e.kind === 'robot') {
         out.push({ kind: 'robot', pos: { ...e.pos }, supportIndex: e.supportIndex, stunnedUntil: e.stunnedUntil });
       } else if (isDevice(e)) {
-        out.push({ kind: e.kind, pos: { ...e.pos }, up: { ...e.up }, supportIndex: e.supportIndex, nextPulse: e.nextPulse });
+        out.push({ kind: e.kind, pos: { ...e.pos }, up: { ...e.up }, supportIndex: e.supportIndex, lastPlacedAt: e.lastPlacedAt, nextPulse: e.nextPulse });
       } else if (e.kind === 'bomb' || e.kind === 'cryo_bomb') {
         out.push({
           kind: e.kind,
           pos: { ...e.pos },
           supportIndex: e.supportIndex,
-          detonateAt: e.detonateAt,
+          up: { ...e.up }, detonateAt: e.detonateAt,
           chainDepth: e.chainDepth,
         });
       } else if (e.kind === 'alien') {
@@ -486,6 +552,8 @@ export class EntitySystem {
           hp: e.hp,
           maxHp: e.maxHp,
           stunnedUntil: e.stunnedUntil, next: { ...e.next },
+          acclMinK: e.acclMinK, acclMaxK: e.acclMaxK,
+          thermalState: e.thermalState, thermalStressSec: e.thermalStressSec,
           meals: e.meals,
           scale: e.scale,
           swellUntil: e.swellUntil,
@@ -498,11 +566,25 @@ export class EntitySystem {
   }
   restore(saved: readonly SavedEntity[]) {
     const g = this.site.grid;
+    const support = (raw: SavedEntity) =>
+      raw.supportIndex >= 0 && raw.supportIndex < g.material.length && !g.isEmpty(raw.supportIndex)
+        ? raw.supportIndex : -1;
+    // A cooling device can turn gas into the surface supporting the saved actors.
     for (const raw of saved) {
-      const idx =
-        raw.supportIndex >= 0 && raw.supportIndex < g.material.length && !g.isEmpty(raw.supportIndex)
-          ? raw.supportIndex
-          : -1;
+      if (!isDevice(raw)) continue;
+      const idx = support(raw);
+      const e: Device = { ...this.base(idx, raw.pos), kind: raw.kind, lastPlacedAt: raw.lastPlacedAt ?? 0, nextPulse: raw.nextPulse };
+      const hover = raw.kind === 'dyson_cooler' ? DYSON_HOVER_HEIGHT : 0;
+      if (raw.up && (idx >= 0 || isCoolingDevice(raw.kind))) e.up = { ...raw.up };
+      else if (idx >= 0) land(this.site, e, idx, hover);
+      else if (!isCoolingDevice(raw.kind)) settle(this.site, e, Infinity, hover);
+      this.add(e);
+    }
+    this.refreshAuras();
+    this.site.thermal.freezePass();
+    for (const raw of saved) {
+      if (isDevice(raw)) continue;
+      const idx = support(raw);
       if (raw.kind === 'robot') {
         const e: Robot = {
           ...this.base(idx, raw.pos),
@@ -517,13 +599,6 @@ export class EntitySystem {
         if (idx >= 0) land(this.site, e, idx);
         else settle(this.site, e, Infinity);
         this.add(e);
-      } else if (isDevice(raw)) {
-        const e: Device = { ...this.base(idx, raw.pos), kind: raw.kind, nextPulse: raw.nextPulse };
-        const hover = raw.kind === 'dyson_cooler' ? DYSON_HOVER_HEIGHT : 0;
-        if (idx >= 0 && raw.up) e.up = { ...raw.up };
-        else if (idx >= 0) land(this.site, e, idx, hover);
-        else settle(this.site, e, Infinity, hover);
-        this.add(e);
       } else if (raw.kind === 'bomb' || raw.kind === 'cryo_bomb') {
         const e: Charge = {
           ...this.base(idx, raw.pos),
@@ -531,12 +606,18 @@ export class EntitySystem {
           detonateAt: raw.detonateAt,
           chainDepth: raw.chainDepth,
         };
-        if (idx >= 0) land(this.site, e, idx, 0.5);
+        if (raw.up) e.up = { ...raw.up };
+        else if (idx >= 0) land(this.site, e, idx, 0.5);
         this.add(e);
       } else if (raw.kind === 'alien') {
         const traits = traitsOf(raw.species),
           baseSize = Math.max(...traits.map((t) => t.stats.sizeVoxels));
+        const comfort = resolveAlienComfortTemp(traits, this.site.initialTempK, raw.origin, MIN_TEMPERATURE_K);
         const e: Alien = {
+          ...comfort,
+          acclMinK: raw.acclMinK ?? comfort.acclMinK,
+          acclMaxK: raw.acclMaxK ?? comfort.acclMaxK,
+          thermalState: raw.thermalState ?? 'ok', thermalStressSec: raw.thermalStressSec ?? 0,
           ...this.base(idx, raw.pos),
           kind: 'alien',
           species: raw.species,
@@ -567,6 +648,7 @@ export class EntitySystem {
           home: { ...raw.home },
         };
         const eff = raw.origin === 'deployed' ? requireToolStat('abduction_beam', 'efficiencyMult', this.levels) * this.site.buffs.policyStats.alienEffMult : 1;
+        if (e.acclMinK >= e.acclMaxK) Object.assign(e, comfort);
         const divider = behavior(e, 'divider');
         if (divider) e.next.divider = this.site.elapsedSec + divider.mitosisIntervalSec / eff;
         const miner = behavior(e, 'miner');

@@ -1,3 +1,4 @@
+import { setTooltip } from './Tooltip.ts';
 import type { ContractModifierId } from '../data/index.ts';
 import { combineModifierEffects } from '../data/index.ts';
 import { between, mulberry32 } from '../core/rng.ts';
@@ -48,7 +49,7 @@ export function receipt(data: Receipt | null, seal: string, done: () => void, mo
     const b = el('span', 'stamp', st.textKo);
     b.style.color = st.colorHex;
     b.style.transform = 'rotate(' + between(tilt, st.rotationDeg).toFixed(1) + 'deg)';
-    b.title = st.subtextKo;
+    setTooltip(b, st.subtextKo + '\n행성철거공사 준공 감사 기준에 따라 자동 날인되었습니다.', '공식 검인 · 「' + st.textKo + '」');
     stamps.append(b);
   }
   root.append(

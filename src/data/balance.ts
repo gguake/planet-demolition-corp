@@ -191,10 +191,7 @@ export function stepTemperature(
   return Math.max(MIN_TEMPERATURE_K, temp);
 }
 
-/**
- * 복셀의 유효 온도. 국소 냉기(냉각기·사이펀 반경) 안이면 가장 강한 계수 하나만 곱한다.
- * @param auraFactor 그 복셀에 걸린 국소 냉기 계수 중 최솟값 (없으면 1)
- */
+/** 하한이 없는 단일 계수의 온도. 장비별 냉각 하한은 getLocalAuraTemp에서 적용한다. */
 export function getEffectiveTemp(globalTempK: number, auraFactor = 1): number {
   return globalTempK * auraFactor;
 }
@@ -591,3 +588,30 @@ export function formatTemp(k: number): string {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 등급별 검증 결과와 생성 규약은 docs/EXPANSION_SPEC.md 참고.
+
+export const LIQUID_REGEN_BASE_PCT_PER_SEC = 0.20;
+/** 유효 온도가 어는점의 3배 이상일 때 추가되는 최대 열적 회복 가산 배율 */
+export const LIQUID_REGEN_SUPERHEAT_BONUS = 0.75;
+
+export function getLiquidRegenPerSec(
+  maxHp: number,
+  effectiveTempK: number,
+  freezingPointK: number,
+): number {
+  if (maxHp <= 0 || freezingPointK <= 0) return 0;
+  const superheat = Math.max(0, Math.min(1, (effectiveTempK / freezingPointK - 1) / 2));
+  return maxHp * LIQUID_REGEN_BASE_PCT_PER_SEC * (1 + LIQUID_REGEN_SUPERHEAT_BONUS * superheat);
+}
+
+export const GAS_OVERHEAD_DECAY_PER_LAYER = 0.80;
+/** 상공 미동결 기체 패널티 하한 배율 (깊은 층이 무적이 되지 않도록 25% 보장) */
+export const GAS_OVERHEAD_MIN_MULT = 0.25;
+
+export function getGasOverheadDamageMult(unfrozenGasAbove: number): number {
+  if (unfrozenGasAbove <= 0) return 1;
+  return Math.max(GAS_OVERHEAD_MIN_MULT, Math.pow(GAS_OVERHEAD_DECAY_PER_LAYER, unfrozenGasAbove));
+}
+
+export function getLocalAuraTemp(globalTempK: number, factor: number, floorTempK: number): number {
+  return Math.min(globalTempK, Math.max(floorTempK, globalTempK * factor));
+}

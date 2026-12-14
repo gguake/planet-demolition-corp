@@ -10,6 +10,8 @@ import type { AbductionMode, ToolId } from '../data/index.ts';
 import type { EntityKind, GameEvents } from '../core/EventBus.ts';
 import type { GameState } from '../core/GameState.ts';
 import type { PickResult } from '../world/Picking.ts';
+import { isCoolingDevice } from '../entities/Device.ts';
+import type { DeviceKind } from '../entities/Device.ts';
 import { ray } from './actions/context.ts';
 import type { Action, ToolContext } from './actions/context.ts';
 import { pickaxe } from './actions/pickaxe.ts';
@@ -58,7 +60,24 @@ const placed: Partial<Record<ToolId, EntityKind>> = {
   dyson_cooler: 'dyson_cooler',
 };
 export const HOVER_MINE_TOOLS = new Set<ToolId>(['pickaxe', 'drill']);
+export const relocatable = (id: ToolId): id is 'cryo_tower' | 'seismic_thumper' =>
+  id === 'cryo_tower' || id === 'seismic_thumper';
+
 export class ToolSystem {
+  relocatingEntityId: number | null = null;
+  relocatingKind: DeviceKind | null = null;
+  cancelRelocate() {
+    this.relocatingEntityId = this.relocatingKind = null;
+  }
+  private checkRelocation(c: ToolContext) {
+    if (this.relocatingEntityId !== null && !c.entities.get(this.relocatingEntityId)) this.cancelRelocate();
+  }
+  isFreeRelocate(id: ToolId, pick: PickResult | null, c = this.context()) {
+    if (c) this.checkRelocation(c);
+    return !!c && relocatable(id) && (this.relocatingKind === id ||
+      (pick?.deviceId !== undefined && c.entities.get(pick.deviceId)?.kind === id) ||
+      c.entities.count(id) >= requireToolStat(id, 'maxUnits', c.levels));
+  }
   selected: ToolId = 'pickaxe';
   abductionMode: AbductionMode = 'abduct';
   selectedBayKey: string | null = null;
@@ -82,6 +101,7 @@ export class ToolSystem {
       return false;
     this.held = false;
     this.hovering = false;
+    this.cancelRelocate();
     this.selected = id;
     this.notify(id);
     return true;
@@ -106,7 +126,7 @@ export class ToolSystem {
     return getToolStat(id, 'cooldownSec', levels) ?? 0;
   }
   cooldownRatio(id: ToolId) {
-    const interval = this.interval(id);
+    const interval = this.interval(id) || (relocatable(id) ? 0.5 : 0);
     return interval ? Math.min(1, this.cooldownRemaining(id) / interval) : 0;
   }
   placedCount(id: ToolId) {
@@ -117,6 +137,7 @@ export class ToolSystem {
     this.ready = {};
   }
   reset() {
+    this.cancelRelocate();
     this.resetCooldowns();
     this.delayed = [];
     this.freeUses = {};
@@ -129,6 +150,7 @@ export class ToolSystem {
   use(p: PickResult | null, c = this.context()) {
     const id = this.selected;
     if (!c) return false;
+    this.checkRelocation(c);
     const { site } = c,
       def = getTool(id);
     const refuse = (reason: GameEvents['tool:refused']['reason']) => {
@@ -138,10 +160,34 @@ export class ToolSystem {
     };
     if (def.unlockLicenseLevel > getLicenseLevelForXp(this.state.licenseXp)) return refuse('locked');
     if (this.disabled) return refuse('disabled');
+    if (p?.deviceId !== undefined) {
+      if (!relocatable(id) || c.entities.get(p.deviceId)?.kind !== id) return refuse('no_target');
+      if (this.relocatingEntityId === p.deviceId) this.cancelRelocate();
+      else {
+        this.relocatingEntityId = p.deviceId;
+        this.relocatingKind = id;
+      }
+      return true;
+    }
+    if (p && (p.isUnfrozenGas || (p.entityId === undefined && site.grid.isUnfrozenGas(p.index))) &&
+        !isCoolingDevice(id) && id !== 'cryo_bomb') return refuse('no_target');
     if (this.cooldownRemaining(id) > 1e-8) return refuse('cooldown');
     const allowAlienHit = !placed[id] && !(id === 'abduction_beam' && this.abductionMode === 'deploy');
     if (!p || (site.grid.isEmpty(p.index) && !(allowAlienHit && p.entityId !== undefined)))
       return refuse('no_target');
+    if (relocatable(id) && this.isFreeRelocate(id, p, c)) {
+      const auto = this.relocatingEntityId === null;
+      const target = this.relocatingEntityId ?? c.entities.oldestDevice(id)?.id;
+      const move = id === 'cryo_tower' ? cryo_tower : seismic_thumper;
+      if (target === undefined || !move(c, p, target)) return refuse('no_target');
+      this.cancelRelocate();
+      this.ready[id] = this.clock + (getToolStat(id, 'cooldownSec', c.levels) ?? 0.5);
+      const textKo = id === 'cryo_tower'
+        ? auto ? UI_TEXT.cryoAutoRelocatedToast : UI_TEXT.cryoRelocatedToast
+        : auto ? UI_TEXT.seismicAutoRelocatedToast : UI_TEXT.seismicRelocatedToast;
+      site.bus.emit('toast', { textKo, tone: 'good' });
+      return true;
+    }
     const free = (this.freeUses[id] ?? 0) > 0;
     const cost = free ? 0 : getToolUsageCost(id, this.state.upgradeLevels, site.effectiveCostMult);
     if (this.state.credits < cost) {
@@ -185,7 +231,7 @@ export class ToolSystem {
     this.delayed = this.delayed.filter((a) => a.at > this.clock + 1e-9);
     for (const a of due) a.action();
     const autoMine = this.hovering && HOVER_MINE_TOOLS.has(this.selected);
-    const hasTarget = !!p && (!context.site.grid.isEmpty(p.index) || p.entityId !== undefined);
+    const hasTarget = !!p && !p.isUnfrozenGas && p.deviceId === undefined && (!context.site.grid.isEmpty(p.index) || p.entityId !== undefined);
     if ((this.held || (autoMine && hasTarget)) && p && this.cooldownRemaining(this.selected) <= 1e-8 && !this.disabled) {
       const dueAt = this.ready[this.selected] ?? this.clock;
       if (this.use(p, context))

@@ -1,5 +1,5 @@
 import {
-  getEffectiveTemp,
+  getLocalAuraTemp, getLiquidRegenPerSec,
   getVoxelMaxHp,
   resolveFrozen,
   stepTemperature,
@@ -15,9 +15,13 @@ export interface AuraEmitter {
   pos: Vec3;
   radius: number;
   factor: number;
+  floorTempK: number;
 }
 
-export function freezeGrid(grid: VoxelGrid, hpScale: number, tempK: number, time: number, aura?: Float64Array) {
+export function freezeGrid(grid: VoxelGrid, hpScale: number, tempK: number, time: number, localTemp?: Float64Array, thermal?: Thermal) {
+  // Resolve the entire shell before notifying observers of the final exposed faces.
+  const changed = new Set<number>();
+  const include = (i: number) => changed.add(i);
   let count = 0,
     thawed = 0,
     nextExpiry = Infinity;
@@ -29,22 +33,35 @@ export function freezeGrid(grid: VoxelGrid, hpScale: number, tempK: number, time
     const flash = !mat.requiresFreeze && grid.flashUntil[i] > time;
     if (flash) nextExpiry = Math.min(nextExpiry, grid.flashUntil[i]);
     else grid.flashUntil[i] = 0;
-    const effective = getEffectiveTemp(tempK, mat.requiresFreeze ? 1 : (aura?.[i] ?? 1));
+    const effective = mat.requiresFreeze ? tempK : localTemp?.[i] ?? tempK;
     const frozen = resolveFrozen(mat, wasFrozen, effective, flash);
     grid.flags[i] = (flags & ~(FLAG_FROZEN | FLAG_FLASH)) | (flash ? FLAG_FLASH : 0) | (frozen ? FLAG_FROZEN : 0);
     if (wasFrozen !== frozen) {
       grid.hp[i] = (grid.hp[i] / getVoxelMaxHp(mat, wasFrozen, hpScale)) * getVoxelMaxHp(mat, frozen, hpScale);
       if (frozen) count++;
       else thawed++;
+      if (mat.state === 'gas') {
+        grid.unfrozenGasCount += frozen ? -1 : 1;
+        grid.forEachNeighbor(i, include);
+      }
+      if (mat.state === 'liquid' && !mat.requiresFreeze) {
+        if (frozen) thermal?.untrackLiquid(i);
+        else if (grid.hp[i] < getVoxelMaxHp(mat, false, hpScale)) thermal?.trackLiquid(i);
+      }
     }
-    if (flags !== grid.flags[i]) grid.markChanged(i);
+    if (flags !== grid.flags[i]) {
+      grid.topologyRevision++;
+      changed.add(i);
+    }
   }
+  for (const i of changed) grid.refreshExposure(i);
   return { count, thawed, nextExpiry };
 }
 
 export class Thermal {
   private site: Site;
-  private aura: Float64Array;
+  private localTemp: Float64Array;
+  private lastMarkedHp = new Map<number, number>();
   private emitters: AuraEmitter[] = [];
   private untilPass = 0.2;
   private nextExpiry = Infinity;
@@ -55,11 +72,63 @@ export class Thermal {
     this.protectedThresholds = [...new Set(MATERIALS.flatMap(m =>
       m.requiresFreeze && m.freezingPointK !== null && site.meta.compositionByMaterial[m.id] ? [m.freezingPointK] : []
     ))];
-    this.aura = new Float64Array(site.grid.material.length).fill(1);
+    this.localTemp = new Float64Array(site.grid.material.length);
   }
 
   effectiveTemp(index: number) {
-    return getEffectiveTemp(this.site.tempK, this.site.grid.materialDef(index)?.requiresFreeze ? 1 : this.aura[index]);
+    const g = this.site.grid;
+    return g.materialDef(index)?.requiresFreeze ? this.site.tempK : this.effectiveTempAtPos(g.worldOf(index));
+  }
+
+  effectiveTempAtPos(pos: Vec3) {
+    const global = this.site.tempK;
+    let temp = global;
+    for (const e of this.emitters) {
+      if (Math.hypot(pos.x - e.pos.x, pos.y - e.pos.y, pos.z - e.pos.z) <= e.radius)
+        temp = Math.min(temp, getLocalAuraTemp(global, e.factor, e.floorTempK));
+    }
+    return temp;
+  }
+
+  nearestColdEmitter(pos: Vec3, minK: number) {
+    let nearest: Vec3 | undefined, best = Infinity;
+    for (const e of this.emitters) {
+      const d = Math.hypot(pos.x - e.pos.x, pos.y - e.pos.y, pos.z - e.pos.z);
+      if (d <= e.radius && d < best && getLocalAuraTemp(this.site.tempK, e.factor, e.floorTempK) < minK) {
+        nearest = e.pos;
+        best = d;
+      }
+    }
+    return nearest;
+  }
+
+  trackLiquid(i: number) {
+    this.site.damagedLiquids.add(i);
+    this.lastMarkedHp.set(i, this.site.grid.hp[i]);
+  }
+
+  untrackLiquid(i: number) {
+    this.site.damagedLiquids.delete(i);
+    this.lastMarkedHp.delete(i);
+  }
+
+  private regenerate(dt: number) {
+    const { grid, hpScale, damagedLiquids } = this.site;
+    for (const i of damagedLiquids) {
+      const m = grid.materialDef(i);
+      if (m?.state !== 'liquid' || m.requiresFreeze || grid.flags[i] & FLAG_FROZEN || grid.hp[i] <= 0) {
+        this.untrackLiquid(i);
+        continue;
+      }
+      const max = getVoxelMaxHp(m, false, hpScale);
+      if (!this.lastMarkedHp.has(i)) this.trackLiquid(i);
+      grid.hp[i] = Math.min(max, grid.hp[i] + getLiquidRegenPerSec(max, this.effectiveTemp(i), m.freezingPointK!) * dt);
+      if (grid.hp[i] === max || grid.hp[i] - this.lastMarkedHp.get(i)! >= max * 0.03) {
+        grid.markChanged(i);
+        if (grid.hp[i] === max) this.untrackLiquid(i);
+        else this.lastMarkedHp.set(i, grid.hp[i]);
+      }
+    }
   }
 
   setEmitters(emitters: readonly AuraEmitter[]) {
@@ -69,7 +138,7 @@ export class Thermal {
         const last = this.emitters[i];
         return (
           e.radius === last.radius &&
-          e.factor === last.factor &&
+          e.factor === last.factor && e.floorTempK === last.floorTempK &&
           e.pos.x === last.pos.x &&
           e.pos.y === last.pos.y &&
           e.pos.z === last.pos.z
@@ -78,12 +147,6 @@ export class Thermal {
     )
       return;
     this.emitters = emitters.map((e) => ({ ...e, pos: { ...e.pos } }));
-    this.aura.fill(1);
-    for (const { pos, radius, factor } of emitters) {
-      this.site.grid.forEachInSphere(pos.x, pos.y, pos.z, radius, (i) => {
-        this.aura[i] = Math.min(this.aura[i], factor);
-      });
-    }
     this.freezePass();
   }
 
@@ -100,7 +163,18 @@ export class Thermal {
 
   freezePass() {
     const s = this.site;
-    const { count, thawed, nextExpiry } = freezeGrid(s.grid, s.hpScale, s.tempK, s.elapsedSec, this.aura);
+    // Re-evaluate overlapping floors whenever global temperature changes.
+    if (this.emitters.length) {
+      this.localTemp.fill(s.tempK);
+      for (const e of this.emitters) {
+        const local = getLocalAuraTemp(s.tempK, e.factor, e.floorTempK);
+        s.grid.forEachInSphere(e.pos.x, e.pos.y, e.pos.z, e.radius, i => {
+          this.localTemp[i] = Math.min(this.localTemp[i], local);
+        });
+      }
+    }
+    const { count, thawed, nextExpiry } = freezeGrid(s.grid, s.hpScale, s.tempK, s.elapsedSec,
+      this.emitters.length ? this.localTemp : undefined, this);
     this.nextExpiry = nextExpiry;
     if (count || thawed) s.bus.emit('voxel:frozen', { count, thawed });
   }
@@ -130,5 +204,6 @@ export class Thermal {
       this.freezePass();
       if (this.untilPass <= 1e-9) this.untilPass = 0.2;
     }
+    this.regenerate(dt);
   }
 }

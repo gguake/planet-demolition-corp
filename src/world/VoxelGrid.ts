@@ -31,6 +31,8 @@ export class VoxelGrid {
   readonly flashUntil: Float32Array;
   readonly colorOverride: Uint32Array;
   revision = 0;
+  topologyRevision = 0;
+  unfrozenGasCount = 0;
   private count = 0;
   private materialCounts = new Uint32Array(MATERIALS.length + 1);
   countMaterial(id: MaterialId) {
@@ -82,6 +84,34 @@ export class VoxelGrid {
   isEmpty(index: number) {
     return !this.material[index];
   }
+  isUnfrozenGas(index: number): boolean {
+    return !(this.flags[index] & FLAG_FROZEN) && this.materialDef(index)?.state === 'gas';
+  }
+  isSolidSupport(index: number): boolean {
+    return !this.isEmpty(index) && !this.isUnfrozenGas(index);
+  }
+  countUnfrozenGasAbove(index: number, center: Vec3) {
+    if (!this.unfrozenGasCount) return 0;
+    const p = this.worldOf(index);
+    const dx = p.x - center.x, dy = p.y - center.y, dz = p.z - center.z;
+    const d = Math.hypot(dx, dy, dz);
+    const out = d < 0.5 ? { x: 0, y: 1, z: 0 } : { x: dx / d, y: dy / d, z: dz / d };
+    let count = 0, last = index;
+    // Each coordinate is monotonic, so repeated samples can only be consecutive.
+    for (let s = 1; s <= this.size; s++) {
+      const next = this.voxelAtWorld(p.x + out.x * s, p.y + out.y * s, p.z + out.z * s);
+      if (next < 0) break;
+      if (next !== last && this.isUnfrozenGas(next)) count++;
+      last = next;
+    }
+    return count;
+  }
+  nextCarry(index: number, center: Vec3) {
+    let next = this.stepToward(index, center);
+    for (let skips = 0; skips < this.size && this.isUnfrozenGas(next); skips++)
+      next = this.stepToward(next, center);
+    return next;
+  }
   materialDef(index: number): MaterialDef | null {
     return MATERIALS[this.material[index] - 1] ?? null;
   }
@@ -96,11 +126,12 @@ export class VoxelGrid {
     if (k > 0) fn(index - n * n);
     if (k + 1 < n) fn(index + n * n);
   }
-  private refresh(index: number) {
+  refreshExposure(index: number) {
     if (this.isEmpty(index)) return;
+    const gas = this.isUnfrozenGas(index);
     let occupied = 0;
     this.forEachNeighbor(index, (other) => {
-      if (this.material[other]) occupied++;
+      if (this.material[other] && (gas || !this.isUnfrozenGas(other))) occupied++;
     });
     if (occupied < 6) this.flags[index] |= FLAG_EXPOSED;
     else this.flags[index] &= ~FLAG_EXPOSED;
@@ -109,18 +140,29 @@ export class VoxelGrid {
   set(index: number, material: MaterialId, hp: number) {
     if (index < 0 || index >= this.material.length) return;
     const wasEmpty = this.isEmpty(index);
+    const code = codes.get(material)!;
+    const flags = MATERIALS[code - 1].state === 'solid' ? FLAG_FROZEN : 0;
+    if (this.material[index] !== code || (this.flags[index] & (FLAG_FROZEN | FLAG_FLASH)) !== flags)
+      this.topologyRevision++;
+    if (this.isUnfrozenGas(index)) this.unfrozenGasCount--;
     if (wasEmpty) this.count++;
     if (!wasEmpty) this.materialCounts[this.material[index]]--;
-    this.material[index] = codes.get(material)!;
+    this.material[index] = code;
     this.materialCounts[this.material[index]]++;
     this.hp[index] = hp;
-    this.flags[index] = this.materialDef(index)!.state === 'solid' ? FLAG_FROZEN : 0;
+    this.flags[index] = flags;
+    if (this.isUnfrozenGas(index)) this.unfrozenGasCount++;
     this.colorOverride[index] = this.flashUntil[index] = 0;
-    this.refresh(index);
-    if (wasEmpty) this.forEachNeighbor(index, (other) => this.refresh(other));
+    this.refreshWithNeighbors(index);
+  }
+  refreshWithNeighbors(index: number) {
+    this.refreshExposure(index);
+    this.forEachNeighbor(index, (other) => this.refreshExposure(other));
   }
   clear(index: number) {
     if (this.isEmpty(index)) return;
+    if (this.isUnfrozenGas(index)) this.unfrozenGasCount--;
+    this.topologyRevision++;
     this.materialCounts[this.material[index]]--;
     this.material[index] = this.hp[index] = this.flags[index] = this.flashUntil[index] = this.colorOverride[index] = 0;
     this.count--;
@@ -195,7 +237,7 @@ export class VoxelGrid {
     let best = -1,
       closest = Infinity;
     this.forEachInSphere(from.x, from.y, from.z, maxRadius, (index, distance) => {
-      if (distance < closest && this.flags[index] & FLAG_EXPOSED && predicate(index)) {
+      if (distance < closest && this.flags[index] & FLAG_EXPOSED && this.isSolidSupport(index) && predicate(index)) {
         best = index;
         closest = distance;
       }
