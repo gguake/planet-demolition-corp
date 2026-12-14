@@ -254,6 +254,9 @@ export class EntitySystem {
       bites: 0,
       chainDepth: 0,
       target: -1,
+      path: [],
+      pathRev: -1,
+      noTargetRev: -1,
       next: {},
       home: g.worldOf(i),
     };
@@ -374,12 +377,14 @@ export class EntitySystem {
         if (e.origin === 'native' && behavior(e, 'quantum')) blink(this, e);
         e.fleeTarget = -1;
         e.target = -1;
+        e.path.length = 0;
         e.prey = -1;
         for (const other of this.aliensInSphere(e.pos, 2.6)) {
           if (other.id !== e.id && other.origin === 'native' && !other.swellUntil) {
             other.fleeUntil = Math.max(other.fleeUntil, t + 3);
             other.fleeFrom = { ...e.pos };
             other.fleeTarget = -1;
+            other.path.length = 0;
           }
         }
         this.site.bus.emit('entity:damaged', {
@@ -430,7 +435,7 @@ export class EntitySystem {
       } else if (e.kind === 'robot' || e.kind === 'alien') {
         const settled = settle(this.site, e, dt);
         if (e.kind === 'robot') updateRobot(this, e, dt, settled);
-        else updateAlien(this, e, dt);
+        else updateAlien(this, e, dt, settled);
       } else if (isDevice(e)) {
         settle(this.site, e, Infinity, e.kind === 'dyson_cooler' ? DYSON_HOVER_HEIGHT : 0);
         pulseDevice(this, e);
@@ -555,6 +560,9 @@ export class EntitySystem {
           bites: 0,
           chainDepth: raw.chainDepth,
           target: -1,
+          path: [],
+          pathRev: -1,
+          noTargetRev: -1,
           next: {},
           home: { ...raw.home },
         };

@@ -197,6 +197,80 @@ export function findReachableTarget(
   return { target: bestTarget, steps };
 }
 
+export function findBestReachableTarget(
+  s: Site,
+  start: number,
+  score: (index: number) => number,
+  maxRadius = Infinity,
+): SurfacePath | null {
+  const g = s.grid;
+  if (start < 0 || start >= g.material.length || g.isEmpty(start)) return null;
+  ensureBfsBuffers(g.material.length);
+  const stamp = bfsStamp;
+  const n = g.size;
+  const n2 = n * n;
+  const flags = g.flags;
+  const maxR2 = Number.isFinite(maxRadius) ? maxRadius * maxRadius + 1e-6 : Infinity;
+  bfsVisited[start] = stamp;
+  bfsParent[start] = -1;
+  bfsQueue[0] = start;
+  let head = 0,
+    tail = 1;
+  let bestTarget = -1,
+    bestScore = -Infinity,
+    bestDist2 = Infinity;
+  const startScore = score(start);
+  if (startScore > -Infinity) {
+    bestTarget = start;
+    bestScore = startScore;
+    bestDist2 = 0;
+  }
+  const startCoords = g.coords(start);
+
+  while (head < tail) {
+    const cur = bfsQueue[head++];
+    const row = Math.floor(cur / n);
+    const ci = cur % n,
+      cj = row % n,
+      ck = Math.floor(row / n);
+    const iMin = ci > 0 ? ci - 1 : 0,
+      iMax = ci + 1 < n ? ci + 1 : n - 1;
+    const jMin = cj > 0 ? cj - 1 : 0,
+      jMax = cj + 1 < n ? cj + 1 : n - 1;
+    const kMin = ck > 0 ? ck - 1 : 0,
+      kMax = ck + 1 < n ? ck + 1 : n - 1;
+    for (let kk = kMin; kk <= kMax; kk++) {
+      const kOff = kk * n2;
+      for (let jj = jMin; jj <= jMax; jj++) {
+        const jkOff = kOff + jj * n;
+        for (let ii = iMin; ii <= iMax; ii++) {
+          const next = ii + jkOff;
+          if (bfsVisited[next] === stamp || !(flags[next] & FLAG_EXPOSED)) continue;
+          const di = ii - startCoords.i,
+            dj = jj - startCoords.j,
+            dk = kk - startCoords.k;
+          const d2 = di * di + dj * dj + dk * dk;
+          if (d2 > maxR2) continue;
+          bfsVisited[next] = stamp;
+          bfsParent[next] = cur;
+          bfsQueue[tail++] = next;
+          const sc = score(next);
+          if (sc > bestScore || (sc === bestScore && d2 < bestDist2)) {
+            bestScore = sc;
+            bestTarget = next;
+            bestDist2 = d2;
+          }
+        }
+      }
+    }
+  }
+  if (bestTarget < 0) return null;
+  const steps: number[] = [];
+  for (let cur = bestTarget; cur !== start && cur >= 0; cur = bfsParent[cur]) steps.push(cur);
+  steps.reverse();
+  return { target: bestTarget, steps };
+}
+
 function advanceStep(s: Site, e: SurfacePose, speed: number, dt: number) {
   const span = distance(e.stepFrom, e.stepTo);
   const longHop = span > 1.85;

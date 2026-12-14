@@ -2,7 +2,19 @@ import { getAlienTrait, getVoxelMaxHp, requireToolStat, speciesStackKey } from '
 import type { AlienBehavior, AlienSpecies, AlienTraitDef } from '../data/index.ts';
 import { baySlots } from '../core/GameState.ts';
 import { source, swing } from '../tools/actions/mining.ts';
-import { distance, land, minable, walk } from '../world/Surface.ts';
+import {
+  continueStep,
+  distance,
+  findBestReachableTarget,
+  findReachableTarget,
+  isAdjacent26,
+  isExposed,
+  land,
+  minable,
+  stepTo,
+} from '../world/Surface.ts';
+import type { SettleState } from '../world/Surface.ts';
+import type { Site } from '../world/Site.ts';
 import { applyDamage } from '../world/damage.ts';
 import { FLAG_EXPOSED } from '../world/VoxelGrid.ts';
 import type { EntityBase, EntitySystem } from './EntitySystem.ts';
@@ -29,6 +41,9 @@ export interface Alien extends EntityBase {
   bites: number;
   chainDepth: number;
   target: number;
+  path: number[];
+  pathRev: number;
+  noTargetRev: number;
   home: { x: number; y: number; z: number };
   next: Partial<Record<AlienBehavior['kind'] | 'frenzy' | 'nibble' | 'wander' | 'flee' | 'poop', number>>;
 }
@@ -48,13 +63,66 @@ export function ignite(sys: EntitySystem, e: Alien, depth: number) {
   }
   return true;
 }
-function hunt(sys: EntitySystem, e: Alien, b: Extract<AlienBehavior, { kind: 'hunter' }>, dt: number, eff: number) {
-  const { site } = sys,
-    t = site.elapsedSec;
-  const prey = sys
+function pathValid(site: Site, e: Alien) {
+  const g = site.grid;
+  if (e.supportIndex < 0 || e.path.length === 0 || !isAdjacent26(g, e.supportIndex, e.path[0])) return false;
+  if (e.pathRev !== g.revision && !e.path.every((idx) => isExposed(site, idx))) return false;
+  e.pathRev = g.revision;
+  return true;
+}
+function stepAlong(
+  site: Site,
+  e: Alien,
+  moveSpeed: number,
+  dt: number,
+  stepState: 'idle' | 'arrived',
+  allowBoost: boolean,
+) {
+  if (e.target < 0) {
+    if (stepState === 'idle') e.movement = 0;
+    return false;
+  }
+  if (e.supportIndex === e.target) {
+    e.movement = 0;
+    return true;
+  }
+  if (stepState === 'arrived') return false;
+  if (e.path.length > 0) {
+    const next = e.path.shift()!;
+    return stepTo(site, e, next, moveSpeed, dt, false) && e.supportIndex === e.target;
+  }
+  if (allowBoost) {
+    return stepTo(site, e, e.target, moveSpeed, dt, true) && e.supportIndex === e.target;
+  }
+  e.movement = 0;
+  return false;
+}
+function perchIfStranded(site: Site, e: Alien, moveSpeed: number, dt: number) {
+  if (e.supportIndex >= 0 || e.stepTarget >= 0) return;
+  const perch = site.grid.nearestExposed(e.pos, () => true, site.grid.size * 2);
+  if (perch >= 0) stepTo(site, e, perch, moveSpeed, dt, true);
+}
+function preyCandidates(sys: EntitySystem, e: Alien, b: Extract<AlienBehavior, { kind: 'hunter' }>) {
+  return sys
     .aliensInSphere(e.pos, b.senseRadius)
     .filter((a) => !behavior(a, 'hunter') && !a.swellUntil)
-    .sort((a, c) => distance(e.pos, a.pos) - distance(e.pos, c.pos))[0];
+    .sort((a, c) => distance(e.pos, a.pos) - distance(e.pos, c.pos));
+}
+function hunt(
+  sys: EntitySystem,
+  e: Alien,
+  b: Extract<AlienBehavior, { kind: 'hunter' }>,
+  candidates: Alien[],
+  moveSpeed: number,
+  dt: number,
+  eff: number,
+  canMove: boolean,
+  stepState: 'stepping' | 'arrived' | 'idle',
+) {
+  const { site } = sys,
+    g = site.grid,
+    t = site.elapsedSec;
+  const prey = candidates[0];
   if (prey && distance(e.pos, prey.pos) <= 1.6) {
     if (e.prey !== prey.id) {
       e.prey = prey.id;
@@ -71,8 +139,36 @@ function hunt(sys: EntitySystem, e: Alien, b: Extract<AlienBehavior, { kind: 'hu
     }
   } else {
     e.prey = -1;
-    if (prey)
-      walk(site, e, prey.supportIndex, e.speed * (1 + Math.min(e.meals, b.maxMeals) * b.speedPerMeal), dt, sys.rng);
+    if (prey && canMove && stepState !== 'stepping') {
+      const destOf = (a: Alien) =>
+        a.supportIndex >= 0 && !g.isEmpty(a.supportIndex)
+          ? a.supportIndex
+          : g.nearestExposed(a.pos, () => true, g.size * 2);
+      if (stepState === 'idle') {
+        const preyDests = new Set<number>();
+        for (const a of candidates) {
+          const d = destOf(a);
+          if (d >= 0) preyDests.add(d);
+        }
+        if (e.supportIndex >= 0) {
+          if (!(e.target >= 0 && preyDests.has(e.target) && (e.supportIndex === e.target || pathValid(site, e)))) {
+            e.path.length = 0;
+            const reachable = findReachableTarget(site, e.supportIndex, (i) => preyDests.has(i));
+            if (reachable) {
+              e.target = reachable.target;
+              e.path = reachable.steps;
+              e.pathRev = g.revision;
+            } else {
+              e.target = destOf(prey);
+            }
+          }
+        } else {
+          e.path.length = 0;
+          e.target = destOf(prey);
+        }
+      }
+      stepAlong(site, e, moveSpeed, dt, stepState, true);
+    }
   }
   if (t < e.frenzyUntil && t >= (e.next.frenzy ?? 0)) {
     const power = requireToolStat('pickaxe', 'power', sys.levels) * b.frenzyPowerMult * eff * (e.scale / e.baseSize);
@@ -86,14 +182,23 @@ function hunt(sys: EntitySystem, e: Alien, b: Extract<AlienBehavior, { kind: 'hu
 export function blink(sys: EntitySystem, e: Alien) {
   const b = behavior(e, 'quantum');
   if (!b) return;
-  const g = sys.site.grid, choices: number[] = [];
+  const g = sys.site.grid,
+    choices: number[] = [];
   g.forEachInSphere(e.pos.x, e.pos.y, e.pos.z, b.blinkRadius, (i, d) => {
     if (d > 1 && i !== e.supportIndex && (g.flags[i] & FLAG_EXPOSED)) choices.push(i);
   });
-  if (choices.length) land(sys.site, e, choices[Math.floor(sys.rng() * choices.length)]);
+  if (choices.length) {
+    land(sys.site, e, choices[Math.floor(sys.rng() * choices.length)]);
+    e.path.length = 0;
+  }
   e.next.quantum = sys.site.elapsedSec + b.blinkIntervalSec;
 }
-export function updateAlien(sys: EntitySystem, e: Alien, dt: number) {
+export function updateAlien(
+  sys: EntitySystem,
+  e: Alien,
+  dt: number,
+  settled: SettleState = e.supportIndex >= 0 ? 'grounded' : 'stranded',
+) {
   const { site } = sys,
     t = site.elapsedSec,
     g = site.grid;
@@ -120,28 +225,97 @@ export function updateAlien(sys: EntitySystem, e: Alien, dt: number) {
     if (t + 1e-8 >= e.next.quantum) blink(sys, e);
   }
   dt *= speed;
+  const canMove = settled !== 'falling';
+  if (!canMove) {
+    e.path.length = 0;
+    e.movement = 0;
+  }
   if (t < e.fleeUntil) {
-    if (e.fleeTarget < 0 || e.supportIndex === e.fleeTarget || g.isEmpty(e.fleeTarget) || t >= (e.next.flee ?? 0)) {
-      let best = -1,
-        bestDist = -1;
-      g.forEachInSphere(e.pos.x, e.pos.y, e.pos.z, 6.5, (i) => {
-        if (!(g.flags[i] & FLAG_EXPOSED) || i === e.supportIndex || i === e.lastSupport) return;
-        const d = distance(g.worldOf(i), e.fleeFrom) + sys.rng() * 0.45;
-        if (d > bestDist) {
-          bestDist = d;
-          best = i;
+    if (canMove) {
+      const fleeSpeed = e.speed * 1.65;
+      const stepState = continueStep(site, e, fleeSpeed, dt);
+      if (stepState === 'idle') {
+        const pickRemoteFlee = () => {
+          let best = -1,
+            bestDist = -1;
+          g.forEachInSphere(e.pos.x, e.pos.y, e.pos.z, 6.5, (i) => {
+            if (!(g.flags[i] & FLAG_EXPOSED) || i === e.supportIndex || i === e.lastSupport) return;
+            const d = distance(g.worldOf(i), e.fleeFrom) + sys.rng() * 0.45;
+            if (d > bestDist) {
+              bestDist = d;
+              best = i;
+            }
+          });
+          return best >= 0 ? best : g.nearestExposed(e.pos, () => true, g.size * 2);
+        };
+        if (e.supportIndex < 0) {
+          e.path.length = 0;
+          e.fleeTarget = e.target = pickRemoteFlee();
+          e.next.flee = t + 0.7;
+        } else if (
+          e.fleeTarget < 0 ||
+          e.supportIndex === e.fleeTarget ||
+          !isExposed(site, e.fleeTarget) ||
+          t >= (e.next.flee ?? 0) ||
+          !pathValid(site, e)
+        ) {
+          e.path.length = 0;
+          const reachable = findBestReachableTarget(
+            site,
+            e.supportIndex,
+            (i) => (i !== e.supportIndex && i !== e.lastSupport ? distance(g.worldOf(i), e.fleeFrom) + sys.rng() * 0.45 : -Infinity),
+            6.5,
+          );
+          if (reachable) {
+            e.fleeTarget = e.target = reachable.target;
+            e.path = reachable.steps;
+            e.pathRev = g.revision;
+          } else {
+            e.fleeTarget = e.target = pickRemoteFlee();
+          }
+          e.next.flee = t + 0.7;
         }
-      });
-      if (best >= 0) e.fleeTarget = best;
-      e.next.flee = t + 0.7;
+      }
+      if (stepState !== 'stepping') stepAlong(site, e, fleeSpeed, dt, stepState, true);
     }
-    walk(site, e, e.fleeTarget, e.speed * 1.65, dt, sys.rng);
     sys.say(e, ['으아악! 도망쳐!', '오지 마세요! 공고 못 봤어요!', '살려 줘!', '비켜! 난 그냥 토착민이라고!']);
     return;
   }
+
   const hunter = behavior(e, 'hunter');
-  const hunting = hunter && hunt(sys, e, hunter, dt, eff);
+  const candidates = hunter ? preyCandidates(sys, e, hunter) : [];
+  const huntSpeed = hunter ? e.speed * (1 + Math.min(e.meals, hunter.maxMeals) * hunter.speedPerMeal) : e.speed;
+  const activelyMining =
+    (!!behavior(e, 'miner') && deployed) ||
+    (!!behavior(e, 'quantum') && deployed) ||
+    (!!behavior(e, 'divider') && e.traits.length === 1 && deployed) ||
+    !!behavior(e, 'rock_eater') ||
+    (!!behavior(e, 'melter') && deployed);
+
+  let stepState: 'stepping' | 'arrived' | 'idle' = 'idle';
+  if (canMove) {
+    if (
+      activelyMining &&
+      !candidates.length &&
+      e.stepTarget >= 0 &&
+      e.supportIndex < 0 &&
+      e.stepTarget === e.target &&
+      !minable(site, e.target)
+    ) {
+      e.stepTarget = -1;
+      e.stepProgress = 0;
+      e.movement = 0;
+      e.target = -1;
+      e.path.length = 0;
+    }
+    stepState = continueStep(site, e, candidates.length ? huntSpeed : e.speed, dt);
+  }
+
+  const hunting = !!hunter && hunt(sys, e, hunter, candidates, huntSpeed, dt, eff, canMove, stepState);
+  const stepping = !canMove || stepState === 'stepping';
+  let moved = stepping || hunting;
   let working = false;
+
   for (const trait of e.traits) {
     const b = trait.behavior;
     if (b.kind === 'leech') {
@@ -188,41 +362,129 @@ export function updateAlien(sys: EntitySystem, e: Alien, dt: number) {
     }
     if (hunting) continue;
     if ((b.kind === 'miner' || b.kind === 'quantum' || (b.kind === 'divider' && e.traits.length === 1)) && deployed) {
-      const target = minable(site, e.supportIndex)
-        ? e.supportIndex
-        : g.nearestExposed(e.pos, (i) => minable(site, i), g.size);
+      let ready = false;
+      let strikeIdx = -1;
+      if (!moved) {
+        moved = true;
+        if (e.supportIndex >= 0 && minable(site, e.supportIndex)) {
+          e.target = e.supportIndex;
+          e.path.length = 0;
+          e.noTargetRev = -1;
+          e.movement = 0;
+          ready = true;
+        } else if (stepState === 'idle') {
+          const targetValid = e.target >= 0 && minable(site, e.target) && isExposed(site, e.target);
+          if (e.supportIndex >= 0) {
+            if (!targetValid || !pathValid(site, e)) {
+              e.path.length = 0;
+              e.target = -1;
+              if (e.noTargetRev !== g.revision) {
+                const reachable = findReachableTarget(site, e.supportIndex, (i) => minable(site, i));
+                if (reachable) {
+                  e.target = reachable.target;
+                  e.path = reachable.steps;
+                  e.pathRev = g.revision;
+                  e.noTargetRev = -1;
+                } else {
+                  const remote = g.nearestExposed(e.pos, (i) => minable(site, i), g.size * 2);
+                  if (remote >= 0) {
+                    e.target = remote;
+                    e.noTargetRev = -1;
+                  } else {
+                    e.noTargetRev = g.revision;
+                  }
+                }
+              }
+            }
+          } else if (!targetValid) {
+            e.path.length = 0;
+            e.target = -1;
+            if (e.noTargetRev !== g.revision) {
+              const remote = g.nearestExposed(e.pos, (i) => minable(site, i), g.size * 2);
+              if (remote >= 0) {
+                e.target = remote;
+                e.noTargetRev = -1;
+              } else {
+                e.noTargetRev = g.revision;
+                perchIfStranded(site, e, e.speed, dt);
+              }
+            }
+          }
+          ready = stepAlong(site, e, e.speed, dt, stepState, true);
+        }
+        strikeIdx = e.target;
+      } else if (!stepping && e.stepTarget < 0 && e.supportIndex >= 0 && minable(site, e.supportIndex)) {
+        ready = true;
+        strikeIdx = e.supportIndex;
+      }
       const timer = b.kind === 'miner' ? 'miner' : 'nibble';
-      if (walk(site, e, target, e.speed, dt, sys.rng) && t >= (e.next[timer] ?? 0)) {
-        swing(site, target, (b.kind === 'divider' ? b.nibblePowerMult : b.powerMult) * eff, null);
+      if (ready && strikeIdx >= 0 && t >= (e.next[timer] ?? 0)) {
+        swing(site, strikeIdx, (b.kind === 'divider' ? b.nibblePowerMult : b.powerMult) * eff, null);
         e.next[timer] = t + (b.kind === 'divider' ? b.nibbleIntervalSec : b.kind === 'miner' ? b.swingIntervalSec : 1) / speed;
         e.lastSwing = t;
         working = true;
       }
     }
     if (b.kind === 'rock_eater') {
-      if (t >= (e.next.rock_eater ?? 0) || !minable(site, e.target)) {
-        let best = 0;
-        e.target = -1;
-        g.forEachInSphere(e.pos.x, e.pos.y, e.pos.z, b.seekRadius, (i) => {
-          const mat = g.materialDef(i);
-          if (
-            !mat ||
-            mat.id === 'coprolite_slag' ||
-            !['silicate', 'metal', 'carbon'].includes(mat.category) ||
-            !(g.flags[i] & FLAG_EXPOSED) ||
-            !minable(site, i)
-          )
-            return;
-          const hp = getVoxelMaxHp(mat, true, site.hpScale);
-          if (hp > best || (hp === best && distance(e.pos, g.worldOf(i)) < distance(e.pos, g.worldOf(e.target)))) {
-            e.target = i;
-            best = hp;
+      const isRockFood = (i: number) => {
+        const mat = g.materialDef(i);
+        return (
+          !!mat &&
+          mat.id !== 'coprolite_slag' &&
+          ['silicate', 'metal', 'carbon'].includes(mat.category) &&
+          (i === e.supportIndex || isExposed(site, i)) &&
+          minable(site, i)
+        );
+      };
+      let ready = false;
+      let targetIndex = -1;
+      if (!moved) {
+        moved = true;
+        if (stepState === 'idle') {
+          const targetOk = e.target >= 0 && isRockFood(e.target);
+          const needReplan =
+            t >= (e.next.rock_eater ?? 0) ||
+            !targetOk ||
+            (e.supportIndex >= 0 && e.supportIndex !== e.target && !pathValid(site, e));
+          if (needReplan) {
+            e.path.length = 0;
+            e.target = -1;
+            if (e.noTargetRev !== g.revision) {
+              const reachable =
+                e.supportIndex >= 0
+                  ? (findBestReachableTarget(
+                      site,
+                      e.supportIndex,
+                      (i) => (isRockFood(i) ? getVoxelMaxHp(g.materialDef(i)!, true, site.hpScale) : -Infinity),
+                      b.seekRadius,
+                    ) ?? findReachableTarget(site, e.supportIndex, isRockFood))
+                  : null;
+              if (reachable) {
+                e.target = reachable.target;
+                e.path = reachable.steps;
+                e.pathRev = g.revision;
+                e.noTargetRev = -1;
+              } else {
+                const remote = g.nearestExposed(e.pos, isRockFood, g.size * 2);
+                if (remote >= 0) {
+                  e.target = remote;
+                  e.noTargetRev = -1;
+                } else {
+                  e.noTargetRev = g.revision;
+                  perchIfStranded(site, e, e.speed, dt);
+                }
+              }
+            }
+            e.next.rock_eater = t + b.biteIntervalSec / speed;
           }
-        });
-        e.next.rock_eater = t + b.biteIntervalSec / speed;
+        }
+        ready = stepAlong(site, e, e.speed, dt, stepState === 'arrived' ? 'arrived' : 'idle', true);
+        targetIndex = e.target;
+      } else if (!stepping && e.stepTarget < 0 && e.supportIndex >= 0 && isRockFood(e.supportIndex)) {
+        ready = true;
+        targetIndex = e.supportIndex;
       }
-      if (walk(site, e, e.target, e.speed, dt, sys.rng) && t >= (e.next.nibble ?? 0)) {
-        const targetIndex = e.target;
+      if (ready && targetIndex >= 0 && isRockFood(targetIndex) && t >= (e.next.nibble ?? 0)) {
         const res = applyDamage(site, targetIndex, requireToolStat('pickaxe', 'power', sys.levels) * b.powerMult * eff, {
           ...source(site, 'pickaxe'),
           toolId: null,
@@ -247,7 +509,10 @@ export function updateAlien(sys: EntitySystem, e: Alien, dt: number) {
             }
             if (dropCell < 0 && above >= 0 && g.isEmpty(above)) dropCell = above;
             if (dropCell >= 0 && site.placeDynamicVoxel(dropCell, 'coprolite_slag')) {
-              if (dropCell === above) land(site, e, dropCell);
+              if (dropCell === above) {
+                land(site, e, dropCell);
+                e.path.length = 0;
+              }
               e.bites = 0;
               e.next.poop = t + (b.poopIntervalSec / site.modEffects.slagRateMult);
               sys.say(e, ['꾸르륵... 뚝.', '무가치 광재 압축 완료.', '소화 끝! 고철값 0원짜리.']);
@@ -259,25 +524,63 @@ export function updateAlien(sys: EntitySystem, e: Alien, dt: number) {
         working = true;
       }
     }
-    if (b.kind === 'melter' && e.origin === 'deployed') {
-      if (t >= (e.next.melter ?? 0) || !minable(site, e.target)) {
-        let bestScore = -1;
-        e.target = -1;
-        g.forEachInSphere(e.pos.x, e.pos.y, e.pos.z, 6, (i) => {
-          const mat = g.materialDef(i);
-          if (!mat || !(g.flags[i] & FLAG_EXPOSED) || !minable(site, i)) return;
-          const hp = getVoxelMaxHp(mat, true, site.hpScale);
-          const score = (mat.id === 'coprolite_slag' ? 1e6 : 0) + hp;
-          if (score > bestScore) {
-            bestScore = score;
-            e.target = i;
+    if (b.kind === 'melter' && deployed) {
+      const isMeltFood = (i: number) => minable(site, i) && (i === e.supportIndex || isExposed(site, i));
+      let ready = false;
+      let strikeIdx = -1;
+      if (!moved) {
+        moved = true;
+        if (stepState === 'idle') {
+          const targetOk = e.target >= 0 && isMeltFood(e.target);
+          const needReplan =
+            t >= (e.next.melter ?? 0) ||
+            !targetOk ||
+            (e.supportIndex >= 0 && e.supportIndex !== e.target && !pathValid(site, e));
+          if (needReplan) {
+            e.path.length = 0;
+            e.target = -1;
+            if (e.noTargetRev !== g.revision) {
+              const reachable =
+                e.supportIndex >= 0
+                  ? (findBestReachableTarget(
+                      site,
+                      e.supportIndex,
+                      (i) => {
+                        const mat = g.materialDef(i);
+                        if (!mat || !isMeltFood(i)) return -Infinity;
+                        return (mat.id === 'coprolite_slag' ? 1e6 : 0) + getVoxelMaxHp(mat, true, site.hpScale);
+                      },
+                      6,
+                    ) ?? findReachableTarget(site, e.supportIndex, isMeltFood))
+                  : null;
+              if (reachable) {
+                e.target = reachable.target;
+                e.path = reachable.steps;
+                e.pathRev = g.revision;
+                e.noTargetRev = -1;
+              } else {
+                const remote = g.nearestExposed(e.pos, isMeltFood, g.size * 2);
+                if (remote >= 0) {
+                  e.target = remote;
+                  e.noTargetRev = -1;
+                } else {
+                  e.noTargetRev = g.revision;
+                  perchIfStranded(site, e, e.speed, dt);
+                }
+              }
+            }
           }
-        });
+        }
+        ready = stepAlong(site, e, e.speed, dt, stepState === 'arrived' ? 'arrived' : 'idle', true);
+        strikeIdx = e.target;
+      } else if (!stepping && e.stepTarget < 0 && e.supportIndex >= 0 && isMeltFood(e.supportIndex)) {
+        ready = true;
+        strikeIdx = e.supportIndex;
       }
-      if (walk(site, e, e.target, e.speed, dt, sys.rng) && t >= (e.next.melter ?? 0)) {
-        const mat = g.materialDef(e.target);
+      if (ready && strikeIdx >= 0 && isMeltFood(strikeIdx) && t >= (e.next.melter ?? 0)) {
+        const mat = g.materialDef(strikeIdx);
         const mult = mat?.id === 'coprolite_slag' ? b.slagBonusMult : 1;
-        applyDamage(site, e.target, requireToolStat('pickaxe', 'power', sys.levels) * b.powerMult * eff * mult, {
+        applyDamage(site, strikeIdx, requireToolStat('pickaxe', 'power', sys.levels) * b.powerMult * eff * mult, {
           ...source(site, 'pickaxe'),
           toolId: null,
           armorPiercePct: b.armorPiercePct * eff,
@@ -306,32 +609,47 @@ export function updateAlien(sys: EntitySystem, e: Alien, dt: number) {
       e.next.thumper = t + b.thumpIntervalSec / speed;
     }
   }
-  const activelyMining =
-    (!!behavior(e, 'miner') && e.origin === 'deployed') ||
-    !!behavior(e, 'rock_eater') ||
-    (!!behavior(e, 'melter') && e.origin === 'deployed');
-  if (!hunting && !activelyMining) {
-    if ((e.stepTarget < 0 && t >= (e.next.wander ?? 0)) || g.isEmpty(e.target)) {
-      const miner = behavior(e, 'miner');
-      const candidates: number[] = [];
-      g.forEachInSphere(e.pos.x, e.pos.y, e.pos.z, 3.2, (i) => {
+  if (!hunting && !activelyMining && !moved) {
+    if (stepState === 'idle') {
+      if (e.supportIndex < 0) {
+        e.path.length = 0;
+        e.target = -1;
+        perchIfStranded(site, e, e.speed, dt);
+      } else {
         if (
-          g.flags[i] & FLAG_EXPOSED &&
-          i !== e.supportIndex &&
-          i !== e.lastSupport &&
-          (!miner || !site.meta.hasCities || distance(e.home, g.worldOf(i)) <= miner.homeWanderRadius)
-        )
-          candidates.push(i);
-      });
-      if (!candidates.length) {
-        g.forEachInSphere(e.pos.x, e.pos.y, e.pos.z, 2, (i) => {
-          if (g.flags[i] & FLAG_EXPOSED) candidates.push(i);
-        });
+          t >= (e.next.wander ?? 0) ||
+          !isExposed(site, e.target) ||
+          (e.supportIndex !== e.target && !pathValid(site, e))
+        ) {
+          const miner = behavior(e, 'miner');
+          const homeOk = (i: number) =>
+            !miner || !site.meta.hasCities || distance(e.home, g.worldOf(i)) <= miner.homeWanderRadius;
+          const picked =
+            findBestReachableTarget(
+              site,
+              e.supportIndex,
+              (i) => (i !== e.supportIndex && i !== e.lastSupport && homeOk(i) ? sys.rng() : -Infinity),
+              3.2,
+            ) ??
+            findBestReachableTarget(
+              site,
+              e.supportIndex,
+              (i) => (i !== e.supportIndex && homeOk(i) ? sys.rng() : -Infinity),
+              2,
+            );
+          if (picked) {
+            e.target = picked.target;
+            e.path = picked.steps;
+            e.pathRev = g.revision;
+          } else {
+            e.target = -1;
+            e.path.length = 0;
+          }
+          e.next.wander = t + 2 + sys.rng() * 3;
+        }
+        stepAlong(site, e, e.speed, dt, stepState, false);
       }
-      e.target = candidates[Math.floor(sys.rng() * candidates.length)] ?? -1;
-      e.next.wander = t + 2 + sys.rng() * 3;
     }
-    walk(site, e, e.target, e.speed, dt, sys.rng);
   }
   const speech = e.traits[0].speech;
   sys.say(e, working || e.origin === 'deployed' ? speech.working : speech.idle);

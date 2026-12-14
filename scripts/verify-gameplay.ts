@@ -1596,3 +1596,94 @@ test('robot recovers when stranded over a hollow core, when waiting for cooling,
     void origin;
   }
 });
+
+test('mining aliens ignore unreachable floating blocks first, navigate craters, and boost-hop when isolated or stranded', () => {
+  // 1. Deployed intelligent miner prefers reachable surface block over closer floating block, then boost-hops to floating block
+  {
+    const { game, g, put, entities } = fixture();
+    game.setTemperature(400);
+    for (let x = -2; x <= 1; x++) put(x, 4, 0, 100, 'water');
+    const reachable = put(2, 4, 0, 10, 'regolith');
+    const floating = put(-2, 7, 0, 10, 'regolith');
+    entities.spawnAlien(game.makeSpecies('intelligent'), 'deployed', g.worldOf(g.voxelAtWorld(-2, 4, 0)));
+
+    for (let n = 0; n < 140 && !g.isEmpty(reachable); n++) game.step(SIM_STEP_SEC);
+    ok(g.isEmpty(reachable), 'intelligent miner should mine reachable block first');
+    ok(!g.isEmpty(floating), 'floating block should wait until reachable surface is cleared');
+    for (let n = 0; n < 200 && !g.isEmpty(floating); n++) game.step(SIM_STEP_SEC);
+    ok(g.isEmpty(floating), 'intelligent miner should boost-hop to remaining floating block');
+  }
+
+  // 2. Lithovore prefers reachable ore around a U-shaped gap over a closer floating higher-HP metal block, then crosses gap
+  {
+    const { game, g, put, entities } = fixture();
+    game.setTemperature(400);
+    const bridge: [number, number, number][] = [
+      [-2, 4, 0], [-1, 4, 0], [-1, 4, 1], [-1, 4, 2],
+      [0, 4, 2], [1, 4, 2], [1, 4, 1], [1, 4, 0],
+    ];
+    for (const [x, y, z] of bridge) put(x, y, z, 100, 'water');
+    const reachableRock = put(2, 4, 0, 1, 'regolith');
+    const floatingMetal = put(-2, 7, 0, 1, 'dense_iron_core');
+    entities.spawnAlien(game.makeSpecies('lithovore'), 'deployed', g.worldOf(g.voxelAtWorld(-2, 4, 0)));
+
+    for (let n = 0; n < 200 && !g.isEmpty(reachableRock); n++) game.step(SIM_STEP_SEC);
+    ok(g.isEmpty(reachableRock), 'lithovore should navigate around gap to reachable rock instead of stalling on floating metal');
+    ok(!g.isEmpty(floatingMetal), 'floating metal should not block lithovore from eating reachable rock first');
+    for (let n = 0; n < 220 && !g.isEmpty(floatingMetal); n++) game.step(SIM_STEP_SEC);
+    ok(g.isEmpty(floatingMetal), 'lithovore should boost-hop across empty space to eat remaining floating metal');
+  }
+
+  // 3. Deployed thermovore recovers from hollow-core stranding and crosses void to melt distant slag
+  {
+    const { game, g, put, entities } = fixture();
+    const islandA = put(0, 5, 0, 1, 'regolith');
+    const islandB = put(0, -5, 0, 1, 'coprolite_slag');
+    entities.spawnAlien(game.makeSpecies('thermovore'), 'deployed', g.worldOf(islandA));
+
+    for (let n = 0; n < 260 && !g.isEmpty(islandB); n++) game.step(SIM_STEP_SEC);
+    ok(g.isEmpty(islandA), 'thermovore should destroy islandA');
+    ok(g.isEmpty(islandB), 'stranded thermovore over hollow core should fly to and destroy islandB');
+  }
+});
+
+test('predator hunts around craters and across gaps; stranded passive alien perches back onto surface', () => {
+  // 1. Predator catches prey around a U-shaped gap, then crosses empty space to catch a second prey on a floating island
+  {
+    const { game, g, put, entities } = fixture();
+    const bridge: [number, number, number][] = [
+      [-2, 4, 0], [-1, 4, 0], [-1, 4, 1], [-1, 4, 2],
+      [0, 4, 2], [1, 4, 2], [1, 4, 1], [1, 4, 0], [2, 4, 0],
+    ];
+    for (const [x, y, z] of bridge) put(x, y, z, 10000, 'regolith');
+    const farIsland = put(-2, 7, 0, 10000, 'regolith');
+    const prey1 = entities.spawnAlien(game.makeSpecies('entropy_eater'), 'deployed', g.worldOf(g.voxelAtWorld(2, 4, 0)))!;
+    const prey2 = entities.spawnAlien(game.makeSpecies('entropy_eater'), 'deployed', g.worldOf(farIsland))!;
+    // Pin prey speeds so they stay on their respective islands
+    const p1 = entities.get(prey1)!, p2 = entities.get(prey2)!;
+    ok(p1.kind === 'alien' && p2.kind === 'alien');
+    p1.speed = 0;
+    p2.speed = 0;
+    const predId = entities.spawnAlien(game.makeSpecies('predator'), 'deployed', g.worldOf(g.voxelAtWorld(-2, 4, 0)))!;
+
+    for (let n = 0; n < 240 && entities.get(prey1); n++) game.step(SIM_STEP_SEC);
+    equal(entities.get(prey1), undefined);
+    for (let n = 0; n < 260 && entities.get(prey2); n++) game.step(SIM_STEP_SEC);
+    equal(entities.get(prey2), undefined);
+    const pred = entities.get(predId)!;
+    ok(pred.kind === 'alien' && pred.meals === 2);
+  }
+
+  // 2. Stranded passive alien perches smoothly onto the nearest remaining exposed voxel
+  {
+    const { game, g, put, entities } = fixture();
+    const start = put(0, 5, 0, 100, 'regolith');
+    const perch = put(3, 5, 0, 100, 'regolith');
+    const id = entities.spawnAlien(game.makeSpecies('entropy_eater'), 'deployed', g.worldOf(start))!;
+    const a = entities.get(id)!;
+    ok(a.kind === 'alien');
+    g.clear(start);
+    game.step(5);
+    equal(a.supportIndex, perch);
+  }
+});
