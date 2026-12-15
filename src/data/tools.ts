@@ -377,7 +377,7 @@ export const TOOLS: readonly ToolDef[] = [
     nameEn: 'Alien Slave Robot',
     taglineKo: '대당 유료. 알아서 걸어가서 판다.',
     descKo:
-      '멸종한 어느 문명이 남긴 자동 인형을 헐값에 인수했다. 가장 가까운 복셀로 걸어가 유압 팔로 곡괭이질을 반복한다(곡괭이 위력의 8배). 노동청 서류상 "자발적 무급 인턴"이며, 우울하다는 말을 자주 하지만 작업 속도에는 영향이 없다.',
+      '멸종한 어느 문명이 남긴 자동 인형을 헐값에 인수했다. 가장 가까운 복셀로 걸어가 유압 팔로 곡괭이질을 반복한다. 노동청 서류상 "자발적 무급 인턴"이며, 우울하다는 말을 자주 하지만 작업 속도에는 영향이 없다.',
     unlockLicenseLevel: 3,
     unlockTier: 2,
     inputMode: 'place',

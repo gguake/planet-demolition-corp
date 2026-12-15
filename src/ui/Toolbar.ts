@@ -3,16 +3,8 @@ import { relocatable } from '../tools/ToolSystem.ts';
 import {
   UI_TEXT,
   TOOLS,
-  formatCosmicMult,
-  formatHp,
-  formatTemp,
   getAlienTrait,
-  getOwnedCosmicScale,
-  getSiteCosmicScale,
-  getTierCosmicScale,
   getToolStat,
-  getToolStats,
-  getToolSynergiesFor,
   speciesStackKey,
 } from '../data/index.ts';
 import type { GlobalStatKey, ToolId, ToolStatKey } from '../data/index.ts';
@@ -105,49 +97,23 @@ export function makeToolbar(game: Game) {
     rack.append(b);
     return { b, price, count, lock, wipe };
   });
-  let levels = -1;
-  let lastTier = -1;
   return {
     root, cycle,
     update(s: UiState) {
       snapshot = s;
       root.hidden = !s.site;
       if (!s.site) return;
-      const siteTier = s.site.tier;
-      const ownedScale = getOwnedCosmicScale(s.upgradeLevels);
-      const cosmicScale = getSiteCosmicScale(s.upgradeLevels, siteTier);
-      const siteTierScale = getTierCosmicScale(siteTier);
       s.tools.forEach((t, i) => {
         const { b, price, count, lock, wipe } = refs[i];
         const tool = TOOLS[i];
         b.hidden = !t.unlocked;
         const locked = String(!t.unlocked);
-        if (!t.unlocked) {
-          setTooltip(b, '철거 면허 ' + tool.unlockLicenseLevel + '급 취득 시 취급 허가가 발급됩니다.', tool.nameKo + ' (면허 미달)');
-        } else if (s.upgradeVersion !== levels || siteTier !== lastTier || b.dataset.locked !== locked) {
-          const stats = Object.entries(getToolStats(t.id, s.upgradeLevels))
-            .map(([k, v]) =>
-              statNames[k] +
-              ' ' +
-              (k === 'floorTempK'
-                ? formatTemp(v)
-                : k === 'power'
-                  ? formatHp(v * cosmicScale)
-                  : Math.abs(v) >= 1e5
-                    ? formatHp(v)
-                    : Number(v.toPrecision(3))),
-            )
-            .join(' · ');
-          const syns = getToolSynergiesFor(t.id, s.upgradeLevels, cosmicScale)
-            .filter((x) => x.active)
-            .map((x) => '🔗 ' + x.sourceNameKo + ' · ' + x.detailTextKo);
-          const specNote =
-            ownedScale > siteTierScale
-              ? ['※ 출력 제한 중 (' + formatCosmicMult(cosmicScale) + ') · 과잉 철거 방지 조례']
-              : ownedScale < siteTierScale
-                ? ['⚠ 출력 규격 미달 (' + formatCosmicMult(ownedScale) + ' / 필요 ' + formatCosmicMult(siteTierScale) + ') · 자재과 개조 필요']
-                : [];
-          setTooltip(b, [tool.taglineKo, ...tool.mechanicsKo, ...syns, ...specNote, stats].join('\n'), tool.nameKo);
+        if (b.dataset.locked !== locked) {
+          if (!t.unlocked) {
+            setTooltip(b, '철거 면허 ' + tool.unlockLicenseLevel + '급 취득 시 취급 허가가 발급됩니다.', tool.nameKo + ' (면허 미달)');
+          } else {
+            setTooltip(b, tool.taglineKo + '\n' + tool.descKo, tool.nameKo + ' [' + tool.hotkey + ']');
+          }
         }
         b.dataset.selected = String(t.selected);
         b.dataset.locked = locked;
@@ -179,8 +145,6 @@ export function makeToolbar(game: Game) {
           ' Cr\n현장 물가 지수 및 시장 협상 할인이 반영된 금액입니다. 버튼을 떼면 즉시 과금이 멈춥니다.', tool.nameKo + ' 계량 요금');
         else if (perTick) setTooltip(price, '');
       });
-      levels = s.upgradeVersion;
-      lastTier = s.site.tier;
       mode.hidden = !s.tools.find((t) => t.id === 'abduction_beam')!.selected;
       mode.dataset.mode = s.abductionMode;
       stateButton(abduct, s.abductionMode === 'abduct');
