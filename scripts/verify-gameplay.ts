@@ -1,4 +1,5 @@
 import {
+  MATERIALS, BOIL_HYSTERESIS, THAW_HYSTERESIS, resolvePhase,
   MIN_TEMPERATURE_K, resolveAlienComfortTemp, TOOLS, UPGRADE_COSTS, getLiquidRegenPerSec, getGasOverheadDamageMult, getLocalAuraTemp,
   ALIEN_TRAITS, CELESTIAL_BODIES, CONTRACT_BOARD_SIZE, POLICY_BY_ID, getPriceIndexForLicense,
   calculateSpinOffShares, START_CREDITS, speciesStackKey, ACHIEVEMENT_BY_ID,
@@ -36,7 +37,7 @@ import { mulberry32 } from '../src/core/rng.ts';
 import { previewVoxel } from '../src/render/Effects.ts';
 import { tooltipPosition } from '../src/ui/Tooltip.ts';
 import { pickVoxel } from '../src/world/Picking.ts';
-import { settle, stepTo } from '../src/world/Surface.ts';
+import { distance, isExposed, headroomBlocked, minable, settle, stepTo } from '../src/world/Surface.ts';
 import { FLAG_EXPOSED, FLAG_FLASH, FLAG_FROZEN } from '../src/world/VoxelGrid.ts';
 import type { PickResult } from '../src/world/Picking.ts';
 
@@ -1467,7 +1468,7 @@ test('dynamic slag placement and removal keep live telemetry totals in sync', ()
 
 test('robot ignores unreachable floating block while reachable surface blocks exist, then boost-hops smoothly to clear it', () => {
   const { game, g, put, pick, entities } = fixture();
-  game.setTemperature(400);
+  game.setTemperature(350);
   // Connected surface: unfrozen water bridge from x=-2..2 leading to a reachable solid regolith block at x=2 (dist 4)
   for (let x = -2; x <= 1; x++) put(x, 4, 0, 100, 'water');
   const reachable = put(2, 4, 0, 10, 'regolith');
@@ -1503,7 +1504,7 @@ test('robot ignores unreachable floating block while reachable surface blocks ex
 
 test('robot navigates around concave U-shaped craters and replans if its bridge is destroyed mid-walk', () => {
   const { game, g, put, pick, entities } = fixture();
-  game.setTemperature(400);
+  game.setTemperature(350);
   // U-shaped unfrozen bridge around a gap at x=0, z=0:
   // Start at (-2, 4, 0) -> (-1, 4, 0) -> (-1, 4, 1) -> (-1, 4, 2) -> (0, 4, 2) -> (1, 4, 2) -> (1, 4, 1) -> (1, 4, 0) -> (2, 4, 0)
   const bridgeCoords: [number, number, number][] = [
@@ -1521,7 +1522,7 @@ test('robot navigates around concave U-shaped craters and replans if its bridge 
 
   // Rebuild a broken-bridge scenario: robot starts walking along bridge toward targetA, bridge gets cut mid-walk -> pivots to targetB
   const { game: g2, g: grid2, put: put2, pick: pick2, entities: ent2 } = fixture();
-  g2.setTemperature(400);
+  g2.setTemperature(350);
   for (let x = 0; x <= 4; x++) put2(x, 4, 0, 100, 'water');
   const cutCell = grid2.voxelAtWorld(2, 4, 0);
   const targetA = put2(5, 4, 0, 10, 'regolith');
@@ -1569,7 +1570,7 @@ test('robot recovers when stranded over a hollow core, when waiting for cooling,
   // 2. Stranded over unfrozen-only site perches cleanly and wakes up on freeze
   {
     const { game, g, put, pick, entities } = fixture();
-    game.setTemperature(400);
+    game.setTemperature(350);
     const startBlock = put(0, 5, 0, 1, 'regolith');
     const waterBlock = put(3, 5, 0, 1, 'water');
     const robId = entities.spawnRobot(pick(0, 5, 0))!;
@@ -1592,7 +1593,7 @@ test('robot recovers when stranded over a hollow core, when waiting for cooling,
   // 3. Airborne boost-hop redirects smoothly if its target thaws mid-flight
   {
     const { game, site, g, put, pick, entities } = fixture();
-    game.setTemperature(400);
+    game.setTemperature(350);
     const origin = put(-5, 4, 0, 100, 'water');
     const flashWater = put(1, 4, 0, 10, 'water');
     const backup = put(5, 4, 0, 10, 'regolith');
@@ -1614,7 +1615,7 @@ test('mining aliens ignore unreachable floating blocks first, navigate craters, 
   // 1. Deployed intelligent miner prefers reachable surface block over closer floating block, then boost-hops to floating block
   {
     const { game, g, put, entities } = fixture();
-    game.setTemperature(400);
+    game.setTemperature(350);
     for (let x = -2; x <= 1; x++) put(x, 4, 0, 100, 'water');
     const reachable = put(2, 4, 0, 10, 'regolith');
     const floating = put(-2, 7, 0, 10, 'regolith');
@@ -1630,7 +1631,7 @@ test('mining aliens ignore unreachable floating blocks first, navigate craters, 
   // 2. Lithovore prefers reachable ore around a U-shaped gap over a closer floating higher-HP metal block, then crosses gap
   {
     const { game, g, put, entities } = fixture();
-    game.setTemperature(400);
+    game.setTemperature(350);
     const bridge: [number, number, number][] = [
       [-2, 4, 0], [-1, 4, 0], [-1, 4, 1], [-1, 4, 2],
       [0, 4, 2], [1, 4, 2], [1, 4, 1], [1, 4, 0],
@@ -1862,7 +1863,7 @@ test('liquids regenerate with sparse redraws, pause when frozen, resume on thaw 
   const { game, site, g, put, pick } = fixture();
   const m = getMaterial('water'), max = getVoxelMaxHp(m, false, site.hpScale);
   const i = put(0, 0, 0, max, 'water');
-  game.setTemperature(400);
+  game.setTemperature(350);
   const src = source(site, 'pickaxe');
   applyDamage(site, i, max, src, 1);
   ok(site.damagedLiquids.has(i));
@@ -1879,7 +1880,7 @@ test('liquids regenerate with sparse redraws, pause when frozen, resume on thaw 
   const frozen = g.hp[i];
   site.thermal.update(0.1);
   near(g.hp[i], frozen);
-  game.setTemperature(400);
+  game.setTemperature(350);
   ok(site.damagedLiquids.has(i));
   site.thermal.update(2);
   near(g.hp[i], max);
@@ -2340,7 +2341,7 @@ test('expanded upgrade prices and capped stats stay finite, positive and bounded
 
 test('range previews distinguish ice, damage, protected matter and buried carry targets', () => {
   const { game, g, put } = fixture();
-  game.setTemperature(400);
+  game.setTemperature(350);
   const solid = put(0), gas = put(1, 0, 0, 3, 'air'), liquid = put(-1, 0, 0, 3, 'water');
   const dark = put(0, 1, 0, 3, 'dark_matter');
   for (const { id } of TOOLS) {
@@ -2367,5 +2368,531 @@ test('tooltip placements flip above, below and sideways and stay inside narrow v
     if (top === 210) equal(p.top, 80);
     if (top === 100 && !left) equal(p.left, 30);
     if (top === 100 && left === 280) equal(p.left, 160);
+  }
+});
+
+test('robots and mining creatures spread onto distinct voxels when space is available and balance when crowded', () => {
+  // 1. Multiple robots deployed on the same voxel fan out to well-spaced distinct voxels on a connected surface
+  {
+    const { game, g, put, pick, entities } = fixture();
+    game.setUpgradeLevel('robot_capacity', 4);
+    for (let x = -3; x <= 3; x++) for (let z = -3; z <= 3; z++) put(x, 4, z, 1e6);
+    const ids: number[] = [];
+    for (let n = 0; n < 5; n++) ids.push(entities.spawnRobot(pick(0, 4, 0))!);
+    game.step(2);
+    const robots = ids.map((id) => entities.get(id)!);
+    const supports = new Set(robots.map((r) => r.supportIndex));
+    equal(supports.size, 5);
+    for (let a = 0; a < robots.length; a++) {
+      for (let b = a + 1; b < robots.length; b++) {
+        const ca = g.coords(robots[a].supportIndex);
+        const cb = g.coords(robots[b].supportIndex);
+        const d2 = (ca.i - cb.i) ** 2 + (ca.j - cb.j) ** 2 + (ca.k - cb.k) ** 2;
+        ok(d2 >= 4, 'robots should keep >= 2 voxel spacing on open surface, got d2=' + d2);
+      }
+    }
+  }
+
+  // 2. Mixed robots, deployed intelligent miners, quantum slimes, and breeder mitosis offspring do not overlap
+  {
+    const { game, put, pick, entities, spawn } = fixture();
+    for (let x = -4; x <= 4; x++) for (let z = -4; z <= 4; z++) put(x, 0, z, 1e6);
+    entities.spawnRobot(pick(0, 0, 0));
+    entities.spawnRobot(pick(0, 0, 0));
+    spawn('intelligent', 0);
+    spawn('intelligent', 0);
+    spawn('quantum_slime', 0);
+    spawn('breeder', 0);
+    // Let initial miners spread, then wait for breeder mitosis so newborn also spreads away from parent
+    game.step(trait('breeder', 'divider').mitosisIntervalSec + 2.5);
+    const workers = entities.all().filter((e) => e.kind === 'robot' || e.kind === 'alien');
+    ok(workers.length >= 7, 'expected mitosis offspring to spawn, count=' + workers.length);
+    const supports = new Set(workers.map((w) => w.supportIndex));
+    equal(supports.size, workers.length);
+  }
+
+  // 3. Multiple lithovores and deployed thermovores spread across distinct targets instead of stacking on one block
+  {
+    const { game, put, entities, spawn } = fixture();
+    for (let x = -2; x <= 2; x++) put(x, 0, 0, 1e6, 'dense_iron_core');
+    const l1 = spawn('lithovore', 0)!;
+    const l2 = spawn('lithovore', 0)!;
+    const l3 = spawn('lithovore', 0)!;
+    game.step(3);
+    const lithoSupports = new Set([l1, l2, l3].map((id) => entities.get(id)!.supportIndex));
+    equal(lithoSupports.size, 3);
+
+    entities.recallAll();
+    const { game: g2, put: put2, entities: e2, spawn: spawn2 } = fixture();
+    for (let x = -2; x <= 2; x++) put2(x, 0, 0, 1e6, 'coprolite_slag');
+    const t1 = spawn2('thermovore', 0)!;
+    const t2 = spawn2('thermovore', 0)!;
+    const t3 = spawn2('thermovore', 0)!;
+    g2.step(3);
+    const thermoSupports = new Set([t1, t2, t3].map((id) => e2.get(id)!.supportIndex));
+    equal(thermoSupports.size, 3);
+  }
+
+  // 4. Crowded load balancing: 5 robots on 2 connected voxels balance 3/2 and stay stable without oscillating
+  {
+    const { game, put, pick, entities } = fixture();
+    game.setUpgradeLevel('robot_capacity', 4);
+    const a = put(0, 4, 0, 1e6);
+    const b = put(1, 4, 0, 1e6);
+    const ids: number[] = [];
+    for (let n = 0; n < 5; n++) ids.push(entities.spawnRobot(pick(0, 4, 0))!);
+    game.step(1.5);
+    const counts = new Map<number, number>();
+    for (const id of ids) {
+      const s = entities.get(id)!.supportIndex;
+      counts.set(s, (counts.get(s) ?? 0) + 1);
+    }
+    const dist = [counts.get(a) ?? 0, counts.get(b) ?? 0].sort((x, y) => x - y);
+    deepEqual(dist, [2, 3]);
+    // Step further and verify no robot oscillates off its balanced voxel
+    const snapshot = ids.map((id) => entities.get(id)!.supportIndex);
+    game.step(1.5);
+    deepEqual(ids.map((id) => entities.get(id)!.supportIndex), snapshot);
+  }
+
+  // 5. Stranded robots boost-hop to distinct floating blocks when multiple floating blocks exist
+  {
+    const { game, put, pick, entities } = fixture();
+    const origin = put(0, 5, 0, 1);
+    const f1 = put(-3, -4, 0, 1e6);
+    const f2 = put(3, -4, 0, 1e6);
+    const r1 = entities.spawnRobot(pick(0, 5, 0))!;
+    const r2 = entities.spawnRobot(pick(0, 5, 0))!;
+    game.site!.grid.clear(origin);
+    game.step(5);
+    const targets = new Set([entities.get(r1)!.supportIndex, entities.get(r2)!.supportIndex]);
+    ok(targets.has(f1) && targets.has(f2), 'stranded robots should split across separate floating blocks');
+  }
+
+  // 6. Real asteroid contract: 6 robots + 4 deployed intelligent miners dropped on one spot all mine distinct voxels
+  {
+    const game = new Game(new GameState(), undefined, mulberry32(31));
+    game.setLicenseLevel(12);
+    game.setUpgradeLevel('robot_capacity', 4);
+    game.startContract('asteroid_c', 31);
+    game.entities!.recallAll();
+    const site = game.site!;
+    const g = site.grid;
+    // Pick an exposed top voxel on the generated asteroid and buff HP so voxels survive during dispersion check
+    let topIdx = -1;
+    let bestY = -Infinity;
+    for (let i = 0; i < g.material.length; i++) {
+      if (g.isSolidSupport(i) && (g.flags[i] & FLAG_EXPOSED)) {
+        g.hp[i] = 1e6;
+        const w = g.worldOf(i);
+        if (w.y > bestY) {
+          bestY = w.y;
+          topIdx = i;
+        }
+      }
+    }
+    ok(topIdx >= 0);
+    const p = g.worldOf(topIdx);
+    const spot: PickResult = {
+      index: topIdx,
+      ...g.coords(topIdx),
+      point: p,
+      hitPoint: p,
+      normal: { x: 0, y: 1, z: 0 },
+      adjacentIndex: topIdx,
+      adjacentCoords: g.coords(topIdx),
+    };
+    for (let n = 0; n < 6; n++) notEqual(game.entities!.spawnRobot(spot), null);
+    for (let n = 0; n < 4; n++) notEqual(game.entities!.spawnAlien(game.makeSpecies('intelligent'), 'deployed', p), null);
+    game.step(3);
+    const workers = game.entities!.all().filter((e) => e.kind === 'robot' || e.kind === 'alien');
+    equal(workers.length, 10);
+    const supports = new Set(workers.map((w) => w.supportIndex));
+    equal(supports.size, 10);
+  }
+});
+
+test('three-phase equilibrium, exact heating boundaries, direct jumps and flash expiry use the previous phase', () => {
+  const threePhase = MATERIALS.filter(m => m.boilingPointK != null);
+  equal(threePhase.length, 8);
+  for (const m of threePhase) {
+    const fp = m.freezingPointK!, bp = m.boilingPointK!;
+    equal(resolvePhase(m, null, fp, false), 'solid');
+    equal(resolvePhase(m, null, bp, false), 'liquid');
+    equal(resolvePhase(m, null, bp + 0.001, false), 'gas');
+    equal(resolvePhase(m, 'solid', fp * THAW_HYSTERESIS, false), 'solid');
+    equal(resolvePhase(m, 'solid', fp * THAW_HYSTERESIS + 0.001, false), 'liquid');
+    equal(resolvePhase(m, 'liquid', bp * BOIL_HYSTERESIS, false), 'liquid');
+    equal(resolvePhase(m, 'liquid', bp * BOIL_HYSTERESIS + 0.001, false), 'gas');
+    equal(resolvePhase(m, 'solid', bp * 2, false), 'gas');
+    equal(resolvePhase(m, 'gas', fp, false), 'solid');
+    equal(resolvePhase(m, 'gas', bp, false), 'liquid');
+    equal(resolvePhase(m, 'gas', bp * 2, true), 'solid');
+    near(getVoxelMaxHp(m, 'liquid', 2), getVoxelMaxHp(m, 'gas', 2));
+  }
+  equal(resolvePhase(getMaterial('dark_matter'), 'gas', 300, true), 'gas');
+  const { game, site, g, put } = fixture();
+  const i = put(0, 1, 0, 1, 'water');
+  for (const [temp, expected] of [[288, 'liquid'], [380, 'gas']] as const) {
+    game.setTemperature(temp);
+    site.thermal.flashFreeze(g.worldOf(i), 0.2, 1);
+    equal(g.phaseOf(i), 'solid');
+    ok(g.flags[i] & FLAG_FLASH);
+    site.elapsedSec += 1;
+    site.thermal.freezePass();
+    equal(g.phaseOf(i), expected);
+    equal(g.unfrozenGasCount, Number(expected === 'gas'));
+    equal(g.flags[i] & FLAG_FLASH, 0);
+  }
+});
+
+test('air, hydrogen-helium and helium gas condense, regenerate, accept full crusher power and freeze', () => {
+  for (const [id, hot, cool, cold] of [
+    ['air', 288, 75, 60], ['hydrogen_helium', 165, 18, 12], ['superfluid_helium', 55, 3.5, 1.5],
+  ] as const) {
+    const { game, site, g, put, pick } = fixture();
+    const m = getMaterial(id), max = getVoxelMaxHp(m, 'liquid', site.hpScale);
+    const rock = put(0), i = put(0, 1, 0, max, id);
+    const center = g.worldOf(rock);
+    game.setTemperature(hot);
+    equal(g.phaseOf(i), 'gas');
+    equal(g.countUnfrozenGasAbove(rock, center), 1);
+    let condensed = 0;
+    game.bus.on('voxel:frozen', e => condensed += e.condensed ?? 0);
+    game.setTemperature(cool);
+    equal(condensed, 1);
+    equal(g.phaseOf(i), 'liquid');
+    equal(g.countUnfrozenGasAbove(rock, center), 0);
+    equal(g.unfrozenGasCount, 0);
+    ok(g.isSolidSupport(i));
+    near(applyDamage(site, rock, 10, source(site, 'pickaxe'), 1).dealt, 10);
+    const crusher = source(site, 'singularity_crusher');
+    near(applyDamage(site, i, max * 0.25, crusher, 1).dealt, max * (0.25 + crusher.armorPiercePct));
+    ok(site.damagedLiquids.has(i));
+    game.pick = pick(0, 1);
+    const hover = uiSnapshot(game).site!.hover!;
+    ok(hover.kind === 'voxel');
+    equal(hover.phase, 'liquid');
+    equal(hover.state, m.state);
+    if (m.state === 'gas') {
+      equal(hover.nameKo, m.liquidNameKo);
+      equal(hover.colorHex, m.liquidColorHex);
+      equal(hover.warningKo, UI_TEXT.liquefiedGasWarning);
+    }
+    const before = g.hp[i];
+    site.thermal.update(0.05);
+    ok(g.hp[i] > before);
+    const ratio = g.hp[i] / max;
+    game.setTemperature(cold);
+    equal(g.phaseOf(i), 'solid');
+    ok(!site.damagedLiquids.has(i));
+    near(g.hp[i] / getVoxelMaxHp(m, 'solid', site.hpScale), ratio);
+    game.setTemperature(cool);
+    ok(site.damagedLiquids.has(i));
+    near(g.hp[i], ratio * max);
+  }
+});
+
+test('boiling ocean exposes the seabed, blocks hits, attenuates mining and accepts a cooling tower in steam', () => {
+  const { game, site, g, put, pick, entities } = fixture();
+  const rock = put(0), i = put(0, 1, 0, getVoxelMaxHp(getMaterial('water'), 'liquid', site.hpScale), 'water');
+  for (const [x, y, z] of [[1,0,0],[-1,0,0],[0,0,1],[0,0,-1],[0,-1,0]]) put(x,y,z);
+  const origin = { x: 0, y: 10, z: 0 }, ray = { x: 0, y: -1, z: 0 };
+  game.setTemperature(288);
+  const src = source(site, 'pickaxe');
+  applyDamage(site, i, 1, src, 1);
+  const hp = g.hp[i];
+  ok(site.damagedLiquids.has(i) && !(g.flags[rock] & FLAG_EXPOSED));
+  let boiled = 0;
+  game.bus.on('voxel:frozen', e => boiled += e.boiled ?? 0);
+  const changes: number[] = [];
+  const off = g.onChange(index => changes.push(index));
+  game.setTemperature(400);
+  off();
+  equal(boiled, 1);
+  deepEqual(changes.sort(), [i, rock].sort());
+  ok(g.flags[rock] & FLAG_EXPOSED);
+  ok(g.isUnfrozenGas(i) && !site.damagedLiquids.has(i));
+  site.thermal.update(0.25);
+  equal(g.hp[i], hp);
+  ok(applyDamage(site, i, 1e8, src).immune);
+  equal(previewVoxel(g, i, 'pickaxe'), null);
+  equal(pickVoxel(g, origin, ray)?.index, rock);
+  const steam = pickVoxel(g, origin, ray, { includeUnfrozenGas: true })!;
+  equal(steam.index, i);
+  equal(g.countUnfrozenGasAbove(rock, g.worldOf(rock)), 1);
+  near(applyDamage(site, rock, 10, src, 1).dealt, 8);
+  game.pick = pick(0, 1);
+  const sample = uiSnapshot(game).site!.hover!;
+  equal(sample.nameKo, '과열 수증기');
+  equal(sample.colorHex, '#d4f0ff');
+  equal(sample.warningKo, UI_TEXT.vaporizedLiquidWarning);
+  game.setTemperature(373.15);
+  ok(g.isLiquid(i) && site.damagedLiquids.has(i));
+  equal(g.hp[i], hp);
+  ok(!(g.flags[rock] & FLAG_EXPOSED));
+  game.setTemperature(400);
+  fund(game);
+  game.selectTool('cryo_tower');
+  game.pick = steam;
+  equal(uiSnapshot(game).site!.hover!.warningKo, UI_TEXT.vaporizedLiquidCryoReady);
+  ok(game.tools.use(steam));
+  equal(entities.oldestDevice('cryo_tower')!.supportIndex, -1);
+  equal(g.phaseOf(i), 'solid');
+  equal(g.unfrozenGasCount, 0);
+});
+
+test('boiling support detonates a resting bomb and drops both mobile actor kinds through steam', () => {
+  const { game, site, g, put, pick, entities } = fixture();
+  const floor = put(0, 1, 0, 1e6), sea = put(0, 2, 0, 1, 'water');
+  put(5, 2, 0, 1, 'water');
+  game.setTemperature(288);
+  const robot = entities.get(entities.spawnRobot(pick(0, 2))!)!;
+  const alien = entities.get(entities.spawnAlien(game.makeSpecies('intelligent'), 'deployed', g.worldOf(sea))!)!;
+  ok(entities.armCharge('bomb', pick(5, 2)));
+  equal(entities.count('bomb'), 1);
+  game.setTemperature(400);
+  game.step(SIM_STEP_SEC);
+  equal(entities.count('bomb'), 0);
+  for (const actor of [robot, alien]) {
+    equal(actor.supportIndex, -1);
+    equal(settle(site, actor, Infinity), 'grounded');
+    equal(actor.supportIndex, floor);
+  }
+});
+
+test('a heated ice giant starts with equilibrium steam and settlement pays nothing for vapor', () => {
+  const game = new Game(new GameState(), undefined, mulberry32(7));
+  game.startContract('ice_giant', 42, ['thermal_surge']);
+  const site = game.site!, g = site.grid;
+  near(site.initialTempK, 380);
+  const i = g.material.findIndex((_, index) => g.materialDef(index)?.id === 'water');
+  ok(i >= 0 && g.isUnfrozenGas(i));
+  ok(site.phaseThresholds.some(t => t.kind === 'condense' && t.tempK === 373.15));
+  const before = g.unfrozenGasCount, credits = site.account.credits, units = site.account.resources.ice;
+  let destroyedPhase = '';
+  game.bus.on('voxel:destroyed', e => destroyedPhase = e.phase);
+  ok(applyDamage(site, i, 1e10, { ...source(site, 'singularity_crusher'), settlement: true }).destroyed);
+  equal(destroyedPhase, 'gas');
+  equal(g.unfrozenGasCount, before - 1);
+  equal(g.phaseOf(i), null);
+  equal(site.account.credits, credits);
+  equal(site.account.resources.ice, units);
+});
+
+test('save round trips preserve damaged condensate, steam, heating history and flash expiry', () => {
+  const game = new Game(new GameState(), undefined, mulberry32(7));
+  game.startContract('ocean_world', 42, []);
+  const s = game.site!, g = s.grid;
+  const find = (id: MaterialId) => g.material.findIndex((_, i) => g.materialDef(i)?.id === id);
+  const air = find('air'), water = find('water');
+  ok(air >= 0 && water >= 0);
+  ok(!s.phaseThresholds.some(t => t.tempK === 373.15));
+  game.setTemperature(75);
+  applyDamage(s, air, 1, source(s, 'pickaxe'), 1);
+  game.setTemperature(80);
+  const cold = reload(game).site!;
+  equal(cold.grid.phaseOf(air), 'liquid');
+  ok(cold.damagedLiquids.has(air));
+  near(cold.grid.hp[air], g.hp[air], 0.001);
+  equal(cold.grid.unfrozenGasCount, g.unfrozenGasCount);
+  game.setTemperature(288);
+  equal(reload(game).site!.grid.phaseOf(water), 'solid');
+  game.setTemperature(350);
+  applyDamage(s, water, 1, source(s, 'pickaxe'), 1);
+  game.setTemperature(380);
+  const liquid = reload(game).site!;
+  equal(liquid.grid.phaseOf(water), 'liquid');
+  ok(liquid.damagedLiquids.has(water));
+  game.setTemperature(400);
+  game.setTemperature(380);
+  const steam = reload(game).site!;
+  equal(steam.grid.phaseOf(water), 'gas');
+  equal(steam.grid.unfrozenGasCount, g.unfrozenGasCount);
+  ok(!steam.damagedLiquids.has(water));
+  s.thermal.flashFreeze(g.worldOf(water), 0.2, 1);
+  const flashed = reload(game).site!;
+  equal(flashed.grid.phaseOf(water), 'solid');
+  flashed.elapsedSec += 1;
+  flashed.thermal.freezePass();
+  equal(flashed.grid.phaseOf(water), 'gas');
+});
+
+test('headroom tracks local freezing and global heat while unchanged phases preserve topology', () => {
+  const { game, site, g, put } = fixture();
+  const base = put(0, 2), roof = put(0, 3, 0, 1, 'water');
+  game.setTemperature(350);
+  ok(headroomBlocked(site, base));
+  ok(!headroomBlocked(site, base, 1));
+  site.thermal.setEmitters([{ pos: g.worldOf(roof), radius: 1, factor: 0.5, floorTempK: 10 }]);
+  equal(g.phaseOf(roof), 'solid');
+  ok(!headroomBlocked(site, base));
+  const topology = g.topologyRevision;
+  site.thermal.freezePass(new Map());
+  equal(g.topologyRevision, topology);
+  game.setTemperature(400);
+  equal(g.topologyRevision, topology);
+  ok(headroomBlocked(site, base));
+  site.thermal.setEmitters([]);
+  equal(g.phaseOf(roof), 'gas');
+  ok(!headroomBlocked(site, base));
+});
+
+test('a dome lip blocks resting, falling and spawn positions without evicting mid-hop or blocking stone overhangs', () => {
+  const { game, site, g, put, pick, entities } = fixture();
+  const base = put(0, 2), roof = put(0, 3, 0, 1, 'water');
+  const side = put(1, 2);
+  game.setTemperature(400);
+  const actor = entities.get(entities.spawnRobot(pick(0, 2))!)!;
+  equal(actor.supportIndex, base);
+  stepTo(site, actor, side, 1, 0.2);
+  game.setTemperature(350);
+  ok(headroomBlocked(site, base) && !isExposed(site, base));
+  equal(settle(site, actor, 0), 'grounded');
+  equal(actor.stepTarget, side);
+  actor.stepTarget = -1;
+  equal(settle(site, actor, 0), 'evicted');
+  ok(isExposed(site, actor.supportIndex));
+  const alien = entities.get(entities.spawnAlien(game.makeSpecies('intelligent'), 'native', g.worldOf(base))!)!;
+  ok(isExposed(site, alien.supportIndex));
+  actor.supportIndex = -1;
+  actor.pos = g.worldOf(base);
+  equal(settle(site, actor, Infinity), 'evicted');
+  ok(isExposed(site, actor.supportIndex));
+  g.set(roof, 'regolith', 1);
+  ok(isExposed(site, base));
+});
+
+for (const [id, seed] of [
+  ['hot_jupiter', 42], ['ice_giant', 42], ['gas_giant', 1], ['gas_giant', 42], ['gas_giant', 101],
+] as const) {
+  test(id + ' seed ' + seed + ' dome clears buried actors once, miners work on the shell and natives escape without jitter for 20s', () => {
+    const game = new Game(new GameState(), undefined, mulberry32(7));
+    game.setLicenseLevel(12);
+    game.startContract(id, seed, []);
+    game.setUpgradeLevel('robot_capacity', 4);
+    const site = game.site!, g = site.grid, sys = game.entities!;
+    // Isolate the escape from randomly spawned predators that can eat the test actors.
+    if (id === 'gas_giant') sys.recallAll();
+    const origin = { x: 0, y: g.size, z: 0 }, ray = { x: 0, y: -1, z: 0 };
+    const top = pickVoxel(g, origin, ray, { includeUnfrozenGas: true })!;
+    const base = pickVoxel(g, origin, ray)!;
+    ok(top.isUnfrozenGas && isExposed(site, base.index));
+    const gas = new Set<number>();
+    g.material.forEach((_, i) => { if (g.isUnfrozenGas(i)) gas.add(i); });
+    const actors = [
+      sys.spawnRobot(base), sys.spawnRobot(base),
+      sys.spawnAlien(game.makeSpecies('intelligent'), 'deployed', g.worldOf(base.index)),
+      sys.spawnAlien(game.makeSpecies('intelligent'), 'native', g.worldOf(base.index)),
+    ].map(actorId => {
+      ok(actorId !== null);
+      const actor = sys.get(actorId);
+      ok(actor?.kind === 'robot' || actor?.kind === 'alien');
+      return actor;
+    });
+    ok(sys.spawnDevice('cryo_tower', top));
+    ok(headroomBlocked(site, base.index));
+    if (id === 'ice_giant') {
+      equal(site.initialTempK, 300);
+      deepEqual(site.phaseThresholds.map(t => t.tempK), [273.15, 239.8, 195.4, 111.7, 90.7, 20.3, 14]);
+      for (const m of ['methane', 'ammonia'])
+        ok([...gas].some(i => g.materialDef(i)?.id === m && g.phaseOf(i) === 'solid'));
+    }
+    const previous = actors.map(a => ({ ...a.pos }));
+    const visits = actors.map(() => [] as number[]);
+    const strikes = actors.map(() => 0);
+    const minedSupports = new Set<number>();
+    for (let n = 0; n < Math.round(20 / SIM_STEP_SEC); n++) {
+      game.step(SIM_STEP_SEC);
+      actors.forEach((actor, j) => {
+        ok(sys.get(actor.id), 'actor lost during escape');
+        // The initial burial requires one relocation. All subsequent motion must interpolate.
+        if (n > 0) ok(distance(previous[j], actor.pos) < 0.6, 'teleport at frame ' + n);
+        previous[j] = { ...actor.pos };
+        const i = actor.supportIndex;
+        if (i < 0) return;
+        ok(isExposed(site, i));
+        const history = visits[j];
+        if (history.at(-1) !== i) history.push(i);
+        if (history.length >= 6) ok(new Set(history.slice(-6)).size > 2, 'alternating supports ' + history.slice(-6));
+        // Ammonia on gas_giant is already solid at 165 K before the dome forms.
+        if (j < 3 && actor.lastSwing === site.elapsedSec && minable(site, i) && (id === 'gas_giant' || gas.has(i))) {
+          strikes[j]++;
+          minedSupports.add(i);
+        }
+      });
+    }
+    near(site.elapsedSec, 20);
+    for (const count of strikes.slice(0, 3)) ok(count > 5, 'miner failed to work on the frozen dome');
+    ok(minedSupports.size >= 3);
+    equal(new Set(actors.slice(0, 3).map(a => a.supportIndex)).size, 3);
+    const native = actors[3];
+    ok(native.kind === 'alien' && native.thermalState === 'ok' && visits[3].length > 1);
+  });
+}
+
+test('save/load preserves voxel durability across pending thermal transitions between passes', () => {
+  for (const startTempK of [100, 70]) {
+    const { game, site, g, put } = fixture();
+    const air = getMaterial('air');
+    const unfrozenMax = getVoxelMaxHp(air, false, site.hpScale);
+    const idx = put(0, 0, 0, unfrozenMax * 0.5, 'air');
+    game.setTemperature(startTempK);
+    const beforePhase = g.phaseOf(idx);
+    equal(beforePhase, startTempK === 100 ? 'gas' : 'liquid');
+    // Cool below freezing (63 K) in one 0.05s step so tempK drops before the 0.2s freezePass fires.
+    site.thermal.update(SIM_STEP_SEC, [{ coolingKps: 5000, floorTempK: 1 }]);
+    ok(site.tempK < air.freezingPointK!, 'tempK=' + site.tempK);
+    equal(g.phaseOf(idx), beforePhase);
+    const loaded = reload(game);
+    // Advance live simulation past the pending 0.2s thermal pass and compare HP with reloaded state.
+    site.thermal.update(0.25);
+    equal(g.phaseOf(idx), 'solid');
+    equal(loaded.site!.grid.phaseOf(idx), 'solid');
+    near(loaded.site!.grid.hp[idx], g.hp[idx], 1e-3);
+  }
+});
+
+test('crowded passive miners do not oscillate and natives do not wander back into cold zones on small islands', () => {
+  // 1. Deployed void_leech sharing 2 voxels with 2 robots does not ping-pong every spread recheck
+  {
+    const { game, put, pick, entities, spawn } = fixture();
+    put(0, 4, 0, 1e6);
+    put(1, 4, 0, 1e6);
+    entities.spawnRobot(pick(0, 4, 0));
+    entities.spawnRobot(pick(1, 4, 0));
+    const leechId = spawn('void_leech', 0)!;
+    const leech = entities.get(leechId)!;
+    let prevSupport = leech.supportIndex;
+    let switches = 0;
+    for (let n = 0; n < Math.round(10 / SIM_STEP_SEC); n++) {
+      game.step(SIM_STEP_SEC);
+      if (leech.supportIndex >= 0 && leech.supportIndex !== prevSupport) {
+        switches++;
+        prevSupport = leech.supportIndex;
+      }
+    }
+    ok(switches <= 5, 'crowded passive miner should not oscillate rapidly, switches=' + switches);
+  }
+
+  // 2. Native alien on a 2-voxel island with 1 sheltered warm voxel and 1 cold-dome voxel stays warm
+  {
+    const { game, site, put, pick, entities } = fixture();
+    game.setTemperature(300);
+    const warmCell = put(-2, 4, 0, 1e6);
+    const coldCell = put(-1, 4, 0, 1e6);
+    put(2, 4, 0, 1e6);
+    ok(entities.spawnDevice('cryo_tower', pick(2, 4, 0)));
+    const id = entities.spawnAlien(game.makeSpecies('intelligent'), 'native', site.grid.worldOf(warmCell))!;
+    const a = entities.get(id)!;
+    ok(a.kind === 'alien');
+    // Verify warmCell is safe while coldCell is inside the cryo dome
+    ok(site.thermal.effectiveTempAtPos(a.pos) >= a.acclMinK);
+    ok(site.thermal.effectiveTempAtPos(site.grid.worldOf(coldCell)) < a.acclMinK);
+    for (let n = 0; n < Math.round(10 / SIM_STEP_SEC); n++) {
+      game.step(SIM_STEP_SEC);
+      equal(a.supportIndex, warmCell);
+      equal(a.thermalState, 'ok');
+    }
   }
 });

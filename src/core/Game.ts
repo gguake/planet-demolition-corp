@@ -20,7 +20,7 @@ import {
   getPriceIndexForLicense,
   getResourceExchangePrice,
   getUpgradeCost,
-  getVoxelMaxHp,
+  getVoxelMaxHp, resolvePhase,
   MARKET_INTERVAL_SEC,
   MARKET_SURGE_MULT,
   MARKET_SURGE_SEC,
@@ -66,7 +66,7 @@ import { source } from '../tools/actions/mining.ts';
 import type { ToolContext } from '../tools/actions/context.ts';
 import { applyDamage } from '../world/damage.ts';
 import { createOffer, Site } from '../world/Site.ts';
-import { FLAG_EXPOSED, FLAG_FROZEN } from '../world/VoxelGrid.ts';
+import { FLAG_EXPOSED, FLAG_FLASH, FLAG_FROZEN } from '../world/VoxelGrid.ts';
 import type { PickResult } from '../world/Picking.ts';
 import { EventBus } from './EventBus.ts';
 import type { CreditReason, GamePhase, Receipt } from './EventBus.ts';
@@ -321,8 +321,19 @@ export class Game {
       this.site.addedVoxels = saved.addedVoxelCount;
     }
     this.entities = new EntitySystem(this.site, this.state, true);
-    this.entities.restore(saved.entities);
-    this.site.applySavedVoxels([], saved.damaged);
+    const history = new Map<number, 'solid' | 'liquid'>();
+    for (const [index, phase, until] of saved.phaseHistory ?? []) {
+      const mat = this.site.grid.materialDef(index);
+      if (!mat || mat.state === 'solid') continue;
+      if (until > saved.elapsedSec && !mat.requiresFreeze) this.site.grid.flashUntil[index] = until;
+      history.set(index, phase);
+    }
+    this.entities.restore(saved.entities, history);
+    // Added voxels also use the max HP of the restored local phase.
+    const damaged = [...saved.damaged];
+    for (const [index, id, hp] of saved.added ?? [])
+      if (this.site.grid.materialDef(index)?.id === id) damaged.push([index, hp]);
+    this.site.applySavedVoxels([], damaged);
     if (!this.tools.select(saved.selectedTool)) this.tools.select('pickaxe');
     this.tools.setAbductionMode(saved.abductionMode);
     this.tools.selectBaySpecies(saved.selectedBayKey);
@@ -968,28 +979,45 @@ export class Game {
     const s = this.site;
     if (this.phase !== 'site' || !s || !this.entities) return null;
     const g = s.grid;
+    const phaseHistory: NonNullable<SavedSite['phaseHistory']> = [];
     const cleared: number[] = [];
     const damaged: Array<[number, number]> = [];
     const added: Array<[number, MaterialId, number]> = [];
     for (let i = 0; i < s.initialMaterial.length; i++) {
+      const m = g.materialDef(i);
+      const phase = g.phaseOf(i);
+      let savedHp = g.hp[i];
+      let savedMaxHp = m ? getVoxelMaxHp(m, phase ?? 'solid', s.hpScale) : 0;
+      if (m && phase) {
+        const wasFlash = !!(g.flags[i] & FLAG_FLASH);
+        const flash = !m.requiresFreeze && g.flashUntil[i] > s.elapsedSec;
+        const effective = m.requiresFreeze ? s.tempK : s.thermal.effectiveTemp(i);
+        const prevPhase = wasFlash && !flash ? null : phase;
+        const resolved = m.state === 'solid' ? 'solid' : resolvePhase(m, prevPhase, effective, flash);
+        savedMaxHp = getVoxelMaxHp(m, resolved, s.hpScale);
+        if ((phase === 'solid') !== (resolved === 'solid')) {
+          savedHp = (g.hp[i] / getVoxelMaxHp(m, phase, s.hpScale)) * savedMaxHp;
+        }
+        if ((resolved === 'solid' || resolved === 'liquid') && m.state !== 'solid' &&
+            (flash || resolved !== resolvePhase(m, null, effective, false))) {
+          phaseHistory.push([i, resolved, flash ? g.flashUntil[i] : 0]);
+        }
+      }
       if (!s.initialMaterial[i]) {
-        const m = g.materialDef(i);
-        if (m) added.push([i, m.id, Number(g.hp[i].toFixed(3))]);
+        if (m) added.push([i, m.id, Number(savedHp.toFixed(3))]);
         continue;
       }
       if (g.isEmpty(i)) {
         cleared.push(i);
         continue;
       }
-      const m = g.materialDef(i);
       if (!m) continue;
       if (g.material[i] !== s.initialMaterial[i]) {
         cleared.push(i);
-        added.push([i, m.id, Number(g.hp[i].toFixed(3))]);
+        added.push([i, m.id, Number(savedHp.toFixed(3))]);
         continue;
       }
-      const maxHp = getVoxelMaxHp(m, !!(g.flags[i] & FLAG_FROZEN), s.hpScale);
-      if (g.hp[i] < maxHp - 1e-4) damaged.push([i, Number(g.hp[i].toFixed(3))]);
+      if (savedHp < savedMaxHp - 1e-4) damaged.push([i, Number(savedHp.toFixed(3))]);
     }
     return {
       templateId: s.template.id,
@@ -1007,6 +1035,7 @@ export class Game {
       selectedBayKey: this.tools.selectedBayKey,
       cleared,
       damaged,
+      ...(phaseHistory.length ? { phaseHistory } : {}),
       ...(added.length ? { added } : {}),
       entities: this.entities.serialize(),
     };

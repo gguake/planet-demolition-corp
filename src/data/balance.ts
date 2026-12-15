@@ -6,7 +6,7 @@
  */
 
 import { MATERIAL_BY_ID, MATERIAL_CATEGORIES } from './materials.ts';
-import type { MaterialCategory, MaterialDef, MaterialId } from './materials.ts';
+import type { MaterialCategory, MaterialDef, MaterialId, MaterialState } from './materials.ts';
 import { CELESTIAL_BODIES, COSMIC_TIERS } from './celestialBodies.ts';
 import type {
   CelestialBodyTemplate,
@@ -36,6 +36,8 @@ export const UNFROZEN_YIELD_MULT = 0;
 
 /** 언 복셀은 유효 온도가 어는점 × 이 값을 넘어야 다시 녹는다 (경계에서 깜빡이지 않게 하는 이력 폭) */
 export const THAW_HYSTERESIS = 1.12;
+/** 액체 → 기체 기화 시 경계 깜빡임 방지 이력 배율 (6%) */
+export const BOIL_HYSTERESIS = 1.06;
 
 /** 우주배경복사 온도. 이 아래로 내려가면 HUD 에 경고 문구를 띄운다 (연출) */
 export const CMB_TEMP_K = 2.725;
@@ -82,8 +84,13 @@ export const POPUP_INTERVAL_SEC: readonly [number, number] = [40, 70];
 // ─────────────────────────────────────────────────────────────────────────────
 
 /** 복셀 최대 체력 */
-export function getVoxelMaxHp(material: MaterialDef, frozen: boolean, hpScale: number): number {
-  const d = material.state !== 'solid' && frozen && material.frozenDurability !== null
+export function getVoxelMaxHp(
+  material: MaterialDef,
+  frozenOrPhase: boolean | MaterialState,
+  hpScale: number,
+): number {
+  const isFrozenSolid = typeof frozenOrPhase === 'boolean' ? frozenOrPhase : frozenOrPhase === 'solid';
+  const d = material.state !== 'solid' && isFrozenSolid && material.frozenDurability !== null
     ? material.frozenDurability
     : material.durability;
   return d * hpScale;
@@ -197,19 +204,53 @@ export function getEffectiveTemp(globalTempK: number, auraFactor = 1): number {
 }
 
 /**
- * 복셀의 동결 상태 갱신 (이력 폭 적용).
- * @param flashFrozen 극저온 폭탄의 급속 동결이 아직 유효하면 true
+ * 복셀의 동적 상(phase)을 판정한다.
+ * - `prevPhase === null`: 초기 생성 또는 급속 동결 해제 시의 열평형 판정 (히스테리시스 미적용).
+ * - 냉각 방향은 정확히 `boilingPointK` / `freezingPointK` 에서 전환되어 HUD 눈금과 일치한다.
+ * - 가열 방향은 `fp * THAW_HYSTERESIS` / `bp * BOIL_HYSTERESIS` 를 초과해야 전환된다.
  */
-export function resolveFrozen(
+export function resolvePhase(
   material: MaterialDef,
-  wasFrozen: boolean,
+  prevPhase: MaterialState | null,
   effectiveTempK: number,
   flashFrozen: boolean,
-): boolean {
-  if (material.state === 'solid' || material.freezingPointK === null) return true;
-  if (flashFrozen && !material.requiresFreeze) return true;
+): MaterialState {
+  if (material.state === 'solid' || material.freezingPointK === null) return 'solid';
+  if (flashFrozen && !material.requiresFreeze) return 'solid';
+
   const fp = material.freezingPointK;
-  return wasFrozen ? effectiveTempK <= fp * THAW_HYSTERESIS : effectiveTempK <= fp;
+  const bp = material.boilingPointK ?? null;
+
+  // 2상 재질 (승화 기체, 초임계 액체, 플라스마, requiresFreeze 이종 물질)
+  if (bp === null) {
+    const frozen =
+      prevPhase === 'solid' ? effectiveTempK <= fp * THAW_HYSTERESIS : effectiveTempK <= fp;
+    return frozen ? 'solid' : material.state;
+  }
+
+  // 3상 재질 (불변식: fp * THAW_HYSTERESIS < bp)
+  if (prevPhase === null) {
+    if (effectiveTempK <= fp) return 'solid';
+    if (effectiveTempK <= bp) return 'liquid';
+    return 'gas';
+  }
+
+  if (prevPhase === 'solid') {
+    if (effectiveTempK <= fp * THAW_HYSTERESIS) return 'solid';
+    if (effectiveTempK <= bp * BOIL_HYSTERESIS) return 'liquid';
+    return 'gas';
+  }
+
+  if (prevPhase === 'liquid') {
+    if (effectiveTempK <= fp) return 'solid';
+    if (effectiveTempK > bp * BOIL_HYSTERESIS) return 'gas';
+    return 'liquid';
+  }
+
+  // prevPhase === 'gas'
+  if (effectiveTempK <= fp) return 'solid';
+  if (effectiveTempK <= bp) return 'liquid';
+  return 'gas';
 }
 
 /**

@@ -728,10 +728,16 @@ kbd {
   gap: 0;
   margin-bottom: 5px;
 }
-.metric[data-frozen='true'] strong {
+.metric[data-phase='solid'] strong {
   color: var(--cyan);
 }
-.metric[data-frozen='false'] strong {
+.metric[data-phase='liquid'] strong {
+  color: #f8c965;
+}
+.metric[data-phase='gas'] strong {
+  color: #9ef0ff;
+}
+.metric[data-phase='plasma'] strong {
   color: #ffbd8c;
 }
 .field-dock {
@@ -1442,7 +1448,11 @@ body[data-reduced-motion='true'] *::after {
 .drawer[data-open='false']::before { display: none; }
 .code { font-family: var(--font-ui); font-variant-numeric: tabular-nums; }
 .heat::after { content: ''; position: absolute; top: -2px; left: clamp(0px, var(--hot), calc(100% - 4px)); width: 4px; height: 10px; border-radius: 3px; background: #fff8dd; pointer-events: none; }
-.tick.frozen { border-color: var(--cyan); box-shadow: -2px 0 4px #38e4ff55; }
+.tick.condense { top: -2px; width: 6px; height: 9px; border-left: 2px dashed #f8c965; }
+.tick.condense.passed { border-color: #5ee7c4; }
+.legend-list .condense { border-left: 3px solid #e0a538; padding-left: 6px; }
+.legend-list .freeze { border-left: 3px solid #39bdd8; padding-left: 6px; }
+.tick.freeze.passed { border-color: var(--cyan); box-shadow: -2px 0 4px #38e4ff55; }
 .cmb { position: static; display: inline-block; margin-top: 4px; padding: 0 4px; }
 .horizon { padding: 0 3px; white-space: nowrap; }
 .mute[aria-pressed='true'] svg:first-child, .mute[aria-pressed='false'] svg:last-child { display: none; }
@@ -1576,6 +1586,7 @@ body[data-reduced-motion='true'] *::after {
 .target-warn { white-space: pre-line; line-height: 1.5; word-break: keep-all; }
 .target-plate[data-state='cold'] .target-warn,
 .target-plate[data-state='gas'] .target-warn { color: #9ef0ff; }
+.target-plate[data-state='liquid'] .target-warn { color: #f8c965; }
 .target-plate[data-state='heat'] .target-warn { color: #ff9964; }
 .target-plate[data-kind='device'] .target-head { flex-wrap: wrap; }
 .target-plate[data-kind='device'] .target-formula { white-space: normal; }

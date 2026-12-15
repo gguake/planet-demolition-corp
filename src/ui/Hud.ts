@@ -8,6 +8,7 @@ import {
   formatCredits,
   formatTemp,
   MIN_TEMPERATURE_K,
+  THAW_HYSTERESIS,
 } from '../data/index.ts';
 import { siteKey, type UiState } from './UiStore.ts';
 import { el, hook, button, put, readout, modifierChip, picture, meter, seconds } from './dom.ts';
@@ -40,7 +41,7 @@ export function makeHud(logo: string, open: (name: string) => void) {
     tLine = el('div', 'row');
   pLine.append(el('span', '', UI_TEXT.progress), progress, lock, timer);
   const thresholds = el('details', 'thermal-legend'),
-    summary = el('summary', '', '동결점'),
+    summary = el('summary', '', UI_TEXT.thermalLegendSummary),
     list = el('div', 'legend-list');
   thresholds.append(summary, list);
   tLine.append(el('span', '', UI_TEXT.temperature), temp, thresholds);
@@ -78,6 +79,7 @@ export function makeHud(logo: string, open: (name: string) => void) {
   nav.append(prestige, mute);
   root.append(brand, progressBox, heatBox, account, nav);
   let lastId = '';
+  let tickPassed: boolean[] = [];
   return {
     root,
     guidance,
@@ -124,47 +126,53 @@ export function makeHud(logo: string, open: (name: string) => void) {
         '\n목표 시간 내 준공 시 완료 보상 +20% (공기 단축 장려금)가 가산됩니다.', '공사 기한 계측기');
       readout(temp, site.tempK, formatTemp(site.tempK));
       warning.hidden = !site.belowCmb;
-      const top = Math.max(site.initialTempK, site.ambientTempK, ...site.freezeStagesK, 1);
-      const floor = site.freezeStagesK.length ? Math.max(MIN_TEMPERATURE_K * 0.5, Math.min(...site.freezeStagesK) * 0.25) : MIN_TEMPERATURE_K;
-      heat.track.hidden = !site.freezeStagesK.length;
+      const points = site.phaseThresholds.map(t => t.tempK);
+      const top = Math.max(site.initialTempK, site.ambientTempK, ...points, 1);
+      const floor = points.length ? Math.max(MIN_TEMPERATURE_K * 0.5, Math.min(...points) * 0.25) : MIN_TEMPERATURE_K;
+      heat.track.hidden = !points.length;
       const ratio = (k: number) =>
         Math.max(0, Math.min(1, Math.log(k / floor) / Math.log(Math.max(floor + 1, top) / floor)));
       if (!heat.track.hidden) heat.track.style.setProperty('--hot', ratio(site.tempK) * 100 + '%');
       const key = siteKey(site);
       if (lastId !== key) {
         lastId = key;
+        tickPassed = [];
         modifiers.replaceChildren(...site.modifiers.map(modifierChip));
         ticks.replaceChildren();
         list.replaceChildren();
         thresholds.open = false;
-        thresholds.hidden = !site.freezeStagesK.length;
+        thresholds.hidden = !points.length;
 
-        for (const k of site.freezeStagesK) {
-          const label =
-            MATERIALS.filter((m) => m.freezingPointK === k && site.composition[m.id])
-              .map((m) => m.nameKo)
-              .join(', ') +
-            ' · ' +
-            formatTemp(k) +
-            ' 동결';
-          const tick = el('button', 'tick');
+        for (const { tempK: k, kind } of site.phaseThresholds) {
+          const condense = kind === 'condense';
+          const names = MATERIALS.filter(m => site.initialComposition[m.id] &&
+            (condense ? m.boilingPointK : m.freezingPointK) === k).map(m => m.nameKo).join(', ');
+          const badge = condense ? UI_TEXT.thermalKindCondense : UI_TEXT.thermalKindFreeze;
+          const label = '[' + badge + '] ' + names + ' · ' + formatTemp(k);
+          const tick = el('button', 'tick ' + kind);
+          tick.dataset.names = names;
           tick.type = 'button';
           tick.setAttribute('aria-label', label);
           tick.style.left = ratio(k) * 100 + '%';
           tick.onclick = () => {
             thresholds.open = !thresholds.open;
           };
-          list.append(el('span', '', label));
+          list.append(el('span', kind, label));
           ticks.append(tick);
         }
       }
       Array.from(ticks.children).forEach((tick, i) => {
-        const k = site.freezeStagesK[i], frozen = site.tempK <= k;
-        tick.classList.toggle('frozen', frozen);
-        const names = MATERIALS.filter(m => m.freezingPointK === k && site.initialComposition[m.id]).map(m => m.nameKo).join(', ');
-        setTooltip(tick as HTMLElement, '상태: ' + (frozen ? '동결 완료 (정상 채굴 및 100% 정산 가능)'
-          : '미동결 유체 (동결 전 보상 없음 · 액체 회복 / 기체 타격 불가)') +
-          '\n클릭하면 이 현장의 전체 동결 단계 목록을 펼칩니다.', names + ' 동결점 (' + formatTemp(k) + ')');
+        const { tempK: k, kind } = site.phaseThresholds[i];
+        const passed = tickPassed[i] ? site.tempK <= k * THAW_HYSTERESIS : site.tempK <= k;
+        tickPassed[i] = passed;
+        tick.classList.toggle('passed', passed);
+        const condense = kind === 'condense';
+        const status = condense
+          ? (passed ? UI_TEXT.thermalTickCondenseDone : UI_TEXT.thermalTickCondensePending)
+          : (passed ? UI_TEXT.thermalTickFreezeDone : UI_TEXT.thermalTickFreezePending);
+        const node = tick as HTMLElement;
+        setTooltip(node, status + '\n클릭하면 이 현장의 전체 상변화 단계 목록을 펼칩니다.',
+          node.dataset.names + (condense ? ' 액화·끓는점 (' : ' 동결점 (') + formatTemp(k) + ')');
       });
       readout(credits, s.credits, formatCredits(s.credits) + ' Cr');
       readout(license, s.license.level, '면허 ' + s.license.level + '급 · ' + RANK_BY_ID[s.license.rank].titleKo);

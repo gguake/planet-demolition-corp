@@ -23,6 +23,7 @@
 import * as catalog from '../src/data/index.ts';
 import {
   rollContractModifiers, combineModifierEffects, getAchievementBuffs, isAchievementReached, MIN_TEMPERATURE_K,
+  BOIL_HYSTERESIS, THAW_HYSTERESIS,
   ACHIEVEMENTS,
   ALIEN_TRAITS,
   ALL_UPGRADES,
@@ -63,6 +64,7 @@ import {
   getUpgradeCost,
   stepTemperature,
 } from '../src/data/index.ts';
+import { generateBody } from '../src/world/BodyGenerator.ts';
 import { mulberry32 } from '../src/core/rng.ts';
 import type {
   CorporatePolicyId, AchievementMetric,
@@ -160,6 +162,22 @@ function validate(): void {
     check(m.durability >= 1 && m.durability <= 9500, `${m.id}: durability 범위 밖`);
     check(/^#[0-9a-f]{6}$/i.test(m.colorHex), `${m.id}: colorHex 형식`);
     check(m.triviaKo.length >= 60, `${m.id}: triviaKo 가 너무 짧다`);
+    if (m.boilingPointK != null) {
+      check(Number.isFinite(m.boilingPointK * BOIL_HYSTERESIS), `${m.id}: 기화 이력 상한 오류`);
+      check(m.state === 'liquid' || m.state === 'gas', `${m.id}: 3상 재질은 liquid 또는 gas만 허용`);
+      check(!m.requiresFreeze, `${m.id}: requiresFreeze 재질에 boilingPointK 지정 불가`);
+      check(
+        m.freezingPointK !== null && m.boilingPointK > m.freezingPointK * THAW_HYSTERESIS,
+        `${m.id}: boilingPointK가 동결 이력 상한(fp×${THAW_HYSTERESIS}) 이하`,
+      );
+      if (m.state === 'gas') {
+        check(!!m.liquidNameKo && /^#[0-9a-f]{6}$/i.test(m.liquidColorHex ?? ''), `${m.id}: 액화 이름/색 누락`);
+        check((m.liquidOpacity ?? 0) >= 0.5 && (m.liquidOpacity ?? 0) <= 0.9, `${m.id}: liquidOpacity 범위 밖`);
+      } else {
+        check(!!m.gasNameKo && /^#[0-9a-f]{6}$/i.test(m.gasColorHex ?? ''), `${m.id}: 기화 이름/색 누락`);
+        check((m.gasOpacity ?? 0) >= 0.35 && (m.gasOpacity ?? 0) <= 0.65, `${m.id}: gasOpacity 범위 밖`);
+      }
+    }
     if (m.state === 'solid') {
       check(m.freezingPointK === null, `${m.id}: 고체인데 freezingPointK 가 있다`);
       check(m.opacity === 1, `${m.id}: 고체 opacity 는 1`);
@@ -250,6 +268,10 @@ function validate(): void {
         check(s.haloCoverage >= 0 && s.haloCoverage <= 1, `${b.id}: 헤일로 점유율 오류`);
       }
       if (s.kind === 'filament') check(s.strands > 0 && s.dustCoverage >= 0 && s.dustCoverage <= 1, `${b.id}: 필라멘트 설정 오류`);
+    }
+    for (const offset of [0, 80, 400, 480]) {
+      const { grid } = generateBody({ ...b, initialTempK: b.initialTempK + offset }, 11);
+      check(grid.material.some((_, i) => grid.isSolidSupport(i)), `${b.id} +${offset} K: 지지 복셀 없음`);
     }
     const { voxelCount } = estimateBody(b);
     check(voxelCount >= 900 && voxelCount <= 4500, `${b.id}: 예상 복셀 ${voxelCount}개 (설계 범위 900~4500)`);
@@ -818,12 +840,13 @@ function runContract(state: SimState, template: CelestialBodyTemplate): Contract
   const site = body.siteCostMult;
 
   // 냉각 단계: 어는점이 초기 온도보다 낮은 유체들의 체력 묶음
-  const gasShells: { fp: number; count: number }[] = [];
+  const gasShells: { gasPointK: number; count: number }[] = [];
   const stages: { fp: number; hp: number; requiresFreeze: boolean }[] = [];
   for (const [id, count] of Object.entries(est.byMaterial) as [MaterialId, number][]) {
     const m = MATERIAL_BY_ID[id];
-    if (m.state === 'gas' && !m.requiresFreeze && m.freezingPointK !== null)
-      gasShells.push({ fp: m.freezingPointK, count });
+    const gasPointK = m.boilingPointK ?? m.freezingPointK;
+    if (!m.requiresFreeze && gasPointK !== null && (m.boilingPointK != null || m.state === 'gas'))
+      gasShells.push({ gasPointK, count });
     if (m.freezingPointK !== null && m.freezingPointK < body.initialTempK) {
       const hp = count * (m.frozenDurability ?? m.durability) * body.hpScale;
       const s = stages.find((x) => x.fp === m.freezingPointK && x.requiresFreeze === !!m.requiresFreeze);
@@ -938,7 +961,7 @@ function runContract(state: SimState, template: CelestialBodyTemplate): Contract
     const nextStage = stages.find(s => temp > s.fp && (s.requiresFreeze || domeTemp > s.fp));
 
     if (frozenAvail > 0) {
-      const unfrozenGasCount = gasShells.reduce((sum, shell) => sum + (temp > shell.fp ? shell.count : 0), 0);
+      const unfrozenGasCount = gasShells.reduce((sum, shell) => sum + (temp > shell.gasPointK ? shell.count : 0), 0);
       const gasFrac = unfrozenGasCount / Math.max(1, est.voxelCount);
       const gasLayers = gasFrac > 0
         ? Math.max(1, Math.round(body.gridSize * 0.5 * (1 - Math.cbrt(Math.max(0, 1 - gasFrac)))))

@@ -89,6 +89,8 @@ export interface SavedSite {
   selectedBayKey: string | null;
   cleared: number[];
   damaged: Array<[number, number]>;
+  /** Only phases held by heating hysteresis or an active flash need to be saved. */
+  phaseHistory?: Array<[index: number, phase: 'solid' | 'liquid', flashUntil: number]>;
   added?: Array<[number, MaterialId, number]>;
   entities: SavedEntity[];
 }

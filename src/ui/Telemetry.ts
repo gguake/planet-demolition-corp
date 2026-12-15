@@ -1,5 +1,6 @@
 import { setTooltip } from './Tooltip.ts';
-import { CELESTIAL_BODY_BY_ID, COSMIC_TIERS, MATERIALS, formatTemp, getAlienTrait } from '../data/index.ts';
+import { CELESTIAL_BODY_BY_ID, COSMIC_TIERS, MATERIALS, UI_TEXT, resolvePhase, phaseColorHex, formatTemp, getAlienTrait } from '../data/index.ts';
+import type { MaterialId, MaterialState } from '../data/index.ts';
 import type { UiState } from './UiStore.ts';
 import { el, hook, metric, put } from './dom.ts';
 
@@ -46,12 +47,13 @@ export function makeTelemetry(s: UiState) {
     table.append(line);
     return { m, segment, line };
   });
-  root.append(el('h3', 'section-title', '전역 동결 단계'));
+  root.append(el('h3', 'section-title', UI_TEXT.telemetryPhaseHeader));
   const ladder = rows
     .filter(({ m }) => m.freezingPointK !== null && m.id in site.initialComposition)
     .sort((a, b) => b.m.freezingPointK! - a.m.freezingPointK!)
     .map(({ m }) => {
-      const line = metric(m.nameKo + ' · ' + formatTemp(m.freezingPointK!), '');
+      const condense = m.boilingPointK == null ? '' : '액화 ' + formatTemp(m.boilingPointK) + ' / ';
+      const line = metric(m.nameKo + ' · ' + condense + '동결 ' + formatTemp(m.freezingPointK!), '');
       root.append(line);
       return { m, line };
     });
@@ -59,13 +61,19 @@ export function makeTelemetry(s: UiState) {
   root.append(el('h3', 'section-title', '토착 생물 조사'), report);
   const initialDensitySum = MATERIALS.reduce((sum, m) => sum + (site.initialComposition[m.id] ?? 0) * m.densityGcm3, 0);
   let lastComposition = '';
+  const prevPhases = new Map<MaterialId, MaterialState>();
   return {
     root,
     update(st: UiState) {
       const a = st.site;
       if (!a) return;
       put(temperature.lastElementChild as HTMLElement, formatTemp(a.tempK));
-      const signature = JSON.stringify(a.composition);
+      const phases = new Map(ladder.map(({ m }) => {
+        const phase = resolvePhase(m, prevPhases.get(m.id) ?? null, a.tempK, false);
+        prevPhases.set(m.id, phase);
+        return [m.id, phase] as const;
+      }));
+      const signature = JSON.stringify(a.composition) + Array.from(phases.values()).join(',');
       if (signature !== lastComposition) {
         lastComposition = signature;
         const total = Math.max(1, Object.values(a.composition).reduce((sum, n) => sum + n, 0));
@@ -83,9 +91,13 @@ export function makeTelemetry(s: UiState) {
           composition.append(segment);
           table.append(line);
           segment.style.width = pct + '%';
-          const stateKo = { solid: '고체', liquid: '액체', gas: '기체', plasma: '플라스마' }[m.state];
-          setTooltip(segment, '잔존 비중: ' + pct.toFixed(1) + '% (' + n.toLocaleString('ko-KR') + '칸)\n상태: ' +
-            stateKo + (m.freezingPointK === null ? ' · 상시 고체' : ' · 동결점 ' + formatTemp(m.freezingPointK)),
+          const phase = phases.get(m.id) ?? 'solid';
+          const phaseKo = { solid: '고체 (동결)', liquid: '액체', gas: '기체', plasma: '플라스마' }[phase];
+          const state = m.freezingPointK === null ? '상태: 고체 · 상시 고체' : '현재 상태: ' + phaseKo +
+            (m.boilingPointK == null ? '' : ' · 액화점 ' + formatTemp(m.boilingPointK)) +
+            ' · 동결점 ' + formatTemp(m.freezingPointK);
+          segment.style.background = phaseColorHex(m, phase, t.paletteOverrides?.[m.id]);
+          setTooltip(segment, '잔존 비중: ' + pct.toFixed(1) + '% (' + n.toLocaleString('ko-KR') + '칸)\n' + state,
             m.nameKo + ' (' + m.formula + ')');
           put(line.lastElementChild as HTMLElement, display.toFixed(1) + '%');
         }
@@ -97,9 +109,13 @@ export function makeTelemetry(s: UiState) {
         );
       }
       for (const { m, line } of ladder) {
-        const frozen = a.tempK <= m.freezingPointK!;
-        line.dataset.frozen = String(frozen);
-        put(line.lastElementChild as HTMLElement, frozen ? '✓ 동결' : '△ 유체');
+        const phase = phases.get(m.id);
+        line.dataset.frozen = String(phase === 'solid');
+        line.dataset.phase = phase ?? 'solid';
+        const badge = phase === 'solid' ? UI_TEXT.telemetryPhaseSolid
+          : m.boilingPointK == null ? UI_TEXT.telemetryPhaseFluid
+          : phase === 'liquid' ? UI_TEXT.telemetryPhaseLiquid : UI_TEXT.telemetryPhaseGas;
+        put(line.lastElementChild as HTMLElement, badge);
       }
       put(
         report,

@@ -523,7 +523,7 @@ export function generateBody(template: CelestialBodyTemplate, seed: number, nati
     else galaxy(s);
   }
 
-  freezeGrid(grid, template.hpScale, template.initialTempK, 0);
+  freezeGrid(grid, template.hpScale, template.initialTempK, 0, undefined, undefined, true);
   const surface: number[] = [];
   for (let i = 0; i < grid.material.length; i++) {
     const m = grid.materialDef(i);

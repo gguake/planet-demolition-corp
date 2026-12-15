@@ -204,7 +204,7 @@ export function mountUi(
     targetPlate.hidden = !sample;
     if (sample) {
       targetPlate.dataset.kind = sample.kind;
-      targetPlate.dataset.state = sample.kind === 'alien' ? sample.thermalState : sample.frozen ? 'solid' : sample.state;
+      targetPlate.dataset.state = sample.kind === 'alien' ? sample.thermalState : sample.phase;
       targetBar.track.hidden = targetHpText.hidden = sample.kind === 'device';
       const changed = sample.targetKey !== lastTargetKey;
       lastTargetKey = sample.targetKey;

@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { hashInt } from '../core/rng.ts';
-import { getVoxelMaxHp } from '../data/index.ts';
-import type { MaterialDef } from '../data/index.ts';
+import { getVoxelMaxHp, phaseColorHex } from '../data/index.ts';
+import type { MaterialDef, MaterialState } from '../data/index.ts';
 import type { Site } from '../world/Site.ts';
-import { FLAG_EXPOSED, FLAG_FLASH, FLAG_FROZEN } from '../world/VoxelGrid.ts';
+import { FLAG_EXPOSED, FLAG_FLASH } from '../world/VoxelGrid.ts';
 import { createVoxelTextures } from './VoxelTextures.ts';
 
 const batchIndex = {
@@ -31,7 +31,12 @@ const CRACK_STAGES = 5;
 const UPLOAD_PAGE = 64;
 const TREMBLE_SEC = 0.13;
 
-function batchFor(m: MaterialDef, frozen: boolean): number {
+function batchScale(batch: number) {
+  return batch === batchIndex.air ? 0.86 : batch === batchIndex.denseGas ? 0.92 : 1;
+}
+
+function batchFor(m: MaterialDef, phase: MaterialState): number {
+  const frozen = phase === 'solid';
   switch (m.id) {
     case 'bureaucratic_paperwork': return batchIndex.paper;
     case 'cosmic_web_strand': return frozen ? batchIndex.filament : batchIndex.filamentFluid;
@@ -59,16 +64,14 @@ function batchFor(m: MaterialDef, frozen: boolean): number {
   }
   if (m.id === 'event_horizon') return batchIndex.exotic;
   if (m.id === 'dark_matter') return batchIndex.exoticFluid;
-  if (m.id === 'air') return batchIndex.air;
-  if (m.id === 'hydrogen_helium') return batchIndex.denseGas;
-  if (m.id === 'magma' || m.id === 'liquid_sulfur') return batchIndex.molten;
-  if (m.state === 'plasma') return batchIndex.plasma;
-  return batchIndex.fluid;
+  if (phase === 'gas') return m.id === 'air' || m.state === 'liquid' ? batchIndex.air : batchIndex.denseGas;
+  if (phase === 'plasma') return batchIndex.plasma;
+  return m.id === 'magma' || m.id === 'liquid_sulfur' ? batchIndex.molten : batchIndex.fluid;
 }
 
-function crackTint(m: MaterialDef, frozen: boolean): number {
+function crackTint(m: MaterialDef, phase: MaterialState): number {
   if (
-    (frozen && m.state !== 'solid') ||
+    (phase === 'solid' && m.state !== 'solid') ||
     m.id === 'diamond' ||
     m.id === 'silicon_carbide' ||
     m.id === 'ice_crystal' ||
@@ -201,7 +204,7 @@ export class VoxelMesh {
       bumpScale: 0.03,
       roughness: 0.46,
       transparent: true,
-      opacity: 0.36,
+      opacity: 0.34,
       depthWrite: false,
     });
     this.fluidMat = new THREE.MeshStandardMaterial({
@@ -209,16 +212,18 @@ export class VoxelMesh {
       map: b.fluid.map,
       bumpMap: b.fluid.bumpMap,
       bumpScale: 0.03,
-      roughness: 0.30,
+      roughness: 0.16,
+      metalness: 0.08,
       transparent: true,
-      opacity: 0.4,
+      opacity: 0.64,
       depthWrite: false,
     });
     const airMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
       map: b.air.map,
       transparent: true,
-      opacity: 0.24,
+      roughness: 0.72,
+      opacity: 0.28,
       depthWrite: false,
     });
     const exoticMat = new THREE.MeshStandardMaterial({
@@ -423,7 +428,7 @@ export class VoxelMesh {
     this.matrix.compose(this.posVec, this.quat, this.scaleVec);
   }
 
-  private placeCrack(i: number, stage: number, m: MaterialDef, frozen: boolean) {
+  private placeCrack(i: number, stage: number, m: MaterialDef, phase: MaterialState) {
     const oldStage = this.crackStage[i];
     if (oldStage !== stage && oldStage >= 0) this.removeCrack(i);
     if (this.crackStage[i] < 0) {
@@ -437,7 +442,7 @@ export class VoxelMesh {
     }
     const slot = this.crackSlot[i];
     const mesh = this.crackMeshes[stage];
-    this.color.setHex(crackTint(m, frozen));
+    this.color.setHex(crackTint(m, phase));
     mesh.setColorAt(slot, this.color);
     this.touchCrack(stage, slot);
   }
@@ -447,13 +452,13 @@ export class VoxelMesh {
       grid = s.grid,
       m = grid.materialDef(i),
       flags = grid.flags[i];
-    const frozen = !!(flags & FLAG_FROZEN);
+    const phase = grid.phaseOf(i);
     let next = -1;
-    if (m && flags & FLAG_EXPOSED) next = batchFor(m, frozen);
+    if (m && phase && flags & FLAG_EXPOSED) next = batchFor(m, phase);
 
     const old = this.batch[i];
     if (old !== next && old >= 0) this.remove(i, old);
-    if (next < 0 || !m) {
+    if (next < 0 || !m || !phase) {
       this.removeCrack(i);
       this.trembles.delete(i);
       return;
@@ -463,18 +468,19 @@ export class VoxelMesh {
       this.batch[i] = next;
       this.slot[i] = mesh.count++;
       this.owners[next].push(i);
-      this.composeMatrix(i, next === batchIndex.air ? 0.86 : 1, false);
+      this.composeMatrix(i, batchScale(next), false);
       mesh.setMatrixAt(this.slot[i], this.matrix);
     }
 
     const palette = s.template.paletteOverrides?.[m.id];
-    const ice = frozen && m.state !== 'solid';
+    const ice = phase === 'solid' && m.state !== 'solid';
     if (ice) {
       this.color.set(palette?.frozenColorHex ?? m.frozenColorHex ?? '#a8d8ef');
       if (m.state === 'plasma' || (m.freezingPointK ?? 1) < 1)
         this.color.lerp(this.accent.set(palette?.colorHex ?? m.colorHex), 0.36);
       if (flags & FLAG_FLASH) this.color.lerp(this.accent.set(0xc9f9ff), 0.12);
-    } else if (grid.colorOverride[i] && grid.colorOverride[i] !== 0xf4fbff + 1)
+    } else if (phase !== m.state) this.color.set(phaseColorHex(m, phase, palette));
+    else if (grid.colorOverride[i] && grid.colorOverride[i] !== 0xf4fbff + 1)
       this.color.setHex(grid.colorOverride[i] - 1);
     else this.color.set(palette?.colorHex ?? m.colorHex);
 
@@ -488,7 +494,7 @@ export class VoxelMesh {
     grid.forEachNeighbor(i, (n) => {
       if (!grid.isEmpty(n)) neighbors++;
     });
-    const hp = grid.hp[i] / getVoxelMaxHp(m, frozen, s.hpScale);
+    const hp = grid.hp[i] / getVoxelMaxHp(m, phase, s.hpScale);
     const grain = ice ? 0.16 : 0.06;
     const jitter = 1 + grain * ((2 * hashInt(i ^ s.seed)) / 4294967296 - 1);
     // Keep textures vibrant while cracks convey structural damage cleanly.
@@ -497,9 +503,9 @@ export class VoxelMesh {
     mesh.setColorAt(this.slot[i], this.color);
     this.touch(next, this.slot[i]);
 
-    if (hp < 0.995 && m.id !== 'air') {
+    if (hp < 0.995 && phase !== 'gas') {
       const stage = Math.min(CRACK_STAGES - 1, Math.floor((1 - hp) * CRACK_STAGES));
-      this.placeCrack(i, stage, m, frozen);
+      this.placeCrack(i, stage, m, phase);
     } else {
       this.removeCrack(i);
     }
@@ -534,7 +540,7 @@ export class VoxelMesh {
   private applyTrembleTransform(i: number) {
     const b = this.batch[i];
     if (b >= 0) {
-      this.composeMatrix(i, b === batchIndex.air ? 0.86 : 1, false);
+      this.composeMatrix(i, batchScale(b), false);
       this.batches[b].setMatrixAt(this.slot[i], this.matrix);
       this.touch(b, this.slot[i]);
     }
@@ -555,13 +561,14 @@ export class VoxelMesh {
       }
     }
     this.elapsed += dt;
-    this.fluidMat.opacity = 0.4 + 0.035 * Math.sin(2 * this.elapsed);
+    this.fluidMat.opacity = 0.64 + 0.03 * Math.sin(2 * this.elapsed);
     this.glowMat.opacity = 0.94 + 0.015 * Math.sin(2.7 * this.elapsed);
 
     if (!reducedMotion && dt > 0) {
       const { bundles } = this.textures;
       bundles.plasma.map.offset.set(this.elapsed * 0.035, this.elapsed * 0.025);
       bundles.molten.map.offset.set(this.elapsed * 0.018, this.elapsed * -0.015);
+      bundles.air.map.offset.set(this.elapsed * 0.018, -this.elapsed * 0.028);
       bundles.denseGas.map.offset.x = (this.elapsed * 0.04) % 1;
       bundles.fluid.map.offset.set(this.elapsed * 0.045, this.elapsed * 0.025);
       if (bundles.fluid.bumpMap) bundles.fluid.bumpMap.offset.copy(bundles.fluid.map.offset);

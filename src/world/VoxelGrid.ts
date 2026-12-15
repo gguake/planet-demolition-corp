@@ -1,10 +1,21 @@
 import type { Vec3 } from '../core/rng.ts';
 import { MATERIALS } from '../data/index.ts';
-import type { MaterialDef, MaterialId } from '../data/index.ts';
+import type { MaterialDef, MaterialId, MaterialState } from '../data/index.ts';
 
 export const FLAG_FROZEN = 1;
 export const FLAG_FLASH = 2;
 export const FLAG_EXPOSED = 4;
+export const FLAG_PHASE_LIQUID = 8; // bit 3: 동적 상 === 'liquid'
+export const FLAG_PHASE_GAS = 16;   // bit 4: 동적 상 === 'gas'
+export const FLAG_PHASE_MASK = FLAG_FROZEN | FLAG_PHASE_LIQUID | FLAG_PHASE_GAS;
+
+export function phaseToFlag(phase: MaterialState): number {
+  if (phase === 'solid') return FLAG_FROZEN;
+  if (phase === 'liquid') return FLAG_PHASE_LIQUID;
+  if (phase === 'gas') return FLAG_PHASE_GAS;
+  return 0; // 'plasma'
+}
+
 const codes = new Map(MATERIALS.map((m, i) => [m.id, i + 1]));
 export interface GridCoords {
   i: number;
@@ -84,8 +95,19 @@ export class VoxelGrid {
   isEmpty(index: number) {
     return !this.material[index];
   }
+  phaseOf(index: number): MaterialState | null {
+    if (!this.material[index]) return null;
+    const f = this.flags[index];
+    if (f & FLAG_FROZEN) return 'solid';
+    if (f & FLAG_PHASE_LIQUID) return 'liquid';
+    if (f & FLAG_PHASE_GAS) return 'gas';
+    return 'plasma';
+  }
   isUnfrozenGas(index: number): boolean {
-    return !(this.flags[index] & FLAG_FROZEN) && this.materialDef(index)?.state === 'gas';
+    return !this.isEmpty(index) && !!(this.flags[index] & FLAG_PHASE_GAS);
+  }
+  isLiquid(index: number): boolean {
+    return !this.isEmpty(index) && !!(this.flags[index] & FLAG_PHASE_LIQUID);
   }
   isSolidSupport(index: number): boolean {
     return !this.isEmpty(index) && !this.isUnfrozenGas(index);
@@ -141,8 +163,8 @@ export class VoxelGrid {
     if (index < 0 || index >= this.material.length) return;
     const wasEmpty = this.isEmpty(index);
     const code = codes.get(material)!;
-    const flags = MATERIALS[code - 1].state === 'solid' ? FLAG_FROZEN : 0;
-    if (this.material[index] !== code || (this.flags[index] & (FLAG_FROZEN | FLAG_FLASH)) !== flags)
+    const flags = phaseToFlag(MATERIALS[code - 1].state);
+    if (this.material[index] !== code || (this.flags[index] & (FLAG_PHASE_MASK | FLAG_FLASH)) !== flags)
       this.topologyRevision++;
     if (this.isUnfrozenGas(index)) this.unfrozenGasCount--;
     if (wasEmpty) this.count++;

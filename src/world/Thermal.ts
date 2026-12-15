@@ -1,14 +1,14 @@
 import {
   getLocalAuraTemp, getLiquidRegenPerSec,
   getVoxelMaxHp,
-  resolveFrozen,
+  resolvePhase,
   stepTemperature,
   MATERIALS,
   THAW_HYSTERESIS,
 } from '../data/index.ts';
-import type { CoolingSource } from '../data/index.ts';
+import type { CoolingSource, MaterialState } from '../data/index.ts';
 import type { Vec3 } from '../core/rng.ts';
-import { FLAG_FLASH, FLAG_FROZEN, VoxelGrid } from './VoxelGrid.ts';
+import { FLAG_FLASH, FLAG_FROZEN, FLAG_PHASE_MASK, phaseToFlag, VoxelGrid } from './VoxelGrid.ts';
 import type { Site } from './Site.ts';
 
 export interface AuraEmitter {
@@ -18,44 +18,56 @@ export interface AuraEmitter {
   floorTempK: number;
 }
 
-export function freezeGrid(grid: VoxelGrid, hpScale: number, tempK: number, time: number, localTemp?: Float64Array, thermal?: Thermal) {
+export function freezeGrid(
+  grid: VoxelGrid, hpScale: number, tempK: number, time: number,
+  localTemp?: Float64Array, thermal?: Thermal, initial = false,
+  history?: ReadonlyMap<number, MaterialState>,
+) {
   // Resolve the entire shell before notifying observers of the final exposed faces.
   const changed = new Set<number>();
   const include = (i: number) => changed.add(i);
   let count = 0,
     thawed = 0,
+    condensed = 0,
+    boiled = 0,
     nextExpiry = Infinity;
   for (let i = 0; i < grid.material.length; i++) {
     const mat = grid.materialDef(i);
     if (!mat || mat.state === 'solid') continue;
     const flags = grid.flags[i];
-    const wasFrozen = !!(flags & FLAG_FROZEN);
+    const previous = grid.phaseOf(i)!;
+    const wasFlash = !!(flags & FLAG_FLASH);
     const flash = !mat.requiresFreeze && grid.flashUntil[i] > time;
     if (flash) nextExpiry = Math.min(nextExpiry, grid.flashUntil[i]);
     else grid.flashUntil[i] = 0;
     const effective = mat.requiresFreeze ? tempK : localTemp?.[i] ?? tempK;
-    const frozen = resolveFrozen(mat, wasFrozen, effective, flash);
-    grid.flags[i] = (flags & ~(FLAG_FROZEN | FLAG_FLASH)) | (flash ? FLAG_FLASH : 0) | (frozen ? FLAG_FROZEN : 0);
-    if (wasFrozen !== frozen) {
-      grid.hp[i] = (grid.hp[i] / getVoxelMaxHp(mat, wasFrozen, hpScale)) * getVoxelMaxHp(mat, frozen, hpScale);
-      if (frozen) count++;
-      else thawed++;
-      if (mat.state === 'gas') {
-        grid.unfrozenGasCount += frozen ? -1 : 1;
-        grid.forEachNeighbor(i, include);
-      }
-      if (mat.state === 'liquid' && !mat.requiresFreeze) {
-        if (frozen) thermal?.untrackLiquid(i);
-        else if (grid.hp[i] < getVoxelMaxHp(mat, false, hpScale)) thermal?.trackLiquid(i);
-      }
+    const prevPhase = initial ? null : (wasFlash && !flash ? null : previous);
+    const nextPhase = resolvePhase(mat, history?.get(i) ?? prevPhase, effective, flash);
+    const wasGas = previous === 'gas', isGas = nextPhase === 'gas';
+    const wasLiquid = previous === 'liquid', isLiquid = nextPhase === 'liquid';
+    const wasFrozen = previous === 'solid', isFrozen = nextPhase === 'solid';
+    grid.flags[i] = (flags & ~(FLAG_PHASE_MASK | FLAG_FLASH)) | (flash ? FLAG_FLASH : 0) | phaseToFlag(nextPhase);
+    if (wasGas !== isGas) {
+      grid.unfrozenGasCount += isGas ? 1 : -1;
+      grid.forEachNeighbor(i, include);
+      if (wasGas && isLiquid) condensed++;
+      if (wasLiquid && isGas) boiled++;
     }
-    if (flags !== grid.flags[i]) {
+    if (wasFrozen !== isFrozen) {
+      grid.hp[i] = (grid.hp[i] / getVoxelMaxHp(mat, previous, hpScale)) * getVoxelMaxHp(mat, nextPhase, hpScale);
+      if (isFrozen) count++;
+      else thawed++;
+    }
+    if (wasLiquid && !isLiquid) thermal?.untrackLiquid(i);
+    if (!wasLiquid && isLiquid && !mat.requiresFreeze && grid.hp[i] < getVoxelMaxHp(mat, 'liquid', hpScale))
+      thermal?.trackLiquid(i);
+    if (previous !== nextPhase || wasFlash !== flash) {
       grid.topologyRevision++;
       changed.add(i);
     }
   }
   for (const i of changed) grid.refreshExposure(i);
-  return { count, thawed, nextExpiry };
+  return { count, thawed, condensed, boiled, nextExpiry };
 }
 
 export class Thermal {
@@ -116,7 +128,7 @@ export class Thermal {
     const { grid, hpScale, damagedLiquids } = this.site;
     for (const i of damagedLiquids) {
       const m = grid.materialDef(i);
-      if (m?.state !== 'liquid' || m.requiresFreeze || grid.flags[i] & FLAG_FROZEN || grid.hp[i] <= 0) {
+      if (!m || m.requiresFreeze || !grid.isLiquid(i) || grid.hp[i] <= 0) {
         this.untrackLiquid(i);
         continue;
       }
@@ -161,7 +173,7 @@ export class Thermal {
     this.freezePass();
   }
 
-  freezePass() {
+  freezePass(history?: ReadonlyMap<number, MaterialState>) {
     const s = this.site;
     // Re-evaluate overlapping floors whenever global temperature changes.
     if (this.emitters.length) {
@@ -173,10 +185,10 @@ export class Thermal {
         });
       }
     }
-    const { count, thawed, nextExpiry } = freezeGrid(s.grid, s.hpScale, s.tempK, s.elapsedSec,
-      this.emitters.length ? this.localTemp : undefined, this);
+    const { count, thawed, condensed, boiled, nextExpiry } = freezeGrid(s.grid, s.hpScale, s.tempK, s.elapsedSec,
+      this.emitters.length ? this.localTemp : undefined, this, history !== undefined, history);
     this.nextExpiry = nextExpiry;
-    if (count || thawed) s.bus.emit('voxel:frozen', { count, thawed });
+    if (count || thawed || condensed || boiled) s.bus.emit('voxel:frozen', { count, thawed, condensed, boiled });
   }
 
   /** Site time is advanced by the simulation clock before this step. */

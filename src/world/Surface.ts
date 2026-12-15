@@ -36,7 +36,7 @@ function lerpUnit(a: Vec3, b: Vec3, t: number): Vec3 {
   }
   return normalize3(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t, b);
 }
-export type SettleState = 'grounded' | 'falling' | 'stranded';
+export type SettleState = 'grounded' | 'falling' | 'stranded' | 'evicted';
 export interface SurfacePose {
   pos: Vec3;
   up: Vec3;
@@ -76,10 +76,8 @@ export function land(s: Site, e: SurfacePose, index: number, hover = 0) {
 export function settle(s: Site, e: SurfacePose, dt: number, hover = 0): SettleState {
   const grid = s.grid;
   if (grid.isSolidSupport(e.supportIndex)) {
-    const body = offset(e.pos, e.up, 0.15);
-    const inside = grid.voxelAtWorld(body.x, body.y, body.z);
-    if (!(grid.flags[e.supportIndex] & FLAG_EXPOSED) ||
-        (inside !== e.supportIndex && grid.isSolidSupport(inside) && grid.materialDef(inside)?.state === 'gas')) {
+    // Only the resting pose determines burial. A hop can cross a dome lip.
+    if (e.stepTarget < 0 && !isExposed(s, e.supportIndex, hover)) {
       const free = (i: number) => {
         if (!grid.isSolidSupport(i)) return false;
         const p = grid.worldOf(i), up = direction(s.gravityCenterAt(p), p);
@@ -88,11 +86,15 @@ export function settle(s: Site, e: SurfacePose, dt: number, hover = 0): SettleSt
       };
       let safe = grid.nearestExposed(e.pos, free, 3);
       if (safe < 0) safe = grid.nearestExposed(e.pos, free, grid.size * 2);
-      if (safe >= 0) land(s, e, safe, hover);
+      if (safe < 0) safe = grid.nearestExposed(e.pos, i => !headroomBlocked(s, i, hover), grid.size * 2);
+      if (safe >= 0) {
+        land(s, e, safe, hover);
+        return 'evicted';
+      }
     }
     return 'grounded';
   }
-  if (isExposed(s, e.stepTarget)) return 'grounded';
+  if (isExposed(s, e.stepTarget, hover)) return 'grounded';
   e.stepTarget = -1;
   e.stepProgress = 0;
   const g = s.grid,
@@ -107,6 +109,15 @@ export function settle(s: Site, e: SurfacePose, dt: number, hover = 0): SettleSt
       const support = g.worldOf(i);
       const travel = Math.max(0, distance(e.pos, support) - cubeSupport(direction(center, support)) - hover);
       if (travel <= SURFACE_FALL_SPEED * dt) {
+        if (!isExposed(s, i, hover)) {
+          const safe = nearestStandable(s, p, j => !hover || !headroomBlocked(s, j, hover), g.size * 2);
+          if (safe < 0) {
+            e.supportIndex = -1;
+            return 'stranded';
+          }
+          land(s, e, safe, hover);
+          return 'evicted';
+        }
         land(s, e, i, hover);
         return 'grounded';
       }
@@ -121,8 +132,44 @@ export function settle(s: Site, e: SurfacePose, dt: number, hover = 0): SettleSt
 export function minable(s: Site, i: number) {
   return i >= 0 && i < s.grid.flags.length && !!(s.grid.flags[i] & FLAG_FROZEN);
 }
-export function isExposed(s: Site, i: number) {
-  return i >= 0 && i < s.grid.flags.length && s.grid.isSolidSupport(i) && !!(s.grid.flags[i] & FLAG_EXPOSED);
+// Grid edits and emitter-driven phase changes advance topologyRevision, while HP changes do not.
+const headroomCache = new WeakMap<VoxelGrid, {
+  topologyRevision: number;
+  tempK: number;
+  blocked: Map<number, boolean>;
+}>();
+
+export function headroomBlocked(s: Site, i: number, hover = 0): boolean {
+  const ceilingTempK = Math.max(s.initialTempK, s.ambientTempK, s.tempK);
+  if (hover !== 0) return checkHeadroom(s, i, hover, ceilingTempK);
+  const g = s.grid;
+  let cache = headroomCache.get(g);
+  if (!cache || cache.topologyRevision !== g.topologyRevision || cache.tempK !== ceilingTempK) {
+    cache = { topologyRevision: g.topologyRevision, tempK: ceilingTempK, blocked: new Map() };
+    headroomCache.set(g, cache);
+  }
+  const known = cache.blocked.get(i);
+  if (known !== undefined) return known;
+  const blocked = checkHeadroom(s, i, hover, ceilingTempK);
+  cache.blocked.set(i, blocked);
+  return blocked;
+}
+function checkHeadroom(s: Site, i: number, hover: number, ceilingTempK: number): boolean {
+  const g = s.grid;
+  if (!g.isSolidSupport(i)) return false;
+  const p = g.worldOf(i), up = direction(s.gravityCenterAt(p), p);
+  const a = offset(p, up, cubeSupport(up) + hover + 0.15);
+  const j = g.voxelAtWorld(a.x, a.y, a.z);
+  if (j < 0 || j === i || !g.isSolidSupport(j)) return false;
+  const m = g.materialDef(j);
+  return !!m && (m.state === 'gas' || (m.boilingPointK != null &&
+    (g.isLiquid(j) || ceilingTempK > m.boilingPointK)));
+}
+export function nearestStandable(s: Site, from: Vec3, pred: (i: number) => boolean, maxRadius: number) {
+  return s.grid.nearestExposed(from, (i) => pred(i) && !headroomBlocked(s, i), maxRadius);
+}
+export function isExposed(s: Site, i: number, hover = 0) {
+  return i >= 0 && i < s.grid.flags.length && s.grid.isSolidSupport(i) && !!(s.grid.flags[i] & FLAG_EXPOSED) && !headroomBlocked(s, i, hover);
 }
 export function isAdjacent26(g: VoxelGrid, a: number, b: number) {
   if (a < 0 || b < 0 || a === b || a >= g.material.length || b >= g.material.length) return false;
@@ -153,6 +200,8 @@ export function findReachableTarget(
   s: Site,
   start: number,
   predicate: (index: number) => boolean,
+  maxRadius = Infinity,
+  passable?: (index: number) => boolean,
 ): SurfacePath | null {
   const g = s.grid;
   if (start < 0 || start >= g.material.length || !g.isSolidSupport(start)) return null;
@@ -162,6 +211,7 @@ export function findReachableTarget(
   const n = g.size;
   const n2 = n * n;
   const flags = g.flags;
+  const maxR2 = Number.isFinite(maxRadius) ? maxRadius * maxRadius + 1e-6 : Infinity;
   bfsVisited[start] = stamp;
   bfsParent[start] = -1;
   bfsQueue[0] = start;
@@ -191,14 +241,17 @@ export function findReachableTarget(
           const jkOff = kOff + jj * n;
           for (let ii = iMin; ii <= iMax; ii++) {
             const next = ii + jkOff;
-            if (bfsVisited[next] === stamp || !(flags[next] & FLAG_EXPOSED) || !g.isSolidSupport(next)) continue;
+            if (bfsVisited[next] === stamp) continue;
+            if (!(flags[next] & FLAG_EXPOSED) || !g.isSolidSupport(next)) continue;
             bfsVisited[next] = stamp;
+            const di = ii - startCoords.i,
+              dj = jj - startCoords.j,
+              dk = kk - startCoords.k;
+            const d2 = di * di + dj * dj + dk * dk;
+            if (d2 > maxR2) continue;
+            if (headroomBlocked(s, next) || (passable && !passable(next))) continue;
             bfsParent[next] = cur;
             if (predicate(next)) {
-              const di = ii - startCoords.i,
-                dj = jj - startCoords.j,
-                dk = kk - startCoords.k;
-              const d2 = di * di + dj * dj + dk * dk;
               if (d2 < bestDist2) {
                 bestDist2 = d2;
                 bestTarget = next;
@@ -223,6 +276,7 @@ export function findBestReachableTarget(
   start: number,
   score: (index: number) => number,
   maxRadius = Infinity,
+  passable?: (index: number) => boolean,
 ): SurfacePath | null {
   const g = s.grid;
   if (start < 0 || start >= g.material.length || !g.isSolidSupport(start)) return null;
@@ -266,16 +320,20 @@ export function findBestReachableTarget(
         const jkOff = kOff + jj * n;
         for (let ii = iMin; ii <= iMax; ii++) {
           const next = ii + jkOff;
-          if (bfsVisited[next] === stamp || !(flags[next] & FLAG_EXPOSED) || !g.isSolidSupport(next)) continue;
+          if (bfsVisited[next] === stamp) continue;
+          if (!(flags[next] & FLAG_EXPOSED) || !g.isSolidSupport(next)) continue;
+          bfsVisited[next] = stamp;
           const di = ii - startCoords.i,
             dj = jj - startCoords.j,
             dk = kk - startCoords.k;
           const d2 = di * di + dj * dj + dk * dk;
           if (d2 > maxR2) continue;
-          bfsVisited[next] = stamp;
+          if (headroomBlocked(s, next) || (passable && !passable(next))) continue;
           bfsParent[next] = cur;
           bfsQueue[tail++] = next;
           const sc = score(next);
+          // Rejected scores must never win a distance tie when the entire island is ineligible.
+          if (sc === -Infinity) continue;
           if (sc > bestScore || (sc === bestScore && d2 < bestDist2)) {
             bestScore = sc;
             bestTarget = next;

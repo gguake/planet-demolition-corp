@@ -2,7 +2,6 @@ import { getGasOverheadDamageMult, getGlobalStat, getTool, getToolStat, getVoxel
 import type { ToolFluidRule, ToolId } from '../data/index.ts';
 import type { Vec3 } from '../core/rng.ts';
 import type { Site } from './Site.ts';
-import { FLAG_FROZEN } from './VoxelGrid.ts';
 
 export interface DamageSource {
   toolId: ToolId | null;
@@ -43,11 +42,12 @@ export function applyDamage(
 ): DamageResult {
   const grid = site.grid,
     material = grid.materialDef(index);
-  const frozen = !!(grid.flags[index] & FLAG_FROZEN);
-  const immune = !frozen && (!!material?.requiresFreeze || (material?.state === 'gas' && !src.settlement));
+  const phase = grid.phaseOf(index);
+  const frozen = phase === 'solid';
+  const immune = !frozen && (!!material?.requiresFreeze || (phase === 'gas' && !src.settlement));
   const empty = { dealt: 0, destroyed: false, overflow: 0, immune };
-  if (!material || immune) return empty;
-  const fluid = material.state !== 'solid' && !frozen;
+  if (!material || !phase || immune) return empty;
+  const fluid = !frozen;
   const multiplier = fluid ? src.fluid.damageMult : 1;
   if (multiplier === 0) return empty;
   const max = getVoxelMaxHp(material, frozen, site.hpScale);
@@ -66,12 +66,12 @@ export function applyDamage(
     left = before - damage;
   if (left > 0) {
     grid.hp[index] = left;
-    if (fluid && material.state === 'liquid' && !material.requiresFreeze) site.thermal.trackLiquid(index);
+    if (phase === 'liquid' && !material.requiresFreeze) site.thermal.trackLiquid(index);
     grid.markChanged(index);
     site.bus.emit('voxel:damaged', { index, hpRatio: left / max });
     return { dealt: damage, destroyed: false, overflow: 0, immune: false };
   }
-  const yieldScale = fluid && material.state === 'gas' ? 0 : (fluid ? src.fluid.yieldMult : 1) * src.yieldMult;
+  const yieldScale = phase === 'gas' ? 0 : (fluid ? src.fluid.yieldMult : 1) * src.yieldMult;
   const local = site.localYield(index);
   const account = site.account, levels = account.upgradeLevels;
   const valueMult = getGlobalStat('voxelCreditMult', levels) * site.eventVoxelCreditMult * site.alienCreditMult *
@@ -88,7 +88,7 @@ export function applyDamage(
   if (material.state !== 'solid') site.tally.fluidDestroyed++;
   if (fluid) site.tally.unfrozenDestroyed++;
   if (material.category === 'civilization') site.tally.civilizationDestroyed++;
-  if (material.state === 'liquid') site.thermal.untrackLiquid(index);
+  site.thermal.untrackLiquid(index);
   grid.clear(index);
   site.destroyedVoxels++;
   if (credits) site.bus.emit('credits:changed', { credits: account.credits, delta: credits, reason: 'voxel' });
@@ -101,6 +101,7 @@ export function applyDamage(
     units,
     byToolId: src.toolId,
     wasFrozen: frozen,
+    phase,
   });
   return { dealt: before, destroyed: true, overflow: -left, immune: false };
 }

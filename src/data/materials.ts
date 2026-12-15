@@ -97,6 +97,20 @@ export interface MaterialDef {
   state: MaterialState;
   /** 고체는 null. 유체는 이 온도(K) 이하에서 동결된다. */
   freezingPointK: number | null;
+  /**
+   * 액화점 / 끓는점 (K).
+   * - null 또는 생략 시 3상 전환 없음 (직접 승화, 초임계 액체, 플라스마, requiresFreeze 이종 물질).
+   * - 숫자 지정 시 반드시 `boilingPointK > freezingPointK * THAW_HYSTERESIS` 여야 한다.
+   */
+  boilingPointK?: number | null;
+  /** state === 'gas' 인 3상 재질이 액화(fp < T <= bp)되었을 때 표시 이름·색상·불투명도 */
+  liquidNameKo?: string | null;
+  liquidColorHex?: string | null;
+  liquidOpacity?: number | null;
+  /** state === 'liquid' 인 3상 재질이 기화(T > bp)되었을 때 표시 이름·색상·불투명도 */
+  gasNameKo?: string | null;
+  gasColorHex?: string | null;
+  gasOpacity?: number | null;
   /** 동결 시 표시 이름. 고체는 null. */
   frozenNameKo: string | null;
   /** 동결 시 색. 고체는 null. */
@@ -488,6 +502,8 @@ export const MATERIALS: readonly MaterialDef[] = [
     nameEn: 'Silicate Magma',
     formula: 'SiO₂-MgO-FeO (melt)',
     state: 'liquid',
+    boilingPointK: 2800,
+    gasNameKo: '규산염 증기', gasColorHex: '#ffb97a', gasOpacity: 0.52,
     freezingPointK: 1150,
     frozenNameKo: '급랭 흑요석',
     frozenColorHex: '#4a4458',
@@ -509,6 +525,8 @@ export const MATERIALS: readonly MaterialDef[] = [
     nameEn: 'Liquid Water',
     formula: 'H₂O',
     state: 'liquid',
+    boilingPointK: 373.15,
+    gasNameKo: '과열 수증기', gasColorHex: '#d4f0ff', gasOpacity: 0.45,
     freezingPointK: 273.15,
     frozenNameKo: '얼음 Ih',
     frozenColorHex: '#6ec9ee',
@@ -528,6 +546,8 @@ export const MATERIALS: readonly MaterialDef[] = [
     nameEn: 'Liquid Ammonia',
     formula: 'NH₃',
     state: 'liquid',
+    boilingPointK: 239.8,
+    gasNameKo: '암모니아 증기', gasColorHex: '#dfd0fa', gasOpacity: 0.48,
     freezingPointK: 195.4,
     frozenNameKo: '암모니아 얼음',
     frozenColorHex: '#c4b5f5',
@@ -547,6 +567,8 @@ export const MATERIALS: readonly MaterialDef[] = [
     nameEn: 'Liquid Methane',
     formula: 'CH₄',
     state: 'liquid',
+    boilingPointK: 111.7,
+    gasNameKo: '메탄 가스', gasColorHex: '#7ee8d8', gasOpacity: 0.48,
     freezingPointK: 90.7,
     frozenNameKo: '메탄 얼음',
     frozenColorHex: '#c4b5f5',
@@ -566,6 +588,7 @@ export const MATERIALS: readonly MaterialDef[] = [
     nameEn: 'Liquid Metallic Hydrogen',
     formula: 'H (metallic)',
     state: 'liquid',
+    boilingPointK: null,
     freezingPointK: 45,
     frozenNameKo: '금속 수소 결정',
     frozenColorHex: '#e6eefc',
@@ -589,6 +612,7 @@ export const MATERIALS: readonly MaterialDef[] = [
     nameEn: 'Carbon Dioxide Jet',
     formula: 'CO₂',
     state: 'gas',
+    boilingPointK: null,
     freezingPointK: 194.7,
     frozenNameKo: '드라이아이스',
     frozenColorHex: '#f4f7fb',
@@ -608,6 +632,8 @@ export const MATERIALS: readonly MaterialDef[] = [
     nameEn: 'Nitrogen-Oxygen Air',
     formula: 'N₂/O₂',
     state: 'gas',
+    boilingPointK: 77.4,
+    liquidNameKo: '액화 공기', liquidColorHex: '#7cc4f5', liquidOpacity: 0.68,
     freezingPointK: 63,
     frozenNameKo: '질소 얼음',
     frozenColorHex: '#c4b5f5',
@@ -627,6 +653,8 @@ export const MATERIALS: readonly MaterialDef[] = [
     nameEn: 'Hydrogen-Helium Envelope',
     formula: 'H₂/He',
     state: 'gas',
+    boilingPointK: 20.3,
+    liquidNameKo: '액체 수소-헬륨', liquidColorHex: '#e6a868', liquidOpacity: 0.74,
     freezingPointK: 14,
     frozenNameKo: '고체 수소',
     frozenColorHex: '#e8d0ba',
@@ -646,6 +674,7 @@ export const MATERIALS: readonly MaterialDef[] = [
     nameEn: 'Interstellar Nebula Gas',
     formula: 'H₂ + CO + dust',
     state: 'gas',
+    boilingPointK: null,
     freezingPointK: 10,
     frozenNameKo: '성간 서리',
     frozenColorHex: '#e8d0ba',
@@ -667,6 +696,7 @@ export const MATERIALS: readonly MaterialDef[] = [
     nameEn: 'Dark Matter Filament',
     formula: 'χ (WIMP?)',
     state: 'gas',
+    boilingPointK: null,
     freezingPointK: 0.01,
     frozenNameKo: '암흑 결정',
     frozenColorHex: '#7b6cff',
@@ -691,6 +721,7 @@ export const MATERIALS: readonly MaterialDef[] = [
     nameEn: 'Stellar Photosphere Plasma',
     formula: 'H⁺/e⁻',
     state: 'plasma',
+    boilingPointK: null,
     freezingPointK: 48,
     frozenNameKo: '항성 유리',
     frozenColorHex: '#5577cc',
@@ -712,6 +743,7 @@ export const MATERIALS: readonly MaterialDef[] = [
     nameEn: 'Fusion Core Plasma',
     formula: '⁴He²⁺ + H⁺ (p-p chain)',
     state: 'plasma',
+    boilingPointK: null,
     freezingPointK: 24,
     frozenNameKo: '축퇴 헬륨 잉곳',
     frozenColorHex: '#ffffff',
@@ -733,6 +765,7 @@ export const MATERIALS: readonly MaterialDef[] = [
     nameEn: 'Star Cluster',
     formula: '10⁴~10⁶ ★',
     state: 'plasma',
+    boilingPointK: null,
     freezingPointK: 48,
     frozenNameKo: '성단 결정괴',
     frozenColorHex: '#eaf6ff',
@@ -754,6 +787,7 @@ export const MATERIALS: readonly MaterialDef[] = [
     nameEn: 'Event Horizon',
     formula: 'r = 2GM/c²',
     state: 'plasma',
+    boilingPointK: null,
     freezingPointK: 0.01,
     frozenNameKo: '호킹 동결 특이점',
     frozenColorHex: '#2a1b4d',
@@ -874,6 +908,8 @@ export const MATERIALS: readonly MaterialDef[] = [
     nameEn: 'Molten Sulfur',
     formula: 'S₈ (액체)',
     state: 'liquid',
+    boilingPointK: 717.8,
+    gasNameKo: '유황 증기', gasColorHex: '#f5c96b', gasOpacity: 0.50,
     freezingPointK: 388,
     frozenNameKo: '결정 유황',
     frozenColorHex: '#f5dc52',
@@ -885,7 +921,7 @@ export const MATERIALS: readonly MaterialDef[] = [
     opacity: 0.78,
     category: 'volatile',
     triviaKo:
-      '이오 같은 화산 위성 표면을 핏빛과 주황빛으로 물들이며 흐르는 끓는 유황 바다. 어는점이 388 K로 높아 조금만 식혀도 샛노란 유황 결정으로 굳어 곡괭이로 떼어 낼 수 있다.',
+      '이오 같은 화산 위성 표면을 핏빛과 주황빛으로 물들이며 흐르는 용융 유황 바다. 717.8 K를 넘기면 유황 증기로 기화하지만, 어는점이 388 K로 높아 조금만 식혀도 샛노란 유황 결정으로 굳어 곡괭이로 떼어 낼 수 있다.',
   },
   {
     id: 'superfluid_helium',
@@ -893,6 +929,8 @@ export const MATERIALS: readonly MaterialDef[] = [
     nameEn: 'Superfluid Helium',
     formula: '⁴He (He-II)',
     state: 'liquid',
+    boilingPointK: 4.22,
+    gasNameKo: '헬륨 가스', gasColorHex: '#ccebff', gasOpacity: 0.45,
     freezingPointK: 2.17,
     frozenNameKo: '고체 헬륨',
     frozenColorHex: '#d9f2ff',
@@ -951,6 +989,7 @@ export const MATERIALS: readonly MaterialDef[] = [
   {
     id: 'icm_plasma', nameKo: '은하단 내 플라스마', nameEn: 'Intracluster Plasma',
     formula: 'H⁺ + He²⁺', state: 'plasma', category: 'plasma',
+    boilingPointK: null,
     freezingPointK: 12, frozenNameKo: '은하단 서리', frozenColorHex: '#9fcfff',
     durability: 380, frozenDurability: 180, densityGcm3: 1e-26, basePrice: 38,
     colorHex: '#ed79a6', opacity: 0.7,
@@ -975,6 +1014,7 @@ export const MATERIALS: readonly MaterialDef[] = [
   {
     id: 'cosmic_web_strand', nameKo: '우주 그물 가닥', nameEn: 'Cosmic Web Strand',
     formula: 'H⁺ · He²⁺', state: 'plasma', category: 'plasma',
+    boilingPointK: null,
     freezingPointK: 4, frozenNameKo: '그물 서리', frozenColorHex: '#c7bffa',
     durability: 850, frozenDurability: 420, densityGcm3: 1e-29, basePrice: 115,
     colorHex: '#a88dea', opacity: 0.7,
@@ -983,6 +1023,7 @@ export const MATERIALS: readonly MaterialDef[] = [
   {
     id: 'axion_mist', nameKo: '액시온 안개', nameEn: 'Axion Mist',
     formula: 'a', state: 'gas', category: 'volatile',
+    boilingPointK: null,
     freezingPointK: 0.005, frozenNameKo: '액시온 성에', frozenColorHex: '#cad2ff',
     durability: 1100, frozenDurability: 520, densityGcm3: 1e-25, basePrice: 150,
     colorHex: '#8178c8', opacity: 0.7, requiresFreeze: true,
@@ -999,6 +1040,7 @@ export const MATERIALS: readonly MaterialDef[] = [
   {
     id: 'higgs_condensate', nameKo: '힉스 응축액', nameEn: 'Higgs Condensate',
     formula: 'Φ', state: 'liquid', category: 'exotic',
+    boilingPointK: null,
     freezingPointK: 0.0005, frozenNameKo: '힉스 응축 결정', frozenColorHex: '#fde2f9',
     durability: 2600, frozenDurability: 1100, densityGcm3: 6, basePrice: 340,
     colorHex: '#db9ee0', opacity: 0.7, requiresFreeze: true,
@@ -1023,6 +1065,7 @@ export const MATERIALS: readonly MaterialDef[] = [
   {
     id: 'chronon_lattice', nameKo: '시간자 격자', nameEn: 'Chronon Lattice',
     formula: 'Δt', state: 'gas', category: 'ice',
+    boilingPointK: null,
     freezingPointK: 0.00015, frozenNameKo: '시간자 얼음', frozenColorHex: '#cbfff6',
     durability: 5200, frozenDurability: 2200, densityGcm3: 0.1, basePrice: 680,
     colorHex: '#67cad1', opacity: 0.7, requiresFreeze: true,
@@ -1039,6 +1082,7 @@ export const MATERIALS: readonly MaterialDef[] = [
   {
     id: 'primordial_singularity', nameKo: '원시 특이점', nameEn: 'Primordial Singularity',
     formula: 't₀', state: 'plasma', category: 'exotic',
+    boilingPointK: null,
     freezingPointK: 0.00005, frozenNameKo: '기원 결정', frozenColorHex: '#f4d3ff',
     durability: 9500, frozenDurability: 4000, densityGcm3: 100000000000000000000, basePrice: 1500,
     colorHex: '#66418c', opacity: 0.7, requiresFreeze: true,
@@ -1052,6 +1096,15 @@ export const MATERIAL_BY_ID: Readonly<Record<MaterialId, MaterialDef>> = Object.
 
 export function getMaterial(id: MaterialId): MaterialDef {
   return MATERIAL_BY_ID[id];
+}
+
+export function phaseColorHex(m: MaterialDef, phase: MaterialState, palette?: {
+  colorHex?: string; frozenColorHex?: string;
+}): string {
+  if (phase === 'solid' && m.state !== 'solid') return palette?.frozenColorHex ?? m.frozenColorHex ?? m.colorHex;
+  if (phase === 'liquid' && m.liquidColorHex) return m.liquidColorHex;
+  if (phase === 'gas' && m.gasColorHex) return m.gasColorHex;
+  return palette?.colorHex ?? m.colorHex;
 }
 
 export function isFluid(m: MaterialDef): boolean {

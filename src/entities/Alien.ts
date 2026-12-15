@@ -4,19 +4,30 @@ import { baySlots } from '../core/GameState.ts';
 import { source, swing } from '../tools/actions/mining.ts';
 import {
   continueStep,
+  cubeSupport,
+  direction,
   distance,
   findBestReachableTarget,
   findReachableTarget,
   isAdjacent26,
   isExposed,
+  nearestStandable,
   land,
   minable,
+  offset,
   stepTo,
 } from '../world/Surface.ts';
 import type { SettleState } from '../world/Surface.ts';
 import type { Site } from '../world/Site.ts';
 import { applyDamage } from '../world/damage.ts';
 import type { EntityBase, EntitySystem } from './EntitySystem.ts';
+import {
+  collectMiningClaims,
+  pickMiningTarget,
+  pickRemoteMiningTarget,
+  pickScoredMiningTarget,
+  SPREAD_RECHECK_SEC,
+} from './MiningSpread.ts';
 
 export interface Alien extends EntityBase, AlienComfortRange {
   thermalStressSec: number;
@@ -45,8 +56,10 @@ export interface Alien extends EntityBase, AlienComfortRange {
   path: number[];
   pathRev: number;
   noTargetRev: number;
+  spreadRev: number;
+  spreadCheckAt: number;
   home: { x: number; y: number; z: number };
-  next: Partial<Record<AlienBehavior['kind'] | 'frenzy' | 'nibble' | 'wander' | 'flee' | 'poop' | 'thermalSay', number>>;
+  next: Partial<Record<AlienBehavior['kind'] | 'frenzy' | 'nibble' | 'wander' | 'flee' | 'coldFlee' | 'poop' | 'thermalSay', number>>;
 }
 export function traitsOf(s: AlienSpecies) {
   return [getAlienTrait(s.primary), ...(s.secondary ? [getAlienTrait(s.secondary)] : [])];
@@ -86,6 +99,15 @@ export function disasterResponse(e: Alien, stage: 0 | 1 | 2) {
   return response;
 }
 
+function standingTempAt(site: Site, index: number) {
+  const p = site.grid.worldOf(index), u = direction(site.gravityCenterAt(p), p);
+  return site.thermal.effectiveTempAtPos(offset(p, u, cubeSupport(u)));
+}
+
+function shouldAvoidCold(site: Site, e: Alien) {
+  return e.origin !== 'deployed' && !e.thermalExemptCold && site.tempK >= e.acclMinK;
+}
+
 function stress(sys: EntitySystem, e: Alien, dt: number) {
   const { site } = sys;
   const temp = site.thermal.effectiveTempAtPos(e.pos);
@@ -109,7 +131,19 @@ function stress(sys: EntitySystem, e: Alien, dt: number) {
     if (dome) {
       if (previous !== 'cold') e.fleeTarget = -1;
       e.fleeFrom = { ...dome };
-      e.fleeUntil = Math.max(e.fleeUntil, site.elapsedSec + 0.5);
+      const coldUntil = site.elapsedSec + 0.5;
+      if (coldUntil >= e.fleeUntil) e.next.coldFlee = coldUntil;
+      e.fleeUntil = Math.max(e.fleeUntil, coldUntil);
+    }
+  } else if (e.thermalState === 'ok' && e.next.coldFlee !== undefined) {
+    if (e.fleeUntil > site.elapsedSec && e.fleeUntil <= e.next.coldFlee + 1e-6) {
+      // Finish the current step and leave longer injury or disturbance timers intact.
+      e.fleeUntil = site.elapsedSec;
+      e.fleeTarget = -1;
+      e.path.length = 0;
+      delete e.next.coldFlee;
+    } else if (e.next.coldFlee <= site.elapsedSec) {
+      delete e.next.coldFlee;
     }
   }
   return false;
@@ -125,12 +159,13 @@ export function ignite(sys: EntitySystem, e: Alien, depth: number) {
   }
   return true;
 }
-function pathValid(site: Site, e: Alien) {
+function pathValid(site: Site, e: Alien, passable?: (index: number) => boolean) {
   const g = site.grid;
   if (e.supportIndex < 0 || e.path.length === 0 || !isAdjacent26(g, e.supportIndex, e.path[0])) return false;
   if (e.pathRev !== g.revision && !e.path.every((idx) => isExposed(site, idx))) return false;
   e.pathRev = g.revision;
-  return true;
+  // A new aura can chill an already solid path without changing the grid revision.
+  return !passable || e.path.every(passable);
 }
 function stepAlong(
   site: Site,
@@ -159,15 +194,19 @@ function stepAlong(
   e.movement = 0;
   return false;
 }
-function perchIfStranded(site: Site, e: Alien, moveSpeed: number, dt: number) {
+function perchIfStranded(site: Site, e: Alien, moveSpeed: number, dt: number, coldPass?: (i: number) => boolean) {
   if (e.supportIndex >= 0 || e.stepTarget >= 0) return;
-  const perch = site.grid.nearestExposed(e.pos, () => true, site.grid.size * 2);
+  let perch = coldPass ? nearestStandable(site, e.pos, coldPass, site.grid.size * 2) : -1;
+  if (perch < 0) perch = nearestStandable(site, e.pos, () => true, site.grid.size * 2);
   if (perch >= 0) stepTo(site, e, perch, moveSpeed, dt, true);
 }
-function preyCandidates(sys: EntitySystem, e: Alien, b: Extract<AlienBehavior, { kind: 'hunter' }>) {
+const EAT_REACH = 1.6;
+function preyCandidates(sys: EntitySystem, e: Alien, b: Extract<AlienBehavior, { kind: 'hunter' }>, coldPass?: (i: number) => boolean) {
   return sys
     .aliensInSphere(e.pos, b.senseRadius * disasterResponse(e, sys.site.disasterStage()).sense)
     .filter((a) => !behavior(a, 'hunter') && !a.swellUntil)
+    .filter((a) => !coldPass || distance(e.pos, a.pos) <= EAT_REACH ||
+      (sys.site.thermal.effectiveTempAtPos(a.pos) >= e.acclMinK && (a.supportIndex < 0 || coldPass(a.supportIndex))))
     .sort((a, c) => distance(e.pos, a.pos) - distance(e.pos, c.pos));
 }
 function hunt(
@@ -180,12 +219,14 @@ function hunt(
   eff: number,
   canMove: boolean,
   stepState: 'stepping' | 'arrived' | 'idle',
+  coldPass?: (i: number) => boolean,
 ) {
   const { site } = sys,
     g = site.grid,
     t = site.elapsedSec;
   const prey = candidates[0];
-  if (prey && distance(e.pos, prey.pos) <= 1.6) {
+  let hunting = !!prey;
+  if (prey && distance(e.pos, prey.pos) <= EAT_REACH) {
     if (e.prey !== prey.id) {
       e.prey = prey.id;
       e.eatSince = t;
@@ -202,10 +243,12 @@ function hunt(
   } else {
     e.prey = -1;
     if (prey && canMove && stepState !== 'stepping') {
-      const destOf = (a: Alien) =>
-        a.supportIndex >= 0 && g.isSolidSupport(a.supportIndex)
+      const destOf = (a: Alien) => {
+        const d = isExposed(site, a.supportIndex)
           ? a.supportIndex
-          : g.nearestExposed(a.pos, () => true, g.size * 2);
+          : nearestStandable(site, a.pos, () => true, g.size * 2);
+        return d >= 0 && coldPass && !coldPass(d) ? -1 : d;
+      };
       if (stepState === 'idle') {
         const preyDests = new Set<number>();
         for (const a of candidates) {
@@ -213,23 +256,25 @@ function hunt(
           if (d >= 0) preyDests.add(d);
         }
         if (e.supportIndex >= 0) {
-          if (!(e.target >= 0 && preyDests.has(e.target) && (e.supportIndex === e.target || pathValid(site, e)))) {
+          if (!(e.target >= 0 && preyDests.has(e.target) && (e.supportIndex === e.target || pathValid(site, e, coldPass)))) {
             e.path.length = 0;
-            const reachable = findReachableTarget(site, e.supportIndex, (i) => preyDests.has(i));
+            const reachable = findReachableTarget(site, e.supportIndex, (i) => preyDests.has(i), Infinity, coldPass);
             if (reachable) {
               e.target = reachable.target;
               e.path = reachable.steps;
               e.pathRev = g.revision;
             } else {
-              e.target = destOf(prey);
+              // Grounded natives must not boost across a cold barrier to pursue prey.
+              e.target = coldPass ? -1 : destOf(prey);
             }
           }
         } else {
           e.path.length = 0;
           e.target = destOf(prey);
         }
+        if (coldPass && e.target < 0) hunting = false;
       }
-      stepAlong(site, e, moveSpeed, dt, stepState, true);
+      if (hunting) stepAlong(site, e, moveSpeed, dt, stepState, true);
     }
   }
   if (t < e.frenzyUntil && t >= (e.next.frenzy ?? 0)) {
@@ -239,7 +284,7 @@ function hunt(
     e.next.frenzy = t + b.frenzyIntervalSec;
     e.lastSwing = t;
   }
-  return !!prey;
+  return hunting;
 }
 export function blink(sys: EntitySystem, e: Alien) {
   const b = behavior(e, 'quantum');
@@ -250,7 +295,9 @@ export function blink(sys: EntitySystem, e: Alien) {
     if (d > 1 && i !== e.supportIndex && isExposed(sys.site, i)) choices.push(i);
   });
   if (choices.length) {
-    land(sys.site, e, choices[Math.floor(sys.rng() * choices.length)]);
+    const warm = shouldAvoidCold(sys.site, e) ? choices.filter(i => standingTempAt(sys.site, i) >= e.acclMinK) : choices;
+    const destinations = warm.length ? warm : choices;
+    land(sys.site, e, destinations[Math.floor(sys.rng() * destinations.length)]);
     e.path.length = 0;
   }
   e.next.quantum = sys.site.elapsedSec + b.blinkIntervalSec;
@@ -312,23 +359,29 @@ export function updateAlien(
     e.path.length = 0;
     e.movement = 0;
   }
+  const avoidCold = shouldAvoidCold(site, e);
+  const warm = (i: number) => standingTempAt(site, i) >= e.acclMinK;
+  const coldPass = avoidCold ? warm : undefined;
   if (t < e.fleeUntil) {
     if (canMove) {
       const fleeSpeed = e.speed * 1.65;
       const stepState = continueStep(site, e, fleeSpeed, dt);
       if (stepState === 'idle') {
+        const cold = e.thermalState === 'cold' && avoidCold;
+        const fleeScore = (i: number) =>
+          distance(g.worldOf(i), e.fleeFrom) + sys.rng() * 0.45 + (avoidCold && warm(i) ? 100 : 0);
         const pickRemoteFlee = () => {
           let best = -1,
             bestDist = -1;
           g.forEachInSphere(e.pos.x, e.pos.y, e.pos.z, 6.5, (i) => {
             if (!isExposed(site, i) || i === e.supportIndex || i === e.lastSupport) return;
-            const d = distance(g.worldOf(i), e.fleeFrom) + sys.rng() * 0.45;
+            const d = fleeScore(i);
             if (d > bestDist) {
               bestDist = d;
               best = i;
             }
           });
-          return best >= 0 ? best : g.nearestExposed(e.pos, () => true, g.size * 2);
+          return best >= 0 ? best : nearestStandable(site, e.pos, () => true, g.size * 2);
         };
         if (e.supportIndex < 0) {
           e.path.length = 0;
@@ -339,21 +392,24 @@ export function updateAlien(
           e.supportIndex === e.fleeTarget ||
           !isExposed(site, e.fleeTarget) ||
           t >= (e.next.flee ?? 0) ||
-          !pathValid(site, e)
+          !pathValid(site, e, cold ? undefined : coldPass)
         ) {
           e.path.length = 0;
-          const reachable = findBestReachableTarget(
-            site,
-            e.supportIndex,
-            (i) => (i !== e.supportIndex && i !== e.lastSupport ? distance(g.worldOf(i), e.fleeFrom) + sys.rng() * 0.45 : -Infinity),
-            6.5,
-          );
+          // A frozen shell can be disconnected from the warm surface below it.
+          // Seek a real exit before scoring distance along the rim of the dome.
+          const warmExit = (i: number) => i !== e.supportIndex && warm(i);
+          const score = (i: number) => i !== e.supportIndex && i !== e.lastSupport ? fleeScore(i) : -Infinity;
+          const reachable = cold
+            ? findReachableTarget(site, e.supportIndex, warmExit, 12)
+            : findBestReachableTarget(site, e.supportIndex, score, 6.5, coldPass) ??
+              (coldPass ? findBestReachableTarget(site, e.supportIndex, score, 6.5) : null);
           if (reachable) {
             e.fleeTarget = e.target = reachable.target;
             e.path = reachable.steps;
             e.pathRev = g.revision;
           } else {
-            e.fleeTarget = e.target = pickRemoteFlee();
+            const exit = cold ? nearestStandable(site, e.pos, warmExit, 12) : -1;
+            e.fleeTarget = e.target = exit >= 0 ? exit : pickRemoteFlee();
           }
           e.next.flee = t + 0.7;
         }
@@ -367,7 +423,7 @@ export function updateAlien(
   }
 
   const hunter = behavior(e, 'hunter');
-  const candidates = hunter ? preyCandidates(sys, e, hunter) : [];
+  const candidates = hunter ? preyCandidates(sys, e, hunter, coldPass) : [];
   const huntSpeed = hunter ? e.speed * (1 + Math.min(e.meals, hunter.maxMeals) * hunter.speedPerMeal) : e.speed;
   const activelyMining =
     (!!behavior(e, 'miner') && deployed) ||
@@ -395,10 +451,16 @@ export function updateAlien(
     stepState = continueStep(site, e, candidates.length ? huntSpeed : e.speed, dt);
   }
 
-  const hunting = !!hunter && hunt(sys, e, hunter, candidates, huntSpeed, dt, eff, canMove, stepState);
+  const hunting = !!hunter && hunt(sys, e, hunter, candidates, huntSpeed, dt, eff, canMove, stepState, coldPass);
   const stepping = !canMove || stepState === 'stepping';
   let moved = stepping || hunting;
   let working = false;
+  let claims: ReturnType<typeof collectMiningClaims> | undefined;
+  const getClaims = () => (claims ??= collectMiningClaims(sys, e));
+  const deferSpreadCheck = () => {
+    e.spreadRev = g.topologyRevision;
+    e.spreadCheckAt = t + SPREAD_RECHECK_SEC;
+  };
 
   for (const trait of e.traits) {
     const b = trait.behavior;
@@ -450,49 +512,82 @@ export function updateAlien(
       let strikeIdx = -1;
       if (!moved) {
         moved = true;
-        if (e.supportIndex >= 0 && minable(site, e.supportIndex)) {
-          e.target = e.supportIndex;
-          e.path.length = 0;
-          e.noTargetRev = -1;
-          e.movement = 0;
-          ready = true;
+        const supportMinable = e.supportIndex >= 0 && minable(site, e.supportIndex);
+        const targetValid = e.target >= 0 && minable(site, e.target) && isExposed(site, e.target);
+        const spreadDue = e.spreadRev !== g.topologyRevision || t >= e.spreadCheckAt;
+        const hasWalkPath =
+          e.supportIndex >= 0 && e.target !== e.supportIndex && targetValid && pathValid(site, e);
+        const keepWalkPath = hasWalkPath && (!spreadDue || getClaims().count(e.target) === 0);
+
+        if (supportMinable && !keepWalkPath) {
+          if (!spreadDue || getClaims().count(e.supportIndex) === 0) {
+            if (spreadDue) deferSpreadCheck();
+            e.target = e.supportIndex;
+            e.path.length = 0;
+            e.noTargetRev = -1;
+            e.movement = 0;
+            ready = true;
+          } else if (stepState === 'idle') {
+            const spread = pickMiningTarget(site, e.supportIndex, (i) => minable(site, i), getClaims());
+            if (spread && spread.target !== e.supportIndex) {
+              e.target = spread.target;
+              e.path = spread.steps;
+              e.pathRev = g.revision;
+              e.noTargetRev = -1;
+              deferSpreadCheck();
+              ready = stepAlong(site, e, e.speed, dt, stepState, false);
+            } else {
+              deferSpreadCheck();
+              e.target = e.supportIndex;
+              e.path.length = 0;
+              e.noTargetRev = -1;
+              e.movement = 0;
+              ready = true;
+            }
+          }
         } else if (stepState === 'idle') {
-          const targetValid = e.target >= 0 && minable(site, e.target) && isExposed(site, e.target);
           if (e.supportIndex >= 0) {
-            if (!targetValid || !pathValid(site, e)) {
+            if (keepWalkPath) {
+              if (spreadDue) deferSpreadCheck();
+            } else {
               e.path.length = 0;
               e.target = -1;
               if (e.noTargetRev !== g.revision) {
-                const reachable = findReachableTarget(site, e.supportIndex, (i) => minable(site, i));
+                const reachable = pickMiningTarget(site, e.supportIndex, (i) => minable(site, i), getClaims());
                 if (reachable) {
                   e.target = reachable.target;
                   e.path = reachable.steps;
                   e.pathRev = g.revision;
                   e.noTargetRev = -1;
+                  deferSpreadCheck();
                 } else {
-                  const remote = g.nearestExposed(e.pos, (i) => minable(site, i), g.size * 2);
+                  const remote = pickRemoteMiningTarget(site, e.pos, (i) => minable(site, i), getClaims());
                   if (remote >= 0) {
                     e.target = remote;
                     e.noTargetRev = -1;
+                    deferSpreadCheck();
                   } else {
                     e.noTargetRev = g.revision;
                   }
                 }
               }
             }
-          } else if (!targetValid) {
+          } else if (!targetValid || (spreadDue && getClaims().count(e.target) > 0)) {
             e.path.length = 0;
             e.target = -1;
             if (e.noTargetRev !== g.revision) {
-              const remote = g.nearestExposed(e.pos, (i) => minable(site, i), g.size * 2);
+              const remote = pickRemoteMiningTarget(site, e.pos, (i) => minable(site, i), getClaims());
               if (remote >= 0) {
                 e.target = remote;
                 e.noTargetRev = -1;
+                deferSpreadCheck();
               } else {
                 e.noTargetRev = g.revision;
                 perchIfStranded(site, e, e.speed, dt);
               }
             }
+          } else if (spreadDue) {
+            deferSpreadCheck();
           }
           ready = stepAlong(site, e, e.speed, dt, stepState, true);
         }
@@ -517,7 +612,8 @@ export function updateAlien(
           mat.id !== 'coprolite_slag' &&
           ['silicate', 'metal', 'carbon'].includes(mat.category) &&
           (i === e.supportIndex || isExposed(site, i)) &&
-          minable(site, i)
+          minable(site, i) &&
+          (!avoidCold || warm(i))
         );
       };
       let ready = false;
@@ -526,40 +622,52 @@ export function updateAlien(
         moved = true;
         if (stepState === 'idle') {
           const targetOk = e.target >= 0 && isRockFood(e.target);
+          const spreadDue = e.spreadRev !== g.topologyRevision || t >= e.spreadCheckAt;
           const needReplan =
             t >= (e.next.rock_eater ?? 0) ||
             !targetOk ||
-            (e.supportIndex >= 0 && e.supportIndex !== e.target && !pathValid(site, e));
+            (spreadDue && getClaims().count(e.target) > 0) ||
+            (e.supportIndex >= 0 && e.supportIndex !== e.target && !pathValid(site, e, coldPass));
           if (needReplan) {
+            const prevTarget = e.target;
             e.path.length = 0;
             e.target = -1;
             if (e.noTargetRev !== g.revision) {
+              const claims = getClaims();
               const reachable =
                 e.supportIndex >= 0
-                  ? (findBestReachableTarget(
+                  ? pickScoredMiningTarget(
                       site,
                       e.supportIndex,
-                      (i) => (isRockFood(i) ? getVoxelMaxHp(g.materialDef(i)!, true, site.hpScale) : -Infinity),
+                      isRockFood,
+                      (i) => getVoxelMaxHp(g.materialDef(i)!, true, site.hpScale),
                       b.seekRadius,
-                    ) ?? findReachableTarget(site, e.supportIndex, isRockFood))
+                      claims,
+                      prevTarget,
+                      coldPass,
+                    )
                   : null;
               if (reachable) {
                 e.target = reachable.target;
                 e.path = reachable.steps;
                 e.pathRev = g.revision;
                 e.noTargetRev = -1;
+                deferSpreadCheck();
               } else {
-                const remote = g.nearestExposed(e.pos, isRockFood, g.size * 2);
+                const remote = !avoidCold || e.supportIndex < 0 ? pickRemoteMiningTarget(site, e.pos, isRockFood, claims) : -1;
                 if (remote >= 0) {
                   e.target = remote;
                   e.noTargetRev = -1;
+                  deferSpreadCheck();
                 } else {
                   e.noTargetRev = g.revision;
-                  perchIfStranded(site, e, e.speed, dt);
+                  perchIfStranded(site, e, e.speed, dt, coldPass);
                 }
               }
             }
             e.next.rock_eater = t + b.biteIntervalSec / speed;
+          } else if (spreadDue) {
+            deferSpreadCheck();
           }
         }
         ready = stepAlong(site, e, e.speed, dt, stepState === 'arrived' ? 'arrived' : 'idle', true);
@@ -616,43 +724,53 @@ export function updateAlien(
         moved = true;
         if (stepState === 'idle') {
           const targetOk = e.target >= 0 && isMeltFood(e.target);
+          const spreadDue = e.spreadRev !== g.topologyRevision || t >= e.spreadCheckAt;
           const needReplan =
             t >= (e.next.melter ?? 0) ||
             !targetOk ||
+            (spreadDue && getClaims().count(e.target) > 0) ||
             (e.supportIndex >= 0 && e.supportIndex !== e.target && !pathValid(site, e));
           if (needReplan) {
+            const prevTarget = e.target;
             e.path.length = 0;
             e.target = -1;
             if (e.noTargetRev !== g.revision) {
+              const claims = getClaims();
               const reachable =
                 e.supportIndex >= 0
-                  ? (findBestReachableTarget(
+                  ? pickScoredMiningTarget(
                       site,
                       e.supportIndex,
+                      isMeltFood,
                       (i) => {
                         const mat = g.materialDef(i);
-                        if (!mat || !isMeltFood(i)) return -Infinity;
-                        return (mat.id === 'coprolite_slag' ? 1e6 : 0) + getVoxelMaxHp(mat, true, site.hpScale);
+                        return mat ? (mat.id === 'coprolite_slag' ? 1e6 : 0) + getVoxelMaxHp(mat, true, site.hpScale) : -Infinity;
                       },
                       6,
-                    ) ?? findReachableTarget(site, e.supportIndex, isMeltFood))
+                      claims,
+                      prevTarget,
+                    )
                   : null;
               if (reachable) {
                 e.target = reachable.target;
                 e.path = reachable.steps;
                 e.pathRev = g.revision;
                 e.noTargetRev = -1;
+                deferSpreadCheck();
               } else {
-                const remote = g.nearestExposed(e.pos, isMeltFood, g.size * 2);
+                const remote = pickRemoteMiningTarget(site, e.pos, isMeltFood, claims);
                 if (remote >= 0) {
                   e.target = remote;
                   e.noTargetRev = -1;
+                  deferSpreadCheck();
                 } else {
                   e.noTargetRev = g.revision;
                   perchIfStranded(site, e, e.speed, dt);
                 }
               }
             }
+          } else if (spreadDue) {
+            deferSpreadCheck();
           }
         }
         ready = stepAlong(site, e, e.speed, dt, stepState === 'arrived' ? 'arrived' : 'idle', true);
@@ -698,40 +816,63 @@ export function updateAlien(
       if (e.supportIndex < 0) {
         e.path.length = 0;
         e.target = -1;
-        perchIfStranded(site, e, e.speed, dt);
+        perchIfStranded(site, e, e.speed, dt, coldPass);
       } else {
-        if (
+        const passiveMiner = deployed && (!!behavior(e, 'leech') || !!behavior(e, 'thumper'));
+        const wanderSpreadDue = passiveMiner && (e.spreadRev !== g.topologyRevision || t >= e.spreadCheckAt);
+        const supportClaims =
+          wanderSpreadDue && (e.target < 0 || e.target === e.supportIndex) ? getClaims().count(e.supportIndex) : 0;
+        const crowdedHere = supportClaims > 0;
+        const normalReplan =
           t >= (e.next.wander ?? 0) ||
           !isExposed(site, e.target) ||
-          (e.supportIndex !== e.target && !pathValid(site, e))
-        ) {
+          (e.supportIndex !== e.target && !pathValid(site, e, coldPass));
+        const forcedSpread = crowdedHere && !normalReplan;
+        if (normalReplan || crowdedHere) {
+          const wanderClaims = passiveMiner ? getClaims() : null;
           const miner = behavior(e, 'miner');
           const city = stage === 1 && miner && g.countMaterial('city_block')
-            ? findReachableTarget(site, e.supportIndex, i => g.materialDef(i)?.id === 'city_block') : null;
+            ? findReachableTarget(site, e.supportIndex, i => g.materialDef(i)?.id === 'city_block' && (!avoidCold || warm(i)), Infinity, coldPass) : null;
           const homeOk = (i: number) =>
             stage > 0 || !miner || !site.meta.hasCities || distance(e.home, g.worldOf(i)) <= miner.homeWanderRadius;
+          const wanderScore = (i: number) => {
+            if (!wanderClaims || wanderClaims.size === 0) return sys.rng();
+            const c = wanderClaims.count(i);
+            if (forcedSpread && c >= supportClaims) return -Infinity;
+            const bonus = c === 0 ? (wanderClaims.isWellSpaced(i) ? 2 : 1) : -c;
+            return bonus + sys.rng();
+          };
           const picked = (city?.steps.length ? city : null) ??
             findBestReachableTarget(
               site,
               e.supportIndex,
-              (i) => (i !== e.supportIndex && i !== e.lastSupport && homeOk(i) ? sys.rng() : -Infinity),
+              (i) => (i !== e.supportIndex && i !== e.lastSupport && homeOk(i) && (!avoidCold || warm(i)) ? wanderScore(i) : -Infinity),
               stage === 2 && civilian(e) ? Infinity : 3.2,
+              coldPass,
             ) ??
             findBestReachableTarget(
               site,
               e.supportIndex,
-              (i) => (i !== e.supportIndex && homeOk(i) ? sys.rng() : -Infinity),
+              (i) => (i !== e.supportIndex && homeOk(i) && (!avoidCold || warm(i)) ? wanderScore(i) : -Infinity),
               2,
+              coldPass,
             );
           if (picked) {
             e.target = picked.target;
             e.path = picked.steps;
             e.pathRev = g.revision;
+            if (passiveMiner) deferSpreadCheck();
+            e.next.wander = t + (e.thermalState === 'heat' ? 0.35 + sys.rng() * 0.6 : 2 + sys.rng() * 3);
+          } else if (forcedSpread) {
+            deferSpreadCheck();
           } else {
             e.target = -1;
             e.path.length = 0;
+            if (passiveMiner) deferSpreadCheck();
+            e.next.wander = t + (e.thermalState === 'heat' ? 0.35 + sys.rng() * 0.6 : 2 + sys.rng() * 3);
           }
-          e.next.wander = t + (e.thermalState === 'heat' ? 0.35 + sys.rng() * 0.6 : 2 + sys.rng() * 3);
+        } else if (wanderSpreadDue) {
+          deferSpreadCheck();
         }
         stepAlong(site, e, e.speed, dt, stepState, false);
       }

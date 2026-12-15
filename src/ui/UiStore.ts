@@ -8,7 +8,7 @@ import {
   getPriceIndexForLicense,
   getToolStat,
   getToolUsageCost,
-  getVoxelMaxHp,
+  getVoxelMaxHp, phaseColorHex,
   speciesStackKey,
   TOOLS,
   UI_TEXT,
@@ -17,7 +17,6 @@ import type { CelestialBodyTemplate, MaterialId } from '../data/index.ts';
 import type { Game } from '../core/Game.ts';
 import { isCoolingDevice } from '../entities/Device.ts';
 import { dying } from '../entities/Alien.ts';
-import { FLAG_FROZEN } from '../world/VoxelGrid.ts';
 
 const estimates = new WeakMap<CelestialBodyTemplate, ReturnType<typeof estimateBody>>();
 export function bodyEstimate(template: CelestialBodyTemplate) {
@@ -38,7 +37,6 @@ export function uiSnapshot(
     rank = getLicenseLevelDef(level).rank;
   const i = game.pick?.index ?? -1,
     m = i >= 0 ? s?.grid.materialDef(i) : undefined,
-    frozen = !!(s && i >= 0 && s.grid.flags[i] & FLAG_FROZEN),
     alien = s && game.pick?.entityId !== undefined ? game.entities?.get(game.pick.entityId) : undefined;
   const deployed = alien?.kind === 'alien' && alien.origin === 'deployed';
   const traitWarnings: Record<string, string> = {
@@ -70,7 +68,7 @@ export function uiSnapshot(
           formatTemp(requireToolStat(tool, 'floorTempK', state.upgradeLevels) * s.buffs.policyStats.freezeFloorMult)
           : '반경 ' + radius + '칸 · 다음 진동 ' + remain.toFixed(1) + '초',
         hp: 0, maxHp: 0, hpRatio: 0, colorHex: selected ? '#ffd166' : getTool(tool).accentHex,
-        frozen: true, requiresFreeze: false, state: 'solid' as const,
+        frozen: true, requiresFreeze: false, state: 'solid' as const, phase: 'solid' as const,
         warningKo: !selected ? UI_TEXT.seismicHoverHint
           : cooling ? '재배치 대상 선택됨 — 새 위치 클릭으로 무료 이동 (우클릭·ESC 취소)' : UI_TEXT.seismicHoverSelectedHint,
       };
@@ -86,7 +84,7 @@ export function uiSnapshot(
           colorHex: alien.traits[0]?.colorHex ?? '#ff9ec9',
           frozen: true,
           requiresFreeze: false,
-          state: 'solid' as const,
+          state: 'solid' as const, phase: 'solid' as const,
           thermalState: alien.thermalState,
           warningKo: ['적정 온도 ' + formatTemp(alien.acclMinK) + ' ~ ' + formatTemp(alien.acclMaxK),
             alien.thermalState === 'ok' ? '안정' : (alien.thermalState === 'cold' ? '저체온' : '과열') +
@@ -110,28 +108,30 @@ export function uiSnapshot(
         }
       : s && m
         ? (() => {
-            const maxHp = getVoxelMaxHp(m, frozen, s.hpScale);
+            const phase = s.grid.phaseOf(i)!;
+            const frozen = phase === 'solid';
+            const maxHp = getVoxelMaxHp(m, phase, s.hpScale);
+            const cryo = isCoolingDevice(tools.selected) || tools.selected === 'cryo_bomb';
             const warnings: string[] = [];
             if (!frozen) {
               if (m.requiresFreeze) warnings.push(UI_TEXT.requiresFreezeWarning);
-              else if (m.state === 'gas') warnings.push(
-                (isCoolingDevice(tools.selected) || tools.selected === 'cryo_bomb')
-                ? UI_TEXT.unfrozenGasCryoReady : UI_TEXT.unfrozenGasWarning);
-              else warnings.push(m.state === 'liquid' ? UI_TEXT.unfrozenLiquidWarning : UI_TEXT.unfrozenWarning);
+              else if (phase === 'gas' && m.state === 'liquid')
+                warnings.push(cryo ? UI_TEXT.vaporizedLiquidCryoReady : UI_TEXT.vaporizedLiquidWarning);
+              else if (phase === 'gas') warnings.push(cryo ? UI_TEXT.unfrozenGasCryoReady : UI_TEXT.unfrozenGasWarning);
+              else if (phase === 'liquid' && m.state === 'gas') warnings.push(UI_TEXT.liquefiedGasWarning);
+              else warnings.push(phase === 'liquid' ? UI_TEXT.unfrozenLiquidWarning : UI_TEXT.unfrozenWarning);
             }
             const layers = s.grid.countUnfrozenGasAbove(i, s.gravityCenterAt(s.grid.worldOf(i)));
-            if (layers && (frozen || (m.state !== 'gas' && !m.requiresFreeze)))
+            if (layers > 0 && (frozen || (phase !== 'gas' && !m.requiresFreeze)))
               warnings.push(UI_TEXT.gasOverheadWarningFmt.replace('{layers}', String(layers))
                 .replace('{pct}', String(Math.round(1000 * getGasOverheadDamageMult(layers)) / 10)));
             const palette = s.template.paletteOverrides?.[m.id];
-            const colorHex =
-              (frozen && m.state !== 'solid'
-                ? (palette?.frozenColorHex ?? m.frozenColorHex)
-                : palette?.colorHex) ?? m.colorHex;
+            const colorHex = phaseColorHex(m, phase, palette);
+            const name = frozen ? m.frozenNameKo : phase === 'liquid' ? m.liquidNameKo : phase === 'gas' ? m.gasNameKo : null;
             return {
               kind: 'voxel' as const,
               targetKey: 'v:' + i,
-              nameKo: (frozen && m.frozenNameKo) || m.nameKo,
+              nameKo: name ?? m.nameKo,
               formula: m.formula,
               hp: Math.max(0, s.grid.hp[i]),
               maxHp,
@@ -140,6 +140,7 @@ export function uiSnapshot(
               frozen,
               requiresFreeze: m.requiresFreeze,
               state: m.state,
+              phase,
               warningKo: warnings.join('\n') || null,
             };
           })()
@@ -199,6 +200,7 @@ export function uiSnapshot(
           tempK: s.tempK,
           ambientTempK: s.ambientTempK,
           freezeStagesK: s.freezeStagesK,
+          phaseThresholds: s.phaseThresholds,
           modifiers: s.modifiers,
           bonusTargetSec: s.bonusTargetSec,
           freezeGuidance: s.freezeGuidance(),

@@ -126,6 +126,15 @@ function parseSavedSite(value: unknown): SavedSite | null {
           pair[1] > 0,
       )
     : [];
+  const phaseHistory: SavedSite['phaseHistory'] = [];
+  if (Array.isArray(s.phaseHistory)) {
+    for (const entry of s.phaseHistory) {
+      if (!Array.isArray(entry) || entry.length !== 3) continue;
+      const [index, phase, until] = entry;
+      if (Number.isSafeInteger(index) && index >= 0 && (phase === 'solid' || phase === 'liquid'))
+        phaseHistory.push([index, phase, positive(until)]);
+    }
+  }
   const added = Array.isArray(s.added)
     ? s.added.filter(
         (entry): entry is [number, MaterialId, number] =>
@@ -168,6 +177,7 @@ function parseSavedSite(value: unknown): SavedSite | null {
     selectedBayKey: typeof s.selectedBayKey === 'string' ? s.selectedBayKey : null,
     cleared,
     damaged,
+    ...(phaseHistory.length ? { phaseHistory } : {}),
     ...(added.length ? { added } : {}),
     entities,
   };

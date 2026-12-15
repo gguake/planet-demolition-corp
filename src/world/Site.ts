@@ -83,6 +83,7 @@ export class Site {
   readonly meta: SiteMeta;
   readonly thermal: Thermal;
   readonly freezeStagesK: number[];
+  readonly phaseThresholds: ReadonlyArray<{ tempK: number; kind: 'condense' | 'freeze' }>;
   readonly radius: number;
   readonly bus: EventBus;
   readonly account: SiteAccount;
@@ -146,6 +147,14 @@ export class Site {
         ),
       ),
     ].sort((a, b) => b - a);
+    const top = Math.max(this.initialTempK, this.ambientTempK);
+    const condensation = new Set(MATERIALS.flatMap(m =>
+      meta.compositionByMaterial[m.id] && m.boilingPointK != null && m.boilingPointK < top ? [m.boilingPointK] : [],
+    ));
+    this.phaseThresholds = [
+      ...this.freezeStagesK.map(tempK => ({ tempK, kind: 'freeze' as const })),
+      ...Array.from(condensation, tempK => ({ tempK, kind: 'condense' as const })),
+    ].sort((a, b) => b.tempK - a.tempK);
     let extent = 0;
     for (let i = 0; i < grid.material.length; i++) {
       if (!grid.material[i]) continue;
@@ -242,7 +251,7 @@ export class Site {
       if (!mat || !Number.isFinite(hp) || hp <= 0) continue;
       const maxHp = getVoxelMaxHp(mat, !!(this.grid.flags[index] & FLAG_FROZEN), this.hpScale);
       this.grid.hp[index] = Math.max(0.01, Math.min(maxHp, hp));
-      if (mat.state === 'liquid' && !mat.requiresFreeze && !(this.grid.flags[index] & FLAG_FROZEN) && hp < maxHp)
+      if (this.grid.isLiquid(index) && !mat.requiresFreeze && hp < maxHp)
         this.thermal.trackLiquid(index);
       this.grid.markChanged(index);
     }
@@ -252,7 +261,7 @@ export class Site {
       if (!mat || !Number.isFinite(hp) || hp <= 0) continue;
       const maxHp = getVoxelMaxHp(mat, !!(this.grid.flags[index] & FLAG_FROZEN), this.hpScale);
       this.grid.hp[index] = Math.max(0.01, Math.min(maxHp, hp));
-      if (mat.state === 'liquid' && !mat.requiresFreeze && !(this.grid.flags[index] & FLAG_FROZEN) && hp < maxHp)
+      if (this.grid.isLiquid(index) && !mat.requiresFreeze && hp < maxHp)
         this.thermal.trackLiquid(index);
       this.grid.markChanged(index);
     }

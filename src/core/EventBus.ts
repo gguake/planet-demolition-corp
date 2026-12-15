@@ -4,6 +4,7 @@ import type {
   LicenseLevelDef,
   MaterialCategory,
   MaterialId,
+  MaterialState,
   ReceiptStamp,
   ToolId,
 } from '../data/index.ts';
@@ -81,8 +82,9 @@ export interface GameEvents {
     units?: number;
     byToolId: ToolId | null;
     wasFrozen?: boolean;
+    phase: MaterialState;
   };
-  'voxel:frozen': { count: number; thawed: number };
+  'voxel:frozen': { count: number; thawed: number; condensed?: number; boiled?: number };
   explosion: {
     x: number;
     y: number;

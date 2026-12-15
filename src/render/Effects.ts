@@ -3,13 +3,13 @@ import {
   DYSON_HOVER_HEIGHT, BYPASS_PREVIEW_SEC,
   CRUSHER_IMPLOSION_SEC,
   formatCredits,
-  getMaterial,
+  getMaterial, phaseColorHex,
   requireToolStat,
 } from '../data/index.ts';
-import type { MaterialId, ToolId } from '../data/index.ts';
+import type { MaterialId, MaterialState, ToolId } from '../data/index.ts';
 import type { GameEvents } from '../core/EventBus.ts';
 import type { Vec3 } from '../core/rng.ts';
-import { corridorAxes, FLAG_EXPOSED, FLAG_FROZEN } from '../world/VoxelGrid.ts';
+import { corridorAxes, FLAG_EXPOSED, FLAG_FROZEN, FLAG_PHASE_GAS, FLAG_PHASE_LIQUID } from '../world/VoxelGrid.ts';
 import type { VoxelGrid } from '../world/VoxelGrid.ts';
 import type { Site } from '../world/Site.ts';
 import { drillCylinder, laserCylinder } from '../tools/actions/mining.ts';
@@ -468,11 +468,11 @@ export class Effects {
         const m = grid.materialDef(e.index);
         if (!m) return;
         const p = grid.worldOf(e.index);
-        this.burstMaterial(p, m.id, !!(grid.flags[e.index] & FLAG_FROZEN), true);
+        this.burstMaterial(p, m.id, grid.phaseOf(e.index)!, true);
       }),
       bus.on('voxel:destroyed', (e) => {
         const p = grid.worldOf(e.index);
-        this.burstMaterial(p, e.material, !!e.wasFrozen, false);
+        this.burstMaterial(p, e.material, e.phase, false);
         if (e.credits) this.credit(p, e.credits);
       }),
       bus.on('seismic:pulse', ({ pos, radius }) => {
@@ -587,12 +587,25 @@ export class Effects {
         }
       }),
     );
-    const frozen = grid.flags.slice();
+    const previous = grid.flags.slice();
+    // Sample a bounded number of phase transitions, even when a whole ocean boils.
+    const droplets: number[] = [], steam: number[] = [];
+    this.cleanup.push(bus.on('voxel:frozen', ({ condensed, boiled }) => {
+      if (!this.reducedMotion) {
+        if (condensed) for (const i of droplets)
+          this.burst(grid.worldOf(i), 2, '#9ae2ff', { kind: 'shard', gravity: 3, life: 0.35, size: 0.09 });
+        if (boiled) for (const i of steam)
+          this.burst(grid.worldOf(i), 2, '#dcf4ff', { kind: 'puff', gravity: -1.5, grow: 1.8, life: 0.55 });
+      }
+      droplets.length = steam.length = 0;
+    }));
     this.cleanup.push(
       grid.onChange((i) => {
-        if (grid.flags[i] & FLAG_FROZEN && !(frozen[i] & FLAG_FROZEN))
+        if (grid.flags[i] & FLAG_FROZEN && !(previous[i] & FLAG_FROZEN))
           this.burst(grid.worldOf(i), 2, '#ceffff');
-        frozen[i] = grid.flags[i];
+        if (droplets.length < 8 && previous[i] & FLAG_PHASE_GAS && grid.isLiquid(i)) droplets.push(i);
+        if (steam.length < 8 && previous[i] & FLAG_PHASE_LIQUID && grid.isUnfrozenGas(i)) steam.push(i);
+        previous[i] = grid.flags[i];
         const wasHot = plasma.get(i);
         if (wasHot !== undefined) {
           const hot = !grid.isEmpty(i) && !(grid.flags[i] & FLAG_FROZEN);
@@ -783,15 +796,13 @@ export class Effects {
     for (let i = 0; i < amount; i++) this.spawnParticle(p, out, color, opts);
   }
 
-  private burstMaterial(p: Vec3, matId: MaterialId, wasFrozen: boolean, hitOnly: boolean) {
+  private burstMaterial(p: Vec3, matId: MaterialId, phase: MaterialState, hitOnly: boolean) {
     const site = this.site;
     if (!site || this.burstBudget <= 16 || this.active >= maxParticles - 16) return;
     const mat = getMaterial(matId);
-    const frozenFluid = wasFrozen && mat.state !== 'solid';
+    const frozenFluid = phase === 'solid' && mat.state !== 'solid';
     const pal = site.template.paletteOverrides?.[matId];
-    const baseHex = frozenFluid
-      ? (pal?.frozenColorHex ?? mat.frozenColorHex ?? '#d9fbff')
-      : (pal?.colorHex ?? mat.colorHex);
+    const baseHex = phaseColorHex(mat, phase, pal);
     const glowHex = pal?.emissiveHex ?? mat.emissiveHex ?? baseHex;
 
     const out = this.outDir.copy(p).sub(site.gravityCenterAt(p));
@@ -808,13 +819,13 @@ export class Effects {
       return;
     }
     if (hitOnly) {
-      if (mat.id === 'air') return;
+      if (phase === 'gas') return;
       const chipKind: DebrisKind =
         frozenFluid || mat.id === 'diamond' || mat.id === 'silicon_carbide'
           ? 'shard'
-          : mat.category === 'metal' || mat.id === 'magma' || mat.state === 'plasma' || mat.id === 'tech_core'
+          : mat.category === 'metal' || mat.id === 'magma' || phase === 'plasma' || mat.id === 'tech_core'
             ? 'spark'
-            : mat.state === 'liquid' || mat.state === 'gas'
+            : phase === 'liquid'
               ? 'puff'
               : 'chunk';
       const color = chipKind === 'spark' ? glowHex : baseHex;
@@ -918,7 +929,7 @@ export class Effects {
       return;
     }
 
-    if (mat.id === 'magma') {
+    if (phase === 'liquid' && mat.id === 'magma') {
       for (let i = 0; i < 6; i++) {
         this.spawnParticle(p, out, i % 2 === 0 ? '#ffb74a' : glowHex, {
           kind: 'spark',
@@ -981,7 +992,7 @@ export class Effects {
       return;
     }
 
-    if (mat.state === 'plasma') {
+    if (phase === 'plasma') {
       for (let i = 0; i < 7; i++) {
         this.spawnParticle(p, out, glowHex, {
           kind: 'spark',
@@ -1045,7 +1056,7 @@ export class Effects {
       return;
     }
 
-    if (mat.state === 'liquid' || mat.state === 'gas') {
+    if (phase === 'liquid' || phase === 'gas') {
       const nPuff = mat.id === 'air' ? 3 : 5;
       for (let i = 0; i < nPuff; i++) {
         this.spawnParticle(p, out, baseHex, {
@@ -1059,7 +1070,7 @@ export class Effects {
           jitter: 0.08,
         });
       }
-      if (mat.state === 'liquid') {
+      if (phase === 'liquid') {
         for (let i = 0; i < 4; i++) {
           this.spawnParticle(p, out, baseHex, {
             kind: 'shard',

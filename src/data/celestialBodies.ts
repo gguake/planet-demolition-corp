@@ -1950,7 +1950,7 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
     hasCitiesChance: 0,
     hasRingsChance: 0,
     compositionSummaryKo:
-      '검은 현무암과 흑요석 섬 사이로 460 K의 끓는 용융 유황 바다가 출렁이는 위성. 388 K 아래로만 식혀도 바다가 통째로 노란 유황 결정으로 굳는다.',
+      '검은 현무암과 흑요석 섬 사이로 460 K의 뜨거운 용융 유황 바다가 출렁이는 위성. 388 K 아래로만 식혀도 바다가 통째로 노란 유황 결정으로 굳는다.',
     demolitionOrderReasonKo:
       '모행성 기조력에 의한 유황 냄새가 성간 항로 2 AU까지 퍼져 환경 민원이 폭주함.',
     blurbKo: '달걀 썩은 냄새 나는 유황 천국. 온도를 조금만 내려도 샛노란 고체 사탕처럼 굳는다.',

@@ -10,7 +10,7 @@ import {
   SPEECH_BUBBLE_MIN_INTERVAL_SEC,
   speciesStackKey,
 } from '../data/index.ts';
-import type { AlienSpecies, CoolingSource, UpgradeLevels } from '../data/index.ts';
+import type { AlienSpecies, CoolingSource, MaterialState, UpgradeLevels } from '../data/index.ts';
 import type { EntityKind, GameEvents } from '../core/EventBus.ts';
 import { baySlots, GameState } from '../core/GameState.ts';
 import type { SavedEntity } from '../core/GameState.ts';
@@ -18,10 +18,9 @@ import { mulberry32 } from '../core/rng.ts';
 import type { Vec3 } from '../core/rng.ts';
 import type { ToolContext } from '../tools/actions/context.ts';
 import type { PickResult } from '../world/Picking.ts';
-import { distance, land, offset, settle } from '../world/Surface.ts';
+import { distance, isExposed, land, nearestStandable, offset, settle } from '../world/Surface.ts';
 import type { SurfacePose } from '../world/Surface.ts';
 import type { Site } from '../world/Site.ts';
-import { FLAG_EXPOSED } from '../world/VoxelGrid.ts';
 import { disasterResponse, dying, civilian, workFactor, behavior, blink, ignite, traitsOf, updateAlien } from './Alien.ts';
 import type { Alien } from './Alien.ts';
 import { updateRobot } from './Robot.ts';
@@ -194,10 +193,11 @@ export class EntitySystem {
     this.site.bus.emit('speech', { entityId: e.id, textKo });
   }
   spawnRobot(p: PickResult) {
-    if (!this.site.grid.isSolidSupport(p.index)) return null;
+    const at = isExposed(this.site, p.index) ? p.index : nearestStandable(this.site, p.point, () => true, 3);
+    if (at < 0) return null;
     if (this.count('robot') >= requireToolStat('slave_robot', 'maxUnits', this.levels)) return null;
     const e: Robot = {
-      ...this.base(p.index, p.point),
+      ...this.base(at, p.point),
       kind: 'robot',
       nextSwing: this.site.elapsedSec + requireToolStat('slave_robot', 'swingIntervalSec', this.levels),
       stunnedUntil: 0,
@@ -205,8 +205,10 @@ export class EntitySystem {
       path: [],
       pathRev: -1,
       noTargetRev: -1,
+      spreadRev: -1,
+      spreadCheckAt: 0,
     };
-    land(this.site, e, p.index);
+    land(this.site, e, at);
     this.add(e);
     this.say(e, ROBOT_SPEECH.deployed);
     return e.id;
@@ -276,7 +278,7 @@ export class EntitySystem {
     if (origin === 'deployed' && this.aliens().filter(a => a.origin === 'deployed').length >= cap) return null;
     const g = this.site.grid;
     let i = g.voxelAtWorld(pos.x, pos.y, pos.z);
-    if (!g.isSolidSupport(i) || !(g.flags[i] & FLAG_EXPOSED)) i = g.nearestExposed(pos, () => true, g.size * 2);
+    if (!isExposed(this.site, i)) i = nearestStandable(this.site, pos, () => true, g.size * 2);
     if (i < 0) return null;
     const traits = traitsOf(species),
       baseSize = Math.max(...traits.map((t) => t.stats.sizeVoxels)),
@@ -310,6 +312,8 @@ export class EntitySystem {
       path: [],
       pathRev: -1,
       noTargetRev: -1,
+      spreadRev: -1,
+      spreadCheckAt: 0,
       next: {},
       home: g.worldOf(i),
     };
@@ -488,7 +492,7 @@ export class EntitySystem {
       if (!this.actors.has(e.id)) continue;
       e.moving = false;
       if (e.kind === 'bomb' || e.kind === 'cryo_bomb') {
-        if (this.site.elapsedSec + 1e-9 >= e.detonateAt || (!e.chainDepth && e.supportIndex >= 0 && this.site.grid.isEmpty(e.supportIndex)))
+        if (this.site.elapsedSec + 1e-9 >= e.detonateAt || (!e.chainDepth && e.supportIndex >= 0 && !this.site.grid.isSolidSupport(e.supportIndex)))
           detonate(this, e);
         else {
           const left = e.detonateAt - this.site.elapsedSec;
@@ -498,6 +502,11 @@ export class EntitySystem {
         }
       } else if (e.kind === 'robot' || e.kind === 'alien') {
         const settled = settle(this.site, e, dt);
+        if (settled === 'evicted') {
+          e.path.length = 0;
+          e.target = e.noTargetRev = e.pathRev = e.spreadRev = -1;
+          if (e.kind === 'alien') e.fleeTarget = -1;
+        }
         if (e.kind === 'robot') updateRobot(this, e, dt, settled);
         else updateAlien(this, e, dt, settled);
       } else if (isDevice(e)) {
@@ -564,7 +573,7 @@ export class EntitySystem {
     }
     return out;
   }
-  restore(saved: readonly SavedEntity[]) {
+  restore(saved: readonly SavedEntity[], history?: ReadonlyMap<number, MaterialState>) {
     const g = this.site.grid;
     const support = (raw: SavedEntity) =>
       raw.supportIndex >= 0 && raw.supportIndex < g.material.length && !g.isEmpty(raw.supportIndex)
@@ -581,7 +590,7 @@ export class EntitySystem {
       this.add(e);
     }
     this.refreshAuras();
-    this.site.thermal.freezePass();
+    this.site.thermal.freezePass(history);
     for (const raw of saved) {
       if (isDevice(raw)) continue;
       const idx = support(raw);
@@ -595,6 +604,8 @@ export class EntitySystem {
           path: [],
           pathRev: -1,
           noTargetRev: -1,
+          spreadRev: -1,
+          spreadCheckAt: 0,
         };
         if (idx >= 0) land(this.site, e, idx);
         else settle(this.site, e, Infinity);
@@ -644,6 +655,8 @@ export class EntitySystem {
           path: [],
           pathRev: -1,
           noTargetRev: -1,
+          spreadRev: -1,
+          spreadCheckAt: 0,
           next: {},
           home: { ...raw.home },
         };
@@ -671,6 +684,6 @@ export class EntitySystem {
       }
     }
     this.refreshAuras();
-    this.site.thermal.freezePass();
+    this.site.thermal.freezePass(history);
   }
 }

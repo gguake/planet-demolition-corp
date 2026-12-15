@@ -9,9 +9,22 @@ import {
   formatCredits,
   formatTemp,
 } from '../data/index.ts';
+import type { MaterialDef } from '../data/index.ts';
 import type { Game } from '../core/Game.ts';
 import type { UiState } from './UiStore.ts';
 import { el, button, chip, meter, sheet, stateButton } from './dom.ts';
+function materialStat(m: MaterialDef): string {
+  if (m.freezingPointK === null) return '고체 · ' + m.densityGcm3 + ' g/cm³';
+  const freeze = '동결 ' + formatTemp(m.freezingPointK) + ' (' + m.frozenNameKo + ')';
+  if (m.boilingPointK != null) {
+    const bp = formatTemp(m.boilingPointK);
+    return m.state === 'gas'
+      ? '액화 ' + bp + ' (' + m.liquidNameKo + ') · ' + freeze
+      : freeze + ' · 끓는점 ' + bp + ' (' + m.gasNameKo + ')';
+  }
+  return m.id === 'carbon_dioxide' || m.id === 'nebula_gas' ? freeze + ' · 직접 승화' : freeze;
+}
+
 export function guide(
   game: Game,
   s: UiState,
@@ -33,8 +46,7 @@ export function guide(
         name: m.nameKo,
         tag: m.formula,
         detail: m.triviaKo,
-        stat:
-          m.freezingPointK === null ? '고체 · ' + m.densityGcm3 + ' g/cm³' : '동결 ' + formatTemp(m.freezingPointK),
+        stat: materialStat(m),
         color: m.colorHex,
         hint: m.freezingPointK === null ? '첫 표본 한 삽 채취 시 열람 허가.' : formatTemp(m.freezingPointK) + ' 이하로 냉각해 제출하십시오.',
       })),
