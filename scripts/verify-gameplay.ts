@@ -27,7 +27,7 @@ import {
 import type { AlienBehavior, AlienTraitId, ContractModifierId, MaterialId } from '../src/data/index.ts';
 import { applyDamage } from '../src/world/damage.ts';
 import { swing, drillCylinder, source } from '../src/tools/actions/mining.ts';
-import { disasterResponse, workFactor } from '../src/entities/Alien.ts';
+import { blink, disasterResponse, workFactor } from '../src/entities/Alien.ts';
 import { detonate } from '../src/entities/Charge.ts';
 import { uiSnapshot, UiStore } from '../src/ui/UiStore.ts';
 import { Game } from '../src/core/Game.ts';
@@ -2830,6 +2830,132 @@ for (const [id, seed] of [
     ok(native.kind === 'alien' && native.thermalState === 'ok' && visits[3].length > 1);
   });
 }
+
+function checkDomeMotion(game: Game, stayWarmId?: number) {
+  const sys = game.entities!;
+  const previous = new Map<number, { x: number; y: number; z: number }>();
+  const visits = new Map<number, number[]>();
+  for (let n = 0; n < Math.round(20 / SIM_STEP_SEC); n++) {
+    game.step(SIM_STEP_SEC);
+    // Natural predators can eat other actors. Check every actor for as long as it survives.
+    for (const actor of sys.all()) {
+      if (actor.kind !== 'alien' && actor.kind !== 'robot') continue;
+      const last = previous.get(actor.id);
+      const context = 'actor ' + actor.id + ' at frame ' + n;
+      if (last) ok(distance(last, actor.pos) < 0.6, 'teleport by ' + context);
+      previous.set(actor.id, { ...actor.pos });
+      if (actor.id === stayWarmId) ok(actor.kind === 'alien' && actor.thermalState === 'ok', 'cold ' + context);
+      const i = actor.supportIndex;
+      if (i < 0) continue;
+      const history = visits.get(actor.id) ?? [];
+      if (history.at(-1) === i) continue;
+      history.push(i);
+      visits.set(actor.id, history);
+      if (history.length >= 6) ok(new Set(history.slice(-6)).size > 2, context + ' alternating ' + history.slice(-6));
+    }
+  }
+  near(game.site!.elapsedSec, 20);
+  if (stayWarmId !== undefined) ok(sys.get(stayWarmId), 'native lost at dome rim');
+  return visits;
+}
+
+for (const seed of [1, 2, 27, 77, 314, 101]) {
+  const upgraded = seed === 101;
+  test('gas_giant seed ' + seed + (upgraded ? ' radius-10 dome' : ' with all natural natives') + ' avoids rim loops and jumps for 20s', () => {
+    const game = new Game(new GameState(), undefined, mulberry32(7));
+    game.setLicenseLevel(12);
+    game.startContract('gas_giant', seed, []);
+    game.setUpgradeLevel('robot_capacity', 4);
+    const site = game.site!, g = site.grid, sys = game.entities!;
+    if (upgraded) {
+      game.setUpgradeLevel('cryo_range', 8);
+      equal(requireToolStat('cryo_tower', 'auraRadius', game.state.upgradeLevels), 10);
+    } else {
+      ok(sys.aliens().length > 0);
+      equal(sys.aliens().length, site.meta.nativeSpawns.length);
+    }
+    const origin = { x: 0, y: g.size, z: 0 }, ray = { x: 0, y: -1, z: 0 };
+    const top = pickVoxel(g, origin, ray, { includeUnfrozenGas: true })!;
+    const base = pickVoxel(g, origin, ray)!;
+    ok(top.isUnfrozenGas && isExposed(site, base.index));
+    ok(sys.spawnRobot(base) && sys.spawnRobot(base));
+    const worker = sys.spawnAlien(game.makeSpecies('intelligent'), 'deployed', g.worldOf(base.index));
+    const native = sys.spawnAlien(game.makeSpecies('intelligent'), 'native', g.worldOf(base.index));
+    ok(worker && native && sys.spawnDevice('cryo_tower', top));
+    ok(headroomBlocked(site, base.index) && minable(site, top.index));
+    const visits = checkDomeMotion(game);
+    ok(visits.get(worker)?.length);
+    if (upgraded) {
+      const survivor = sys.get(native);
+      ok(survivor?.kind === 'alien' && survivor.thermalState === 'ok');
+      ok(visits.get(native)!.length > 1);
+    }
+  });
+}
+
+for (const species of ['predator', 'lithovore'] as const) {
+  test('native ' + species + ' stays warm for 20s with ' +
+    (species === 'predator' ? 'a deployed worker on frozen gas' : 'dense iron inside the dome'), () => {
+    const { game, site, g, put, pick, entities } = fixture('gas_giant');
+    put(0, 4, 0, 1e6, 'ammonia');
+    const lure = put(1, 4, 0, 1e6, species === 'predator' ? 'hydrogen_helium' : 'dense_iron_core');
+    for (let x = 2; x <= 7; x++) put(x, 4, 0, 1e6, 'ammonia');
+    ok(entities.spawnDevice('cryo_tower', pick(0, 4)));
+    ok(minable(site, lure) && isExposed(site, lure));
+    const native = entities.get(entities.spawnAlien(game.makeSpecies(species), 'native', { x: 4, y: 4, z: 0 })!);
+    ok(native?.kind === 'alien' && site.thermal.effectiveTempAtPos(native.pos) >= native.acclMinK);
+    ok(site.thermal.effectiveTemp(lure) < native.acclMinK);
+    if (species === 'predator') {
+      const worker = entities.get(entities.spawnAlien(game.makeSpecies('intelligent'), 'deployed', g.worldOf(lure))!);
+      ok(worker?.supportIndex === lure && site.thermal.effectiveTempAtPos(worker.pos) < native.acclMinK);
+      const d = distance(native.pos, worker.pos);
+      ok(d > 1.6 && d < trait('predator', 'hunter').senseRadius);
+    }
+    const hp = g.hp[lure];
+    checkDomeMotion(game, native.id);
+    if (species === 'lithovore') equal(g.hp[lure], hp);
+    else ok(g.hp[lure] < hp && native.meals === 0);
+  });
+}
+
+test('an unchanged solid path chilled mid-route blocks wander, hunting and rock eating across the dome', () => {
+  for (const species of ['intelligent', 'predator', 'lithovore'] as const) {
+    const { game, site, g, put, entities } = fixture();
+    const start = put(-1, 4, 0, 1e6, 'ammonia'), bridge = put(0, 4);
+    const goal = put(1, 4, 0, 1e6, 'dense_iron_core');
+    site.thermal.freezePass();
+    const native = entities.get(entities.spawnAlien(game.makeSpecies(species), 'native', g.worldOf(start))!);
+    ok(native?.kind === 'alien');
+    if (species === 'predator') ok(entities.spawnAlien(game.makeSpecies('intelligent'), 'deployed', g.worldOf(goal)));
+    native.target = goal;
+    native.path = [bridge, goal];
+    native.pathRev = g.revision;
+    native.next.wander = native.next.rock_eater = 10;
+    site.thermal.setEmitters([{ pos: g.worldOf(bridge), radius: 0.9, factor: 0.01, floorTempK: 8 }]);
+    equal(g.revision, native.pathRev);
+    game.step(SIM_STEP_SEC);
+    equal(native.stepTarget, -1);
+    equal(native.target, -1);
+    equal(native.supportIndex, start);
+  }
+});
+
+test('native blinks and stranded landings prefer warm supports over nearby cold ones', () => {
+  const { game, site, g, put, entities } = fixture();
+  const left = put(-2, 4), cold = put(0, 4), right = put(2, 4);
+  const slime = entities.get(entities.spawnAlien(game.makeSpecies('quantum_slime'), 'native', g.worldOf(left))!);
+  ok(slime?.kind === 'alien');
+  site.thermal.setEmitters([{ pos: g.worldOf(cold), radius: 0.9, factor: 0.001, floorTempK: 0.1 }]);
+  ok(site.thermal.effectiveTemp(cold) < slime.acclMinK);
+  for (let n = 0; n < 10; n++) {
+    blink(entities, slime);
+    equal(slime.supportIndex, n % 2 ? left : right);
+  }
+  slime.supportIndex = -1;
+  slime.pos = { x: 0, y: 5, z: 2 };
+  game.step(SIM_STEP_SEC);
+  ok(slime.stepTarget === left || slime.stepTarget === right);
+});
 
 test('save/load preserves voxel durability across pending thermal transitions between passes', () => {
   for (const startTempK of [100, 70]) {
