@@ -200,6 +200,7 @@ export function uiSnapshot(
     site: s
       ? {
           templateId: s.template.id,
+          seed: s.seed,
           tier: s.template.tier,
           targetName: s.targetName,
           noticeNumber: s.noticeNumber,

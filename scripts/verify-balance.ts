@@ -21,7 +21,7 @@
  */
 
 import * as catalog from '../src/data/index.ts';
-import {
+import { systemPlan, instantiateTemplate,
   rollContractModifiers, combineModifierEffects, getAchievementBuffs, isAchievementReached, MIN_TEMPERATURE_K,
   BOIL_HYSTERESIS, THAW_HYSTERESIS,
   ACHIEVEMENTS,
@@ -34,8 +34,6 @@ import {
   CONTRACT_MODIFIERS,
   CONTRACT_MODIFIER_BY_ID,
   CORPORATE_POLICIES,
-  COSMIC_OUTPUT_SPEC_ID,
-  COSMIC_SPEC_STEPS,
   COSMIC_TIERS,
   GLOBAL_UPGRADES,
   LICENSE_LEVELS,
@@ -47,17 +45,14 @@ import {
   START_CREDITS,
   TOOLS,
   TOOL_BY_ID,
-  UNDER_SPEC_PIERCE_MULT,
   UPGRADE_BY_ID,
   UPGRADE_COSTS,
-  createExpansionSampler,
+  referenceBlueprint,
   estimateBody,
   estimateCoolTimeSec,
   formatCredits,
   formatHp,
   generateTargetName,
-  getBodyHpScale,
-  getEffectiveDamageMult,
   getGasOverheadDamageMult, getLocalAuraTemp, getGlobalStat,
   getLicenseLevelDef,
   getLicenseLevelForXp,
@@ -68,8 +63,6 @@ import {
   getToolStat,
   getToolUsageCost,
   getUpgradeCost,
-  getUpgradeRequiredLicense,
-  isUnderSpecForTier,
   stepTemperature,
 } from '../src/data/index.ts';
 import { generateBody } from '../src/world/BodyGenerator.ts';
@@ -102,7 +95,7 @@ const BREAKDOWN = proc?.argv?.includes('--breakdown') ?? false;
 const SIM_SPEED_FACTOR = 0.8;
 /** --skill=0.6 : 수동 조작·조준 효율에 곱하는 값. 서툰 플레이어로도 막히지 않는지 볼 때 쓴다. */
 const SKILL = Number(proc?.argv?.find((x) => x.startsWith('--skill='))?.slice(8) ?? '1') || 1;
-/** 보정에서 제외하고 템플릿 값을 그대로 쓰는 천체 (첫 현장은 내구도 = 체력이 되도록 hpScale 1 고정) */
+/** 보정에서 제외하고 템플릿 값을 그대로 쓰는 천체 (첫 현장의 동결 체력은 1,537 고정) */
 const PINNED = new Set(['asteroid_c']);
 /** --calibrate 가 찾아낸 hpScale. 템플릿 값을 덮어쓴 채로 시뮬레이션한다. */
 const hpOverride = new Map<string, number>();
@@ -127,22 +120,21 @@ function validateExpansionGeometry(): void {
   for (const body of CELESTIAL_BODIES) {
     const s = body.structure;
     if (s.kind === 'single' || s.kind === 'star_system' || s.kind === 'galaxy') continue;
-    const sample = createExpansionSampler(s, body.gridSize);
+    const plan = referenceBlueprint(s.shape, body.gridSize);
     const expected = estimateBody(body);
-    const c = (body.gridSize - 1) / 2;
     for (const seed of [11, 29, 47, 83]) {
       const random = mulberry32(seed);
       let count = 0, hp = 0;
-      for (let x = -c; x <= c; x++) for (let y = -c; y <= c; y++) for (let z = -c; z <= c; z++) {
-        const cell = sample(x, y, z);
-        if (!cell || random() >= cell.coverage) continue;
-        let ticket = random() * cell.materials.reduce((sum, m) => sum + m.weight, 0);
-        for (const entry of cell.materials) {
+      for (let n = 0; n < plan.cells.length; n++) {
+        if (random() >= plan.coverage[n]) continue;
+        const materials = plan.mixes[plan.mix[n]];
+        let ticket = random() * materials.reduce((sum, m) => sum + m.weight, 0);
+        for (const entry of materials) {
           ticket -= entry.weight;
           if (ticket >= 0) continue;
           const m = MATERIAL_BY_ID[entry.material];
           count++;
-          hp += (m.frozenDurability ?? m.durability) * getBodyHpScale(body);
+          hp += (m.frozenDurability ?? m.durability) * body.hpScale;
           break;
         }
       }
@@ -204,14 +196,14 @@ function validate(): void {
 
   // 천체
   const tierSizes: Record<number, [number, number]> = {
-    1: [19, 19],
-    2: [19, 21],
-    3: [27, 29],
-    4: [27, 31],
-    5: [31, 31],
-    6: [33, 33], 7: [33, 33], 8: [33, 33], 9: [33, 33], 10: [33, 33],
+    1: [11, 11], 2: [23, 25], 3: [43, 47], 4: [177, 177], 5: [225, 225],
+    6: [59, 59], 7: [59, 59], 8: [59, 61], 9: [61, 61], 10: [61, 63],
   };
-  check(CELESTIAL_BODIES.length === 41 && COSMIC_TIERS.length === 10, '천체 41종 및 등급 10종 필요');
+  // Occupied volume sets the visual step between the three single-body tiers.
+  const singleBodyCounts: Record<number, [number, number]> = {
+    1: [180, 240], 2: [3400, 4800], 3: [16000, 22000],
+  };
+  check(CELESTIAL_BODIES.length === 42 && COSMIC_TIERS.length === 10, '천체 42종 및 등급 10종 필요');
   const bIds = new Set<string>();
   const traitIds = new Set<string>(ALIEN_TRAITS.map((a) => a.id));
   const checkMix = (owner: string, mix: readonly { material: MaterialId; weight: number }[]): void => {
@@ -224,7 +216,7 @@ function validate(): void {
   for (const b of CELESTIAL_BODIES) {
     check(!bIds.has(b.id), `천체 ID 중복: ${b.id}`);
     bIds.add(b.id);
-    check([b.hpScale, b.valueScale, b.siteCostMult, b.targetClearSec, b.baseRewardCredits, b.licenseXp].every(n => Number.isFinite(n) && n > 0), `${b.id}: 잘못된 계약 수치`);
+    check([b.hpScale, b.valueScale, b.resourceScale, b.siteCostMult, b.targetClearSec, b.baseRewardCredits, b.licenseXp].every(n => Number.isFinite(n) && n > 0), `${b.id}: 잘못된 계약 수치`);
     const range = tierSizes[b.tier] as [number, number];
     check(b.gridSize >= range[0] && b.gridSize <= range[1], `${b.id}: gridSize ${b.gridSize} 가 등급 범위 밖`);
     check(b.gridSize % 2 === 1, `${b.id}: gridSize 는 홀수여야 중심 복셀이 생긴다`);
@@ -241,22 +233,27 @@ function validate(): void {
         cursor = l.rMax;
       }
       check(Math.abs(cursor - 1) < 1e-9, `${b.id}: 최외곽 층의 rMax 가 1 이 아니다`);
+      const c = (b.gridSize - 1) / 2;
+      const radius = s.radiusFrac * c;
       if (s.rings) {
-        check(s.rings.outerRadiusFrac * s.radiusFrac <= 1.0001, `${b.id}: 고리가 격자 밖으로 나간다`);
+        const extent = Math.hypot(radius * s.rings.outerRadiusFrac, s.rings.thicknessVoxels / 2);
+        check(extent <= c, `${b.id}: 고리가 격자 밖으로 나간다`);
         checkMix(`${b.id}/rings`, s.rings.materials);
       }
-      const atmo = s.atmosphere ? s.atmosphere.thicknessVoxels : 0;
-      const c = (b.gridSize - 1) / 2;
-      check(s.radiusFrac * c + atmo <= c + 0.51, `${b.id}: 대기가 격자 밖으로 나간다`);
+      const shell = Math.max(s.atmosphere?.thicknessVoxels ?? 0, s.polarCaps?.thicknessVoxels ?? 0);
+      check(radius + shell <= c, `${b.id}: 대기 또는 극관이 격자 밖으로 나간다`);
     } else if (s.kind === 'star_system') {
       const c = (b.gridSize - 1) / 2;
       for (const sub of [s.star, ...s.planets]) {
         for (const l of sub.layers) checkMix(`${b.id}/${sub.id}/${l.id}`, l.materials);
-        const reach = sub.orbitRadiusVoxels + sub.radiusVoxels * (sub.rings ? sub.rings.outerRadiusFrac : 1);
-        check(reach <= c + 0.01, `${b.id}/${sub.id}: 격자 밖으로 나간다 (${reach.toFixed(2)} > ${c})`);
+        const ring = sub.rings ? Math.hypot(sub.radiusVoxels * sub.rings.outerRadiusFrac, sub.rings.thicknessVoxels / 2) : 0;
+        const shell = Math.max(sub.atmosphere?.thicknessVoxels ?? 0, sub.cities?.maxHeightVoxels ?? 0);
+        const reach = sub.orbitRadiusVoxels + Math.max(ring, sub.radiusVoxels + shell);
+        check(reach <= c, `${b.id}/${sub.id}: 격자 밖으로 나간다 (${reach.toFixed(2)} > ${c})`);
       }
+      check(Math.hypot(s.belt.outerRadiusVoxels, s.belt.thicknessVoxels / 2) <= c, `${b.id}: 소행성대가 격자 밖으로 나간다`);
       checkMix(`${b.id}/belt`, s.belt.materials);
-      check(s.planets.some((p) => p.inhabited), `${b.id}: 거주 행성이 없다`);
+      if (b.tier === 5) check(s.planets.some((p) => p.inhabited), `${b.id}: 거주 행성이 없다`);
     } else if (s.kind === 'galaxy') {
       for (const comp of s.components) checkMix(`${b.id}/${comp.id}`, comp.materials);
       check(s.blackHoleRadiusVoxels > 0, `${b.id}: 블랙홀이 없다`);
@@ -282,7 +279,9 @@ function validate(): void {
       check(grid.material.some((_, i) => grid.isSolidSupport(i)), `${b.id} +${offset} K: 지지 복셀 없음`);
     }
     const { voxelCount } = estimateBody(b);
-    check(voxelCount >= 900 && voxelCount <= 4500, `${b.id}: 예상 복셀 ${voxelCount}개 (설계 범위 900~4500)`);
+    const [minCount, maxCount] = singleBodyCounts[b.tier] ?? [150, 26000];
+    check(voxelCount >= minCount && voxelCount <= maxCount,
+      `${b.id}: 예상 복셀 ${voxelCount}개 (설계 범위 ${minCount}~${maxCount})`);
     // 이름 생성기가 모든 원형을 처리하는지
     const name = generateTargetName(b, () => 0.37);
     check(typeof name === 'string' && name.length > 3, `${b.id}: 이름 생성 실패`);
@@ -461,15 +460,52 @@ interface DpsBreakdown {
 
 const ZERO: DpsPart = { dps: 0, costPerSec: 0, yieldMult: 1 };
 
+/** What a tool meets around its aim point. A star system is mostly vacuum, so lattice-wide averages say nothing. */
+interface LocalGeometry { fill: number; span: number; zones: number }
+const geometryCache = new Map<string, LocalGeometry>();
+function localGeometry(body: CelestialBodyTemplate, est: BodyEstimate): LocalGeometry {
+  if (body.structure.kind !== 'star_system') {
+    const fill = body.structure.kind === 'single' ? 1 : est.voxelCount / body.gridSize ** 3;
+    return { fill, span: body.gridSize, zones: 1 };
+  }
+  const cached = geometryCache.get(body.id);
+  if (cached) return cached;
+  const base = CELESTIAL_BODY_BY_ID[body.id] as CelestialBodyTemplate, n = base.gridSize;
+  let fill = 0, span = 0, zones = 0;
+  const SEEDS = 6;
+  for (let seed = 0; seed < SEEDS; seed++) {
+    const t = instantiateTemplate(base, seed * 7919 + 1);
+    if (t.structure.kind !== 'star_system') continue;
+    const plan = systemPlan(t.structure), keys = [...plan.cells.keys()];
+    let hit = 0, total = 0;
+    // Occupied share of the radius-3 ball around every 40th voxel.
+    for (let q = 0; q < keys.length; q += 40)
+      for (let z = -3; z <= 3; z++) for (let y = -3; y <= 3; y++) for (let x = -3; x <= 3; x++) {
+        if (x * x + y * y + z * z > 9) continue;
+        total++;
+        if (plan.cells.has((keys[q] as number) + x + n * (y + n * z))) hit++;
+      }
+    fill += hit / total / SEEDS;
+    const volume = plan.bodies.reduce((a, b) => a + b.radius ** 3, 0);
+    span += (2 * plan.bodies.reduce((a, b) => a + b.radius ** 4, 0)) / volume / SEEDS;
+    zones += plan.zones.length / SEEDS;
+  }
+  const g = { fill, span, zones };
+  geometryCache.set(body.id, g);
+  return g;
+}
+/** Focus-bar jump plus re-aiming, per landmark. */
+const HOP_SEC = 1.5;
+
 function computeDps(levels: Levels, license: number, body: CelestialBodyTemplate, est: BodyEstimate, damageMult: number, policy: ReturnType<typeof getPolicyStats>): DpsBreakdown {
   const V = est.avgVoxelHp;
-  const gm = getEffectiveDamageMult(license, levels, body.tier) * damageMult;
-  const pierceMult = isUnderSpecForTier(levels, body.tier) ? UNDER_SPEC_PIERCE_MULT : 1;
+  const gm = getLicenseLevelDef(license).globalDamageMult * damageMult;
   const site = body.siteCostMult;
   const aoeCap = est.voxelCount * 0.12;
   // Aimed attacks hit one known voxel. Nearby positions on fragmented sites can be empty.
   // Cube-root fill is the occupied linear scale, a conservative proxy for local continuity.
-  const continuity = body.structure.kind === 'single' ? 1 : Math.cbrt(est.voxelCount / body.gridSize ** 3);
+  const local = localGeometry(body, est);
+  const continuity = Math.cbrt(local.fill);
   const occupied = (candidateCells: number) => 1 + (Math.max(1, candidateCells) - 1) * continuity;
   const unlocked = (id: ToolId): boolean => TOOL_BY_ID[id].unlockLicenseLevel <= license;
 
@@ -488,7 +524,7 @@ function computeDps(levels: Levels, license: number, body: CelestialBodyTemplate
   // 드릴
   if (unlocked('drill')) {
     const n = Math.min(aoeCap, crossSection(st('drill', 'aoeRadius', levels)) * st('drill', 'depth', levels));
-    const dps = (n * Math.min(st('drill', 'power', levels) * gm + V * st('drill', 'armorPiercePct', levels) * pierceMult, V) * AIM.drill) / st('drill', 'cooldownSec', levels);
+    const dps = (n * Math.min(st('drill', 'power', levels) * gm + V * st('drill', 'armorPiercePct', levels), V) * AIM.drill) / st('drill', 'cooldownSec', levels);
     drill = { dps, costPerSec: 0, yieldMult: 1 };
     if (dps > manual.dps) {
       manual = drill;
@@ -502,7 +538,7 @@ function computeDps(levels: Levels, license: number, body: CelestialBodyTemplate
     const ticks = st('orbital_laser', 'ticksPerSec', levels);
     const n = Math.min(aoeCap, st('orbital_laser', 'pierceDepth', levels) * crossSection(st('orbital_laser', 'beamRadius', levels)));
     laser = {
-      dps: ticks * occupied(n) * Math.min(st('orbital_laser', 'power', levels) * gm + st('orbital_laser', 'armorPiercePct', levels) * pierceMult * V, V) * AIM.laser,
+      dps: ticks * occupied(n) * Math.min(st('orbital_laser', 'power', levels) * gm + st('orbital_laser', 'armorPiercePct', levels) * V, V) * AIM.laser,
       costPerSec: ticks * getToolUsageCost('orbital_laser', levels, site),
       yieldMult: 1,
     };
@@ -517,7 +553,7 @@ function computeDps(levels: Levels, license: number, body: CelestialBodyTemplate
     const maxArmed = st('bomb', 'maxArmed', levels);
     const chain = 1 + (st('bomb', 'chainBonusPct', levels) + policy.chainBonusAdd) * Math.min(maxArmed - 1, 4) * 0.5;
     const cd = Math.max(st('bomb', 'cooldownSec', levels), (st('bomb', 'fuseSec', levels) + 1.8) / maxArmed + 0.3);
-    const bombHit = (st('bomb', 'power', levels) * gm + V * (getToolStat('bomb', 'armorPiercePct', levels) ?? 0) * pierceMult) * falloff * chain;
+    const bombHit = (st('bomb', 'power', levels) * gm + V * (getToolStat('bomb', 'armorPiercePct', levels) ?? 0)) * falloff * chain;
     bomb = {
       dps: (n * Math.min(bombHit, V)) / cd,
       costPerSec: getToolUsageCost('bomb', levels, site) / cd,
@@ -559,7 +595,7 @@ function computeDps(levels: Levels, license: number, body: CelestialBodyTemplate
   if (unlocked('singularity_crusher')) {
     const r = st('singularity_crusher', 'aoeRadius', levels);
     const n = occupied(Math.min(aoeCap, (4 / 3) * Math.PI * r ** 3)) * AIM.crusher;
-    const dmg = Math.min(st('singularity_crusher', 'power', levels) * gm + st('singularity_crusher', 'armorPiercePct', levels) * pierceMult * V, V);
+    const dmg = Math.min(st('singularity_crusher', 'power', levels) * gm + st('singularity_crusher', 'armorPiercePct', levels) * V, V);
     const cd = st('singularity_crusher', 'cooldownSec', levels);
     crusher = { dps: (n * dmg) / cd, costPerSec: getToolUsageCost('singularity_crusher', levels, site) / cd, yieldMult: 1 };
   }
@@ -568,8 +604,8 @@ function computeDps(levels: Levels, license: number, body: CelestialBodyTemplate
   let bypass: DpsPart = ZERO;
   if (unlocked('hyperspace_bypass')) {
     const w = st('hyperspace_bypass', 'corridorHalfWidth', levels);
-    const n = Math.min(est.voxelCount * 0.25, (2 * w + 1) * (2 * w + 1) * body.gridSize * 0.4);
-    const dmg = Math.min(st('hyperspace_bypass', 'power', levels) * gm + st('hyperspace_bypass', 'armorPiercePct', levels) * pierceMult * V, V);
+    const n = Math.min(est.voxelCount * 0.25, (2 * w + 1) * (2 * w + 1) * local.span * 0.4);
+    const dmg = Math.min(st('hyperspace_bypass', 'power', levels) * gm + st('hyperspace_bypass', 'armorPiercePct', levels) * V, V);
     const cd = st('hyperspace_bypass', 'cooldownSec', levels);
     bypass = {
       dps: (occupied(n) * dmg * SKILL) / cd,
@@ -581,7 +617,7 @@ function computeDps(levels: Levels, license: number, body: CelestialBodyTemplate
   const pulse = (id: 'seismic_thumper' | 'nanite_swarm'): DpsPart => {
     if (!unlocked(id)) return ZERO;
     const n = Math.min(aoeCap, (2 / 3) * Math.PI * st(id, 'aoeRadius', levels) ** 3);
-    const perUnit = occupied(n) * Math.min(V, gm * st(id, 'power', levels) + V * (getToolStat(id, 'armorPiercePct', levels) ?? 0) * pierceMult) / st(id, 'pulseIntervalSec', levels);
+    const perUnit = occupied(n) * Math.min(V, gm * st(id, 'power', levels) + V * (getToolStat(id, 'armorPiercePct', levels) ?? 0)) / st(id, 'pulseIntervalSec', levels);
     return { dps: perUnit * st(id, 'maxUnits', levels) * 0.72, costPerSec: 0, yieldMult: 1 };
   };
 
@@ -590,7 +626,7 @@ function computeDps(levels: Levels, license: number, body: CelestialBodyTemplate
     const id = 'dimensional_slicer';
     const cd = st(id, 'cooldownSec', levels);
     const area = Math.min(aoeCap, est.voxelCount / body.gridSize * st(id, 'sliceThickness', levels));
-    const damage = Math.min(V, gm * st(id, 'power', levels) + V * st(id, 'armorPiercePct', levels) * pierceMult);
+    const damage = Math.min(V, gm * st(id, 'power', levels) + V * st(id, 'armorPiercePct', levels));
     slicer = { dps: area * damage * AIM.drill / cd, costPerSec: getToolUsageCost(id, levels, site) / cd,
       yieldMult: st(id, 'yieldMult', levels) };
   }
@@ -599,7 +635,7 @@ function computeDps(levels: Levels, license: number, body: CelestialBodyTemplate
   if (unlocked('reality_shredder')) {
     const id = 'reality_shredder', ticks = st(id, 'ticksPerSec', levels);
     const n = Math.min(aoeCap, (2 / 3) * Math.PI * st(id, 'aoeRadius', levels) ** 3);
-    const damage = Math.min(V, gm * st(id, 'power', levels) + V * st(id, 'armorPiercePct', levels) * pierceMult);
+    const damage = Math.min(V, gm * st(id, 'power', levels) + V * st(id, 'armorPiercePct', levels));
     shredder = { dps: ticks * occupied(n) * damage * AIM.laser, costPerSec: ticks * getToolUsageCost(id, levels, site),
       yieldMult: st(id, 'yieldMult', levels) };
   }
@@ -701,16 +737,6 @@ function shop(
     const budget = state.credits - reserve;
     if (budget <= 0) return;
 
-    const specLv = state.levels[COSMIC_OUTPUT_SPEC_ID] ?? 0;
-    if (specLv < COSMIC_SPEC_STEPS.length && getUpgradeRequiredLicense(COSMIC_OUTPUT_SPEC_ID, specLv) <= state.license) {
-      const specCost = totalCost(state, COSMIC_OUTPUT_SPEC_ID);
-      if (specCost !== null && specCost <= state.credits) {
-        buy(state, COSMIC_OUTPUT_SPEC_ID);
-        continue;
-      }
-      if (isUnderSpecForTier(state.levels, body.tier)) return;
-    }
-
     const needHelium = state.license >= 6 && est.lowestFreezePointK !== null && est.lowestFreezePointK < 8;
     if (needHelium && !state.levels.cryo_helium && (totalCost(state, 'cryo_helium') ?? Infinity) <= budget) {
       buy(state, 'cryo_helium');
@@ -729,10 +755,9 @@ function shop(
     let bestScore = 0;
 
     for (const u of ALL_UPGRADES) {
+      if (u.unlockLicenseLevel > state.license) continue;
       const lv = state.levels[u.id] ?? 0;
       if (lv >= u.maxLevel) continue;
-      if (getUpgradeRequiredLicense(u.id, lv) > state.license) continue;
-      if (u.id === COSMIC_OUTPUT_SPEC_ID) continue;
       const price = totalCost(state, u.id);
       if (price === null || price > budget) continue;
 
@@ -858,19 +883,20 @@ function runContract(state: SimState, template: CelestialBodyTemplate): Contract
     siteCostMult: template.siteCostMult * mods.costMult * policy.consumableCostMult };
   const est = estimateBody(body);
   const dt = 0.5;
+  const local = localGeometry(body, est);
+  let hops = 0, travel = 0;
   const site = body.siteCostMult;
 
   // 냉각 단계: 어는점이 초기 온도보다 낮은 유체들의 체력 묶음
   const gasShells: { gasPointK: number; count: number }[] = [];
   const stages: { fp: number; hp: number; requiresFreeze: boolean }[] = [];
-  const effectiveHpScale = getBodyHpScale(body);
   for (const [id, count] of Object.entries(est.byMaterial) as [MaterialId, number][]) {
     const m = MATERIAL_BY_ID[id];
     const gasPointK = m.boilingPointK ?? m.freezingPointK;
     if (!m.requiresFreeze && gasPointK !== null && (m.boilingPointK != null || m.state === 'gas'))
       gasShells.push({ gasPointK, count });
     if (m.freezingPointK !== null && m.freezingPointK < body.initialTempK) {
-      const hp = count * (m.frozenDurability ?? m.durability) * effectiveHpScale;
+      const hp = count * (m.frozenDurability ?? m.durability) * body.hpScale;
       const s = stages.find((x) => x.fp === m.freezingPointK && x.requiresFreeze === !!m.requiresFreeze);
       if (s) s.hp += hp;
       else stages.push({ fp: m.freezingPointK, hp, requiresFreeze: !!m.requiresFreeze });
@@ -886,7 +912,7 @@ function runContract(state: SimState, template: CelestialBodyTemplate): Contract
   let temp = body.initialTempK;
   let mined = 0;
   let horizonHp = isGalaxy
-    ? (est.byMaterial.event_horizon ?? 0) * (MATERIAL_BY_ID.event_horizon.frozenDurability ?? 0) * effectiveHpScale
+    ? (est.byMaterial.event_horizon ?? 0) * (MATERIAL_BY_ID.event_horizon.frozenDurability ?? 0) * body.hpScale
     : 0;
   const horizonFp = MATERIAL_BY_ID.event_horizon.freezingPointK ?? 0;
   const complete = () => mined >= goalHp && horizonHp <= 0;
@@ -975,18 +1001,25 @@ function runContract(state: SimState, template: CelestialBodyTemplate): Contract
     const domeTemp = towers ? getLocalAuraTemp(temp, st('cryo_tower', 'auraTempFactor', state.levels),
       st('cryo_tower', 'floorTempK', state.levels) * policy.freezeFloorMult) : Infinity;
     const domeRadius = st('cryo_tower', 'auraRadius', state.levels);
-    const coverage = Math.min(1, towers * (4 / 3) * Math.PI * domeRadius ** 3 / Math.max(1, est.voxelCount));
+    const domeFill = body.structure.kind === 'star_system' ? local.fill : 1;
+    const coverage = Math.min(1, towers * (4 / 3) * Math.PI * domeRadius ** 3 * domeFill / Math.max(1, est.voxelCount));
     const localEff = 0.42 + 0.58 * coverage;
     const globalUnlockedHp = solidHp + stages.reduce((a, s) => a + (temp <= s.fp ? s.hp : 0), 0);
     const localOnlyHp = stages.reduce((a, s) => a + (!s.requiresFreeze && temp > s.fp && domeTemp <= s.fp ? s.hp : 0), 0);
     const frozenAvail = Math.max(0, globalUnlockedHp + localOnlyHp - mined);
     const nextStage = stages.find(s => temp > s.fp && (s.requiresFreeze || domeTemp > s.fp));
 
-    if (frozenAvail > 0) {
+    if (hops < local.zones - 1 && mined / goalHp >= (hops + 1) / local.zones) {
+      hops++;
+      travel += HOP_SEC / SKILL;
+    }
+    if (travel > 0) {
+      travel -= dt; // the crew flies to the next body; cooling keeps running
+    } else if (frozenAvail > 0) {
       const unfrozenGasCount = gasShells.reduce((sum, shell) => sum + (temp > shell.gasPointK ? shell.count : 0), 0);
       const gasFrac = unfrozenGasCount / Math.max(1, est.voxelCount);
       const gasLayers = gasFrac > 0
-        ? Math.max(1, Math.round(body.gridSize * 0.5 * (1 - Math.cbrt(Math.max(0, 1 - gasFrac)))))
+        ? Math.max(1, Math.round(local.span * 0.5 * (1 - Math.cbrt(Math.max(0, 1 - gasFrac)))))
         : 0;
       const overheadMult = gasLayers > 0 ? coverage + (1 - coverage) * getGasOverheadDamageMult(gasLayers) : 1;
       const availableDamage = eff.dps * dt;
@@ -1272,7 +1305,7 @@ const ROUTE_STANDARD = [
   'desert_planet', 'lava_planet', 'ocean_world', 'methane_moon', 'crystal_planet',
   'ice_giant', 'hot_jupiter', 'gas_giant', 'ringed_megagiant', 'superfluid_giant',
   'red_dwarf', 'red_dwarf', 'yellow_star', 'white_dwarf', 'blue_supergiant',
-  'star_system', 'pulsar_system', 'binary_system', 'dyson_swarm_system', 'pulsar_system',
+  'star_system', 'pulsar_system', 'binary_system', 'dyson_swarm_system', 'trinary_system',
   'spiral_galaxy', 'ring_galaxy', 'elliptical_galaxy', 'quasar_galaxy', 'spiral_galaxy',
   'local_group', 'virgo_cluster', 'bullet_cluster', 'local_group', 'virgo_cluster',
   'laniakea_filament', 'great_attractor', 'bootes_void_shell', 'laniakea_filament', 'great_attractor',

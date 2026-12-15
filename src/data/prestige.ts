@@ -162,7 +162,7 @@ export function calculateSpinOffShares(
   const fromLicense = 4 + Math.pow(licenseLevel - PRESTIGE_MIN_LICENSE_LEVEL, 1.5) * 2.2;
   const fromCredits = Math.max(0, Math.log10(1 + safe(stats.totalCreditsEarned)) - 6) * 1.5;
   const fromContracts = Math.sqrt(safe(stats.contractsCompleted)) * 0.5;
-  const fromVoxels = Math.max(0, Math.log10(1 + safe(stats.voxelsDestroyed)) - 4) * 1.2;
+  const fromVoxels = Math.max(0, Math.log10(1 + safe(stats.voxelsDestroyed)) - 4.4) * 1.2;
   const fromPolicies = safe(policiesCount) * 0.5;
   return Math.max(1, Math.floor(fromLicense + fromCredits + fromContracts + fromVoxels + fromPolicies));
 }

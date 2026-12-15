@@ -1933,3 +1933,16 @@ body[data-reduced-motion='true'] *::after {
   .res-qty { font-size: 10px; }
   .drawer { top: 140px; }
 }
+
+.focus-bar { display: flex; flex-wrap: wrap; justify-content: center; gap: 3px; align-self: center; width: max-content; max-width: min(900px, calc(100vw - 40px)); padding: 4px; pointer-events: auto; }
+.focus-bar[hidden] { display: none; }
+.focus-pill { display: inline-flex; flex: none; align-items: center; gap: 6px; min-height: 28px; padding: 0 10px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: inherit; font-size: 12px; white-space: nowrap; }
+.focus-pill::before { width: 7px; height: 7px; border-radius: 50%; background: #9db0cf; content: ''; }
+.focus-pill[data-kind='star']::before { background: #ffc247; }
+.focus-pill[data-kind='planet']::before { background: #58b98a; }
+.focus-pill[data-kind='mega']::before { border-radius: 2px; background: #70e6f6; }
+.focus-pill[aria-pressed='true'] { border-color: #f6bb54; background: rgb(246 187 84 / 0.16); }
+.focus-pill[data-done='true'] { opacity: 0.45; }
+.focus-pct { min-width: 30px; color: #aebbd2; font-variant-numeric: tabular-nums; text-align: right; }
+@media (pointer: coarse) { .focus-pill { min-height: 44px; } }
+@media (max-width: 900px) { .focus-bar { flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; scrollbar-width: none; mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); } }

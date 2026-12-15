@@ -87,7 +87,9 @@ export interface SavedSite {
   selectedTool: ToolId;
   abductionMode: AbductionMode;
   selectedBayKey: string | null;
-  cleared: number[];
+  cleared: number[] | { n: number; bits: string; size?: number };
+  /** layout revision this site was dug under, when it no longer matches the generator */
+  legacyLayout?: 3 | 4;
   damaged: Array<[number, number]>;
   /** Only phases held by heating hysteresis or an active flash need to be saved. */
   phaseHistory?: Array<[index: number, phase: 'solid' | 'liquid', flashUntil: number]>;

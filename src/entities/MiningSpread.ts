@@ -182,19 +182,31 @@ export function pickRemoteMiningTarget(
 ): number {
   const g = site.grid;
   if (claims.size === 0) return nearestStandable(site, from, eligible, g.size * 2);
+  if (g.sparse) {
+    // Same ranking as below (an unclaimed but crowded cell costs 2.5), answered nearest-first by brick.
+    const open = (i: number) => claims.count(i) === 0 && eligible(i);
+    const near = nearestStandable(site, from, open, g.size * 2);
+    if (near >= 0) {
+      const gap = (i: number) => { const p = g.worldOf(i); return Math.hypot(p.x - from.x, p.y - from.y, p.z - from.z); };
+      if (claims.isWellSpaced(near)) return near;
+      const spaced = nearestStandable(site, from, (i) => open(i) && claims.isWellSpaced(i), gap(near) + 2.5);
+      return spaced >= 0 ? spaced : near;
+    }
+  }
   let best = -1;
   let bestCount = Infinity;
   let bestRank = Infinity;
-  g.forEachInSphere(from.x, from.y, from.z, g.size * 2, (index, dist) => {
-    if (!isExposed(site, index) || !eligible(index)) return;
+  for (const index of g.active.subarray(0, g.activeCount)) {
+    if (!isExposed(site, index) || !eligible(index)) continue;
     const c = claims.count(index);
-    if (c > bestCount) return;
+    if (c > bestCount) continue;
+    const p = g.worldOf(index), dist = Math.hypot(p.x - from.x, p.y - from.y, p.z - from.z);
     const rank = c === 0 && !claims.isWellSpaced(index) ? dist + 2.5 : dist;
     if (c < bestCount || rank < bestRank) {
       best = index;
       bestCount = c;
       bestRank = rank;
     }
-  });
+  }
   return best;
 }

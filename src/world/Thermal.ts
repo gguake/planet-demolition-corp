@@ -31,7 +31,7 @@ export function freezeGrid(
     condensed = 0,
     boiled = 0,
     nextExpiry = Infinity;
-  for (let i = 0; i < grid.material.length; i++) {
+  for (const i of grid.fluid.slice(0, grid.fluidCount)) {
     const mat = grid.materialDef(i);
     if (!mat || mat.state === 'solid') continue;
     const flags = grid.flags[i];
@@ -143,8 +143,9 @@ export class Thermal {
     }
   }
 
-  setEmitters(emitters: readonly AuraEmitter[]) {
+  setEmitters(emitters: readonly AuraEmitter[], history?: ReadonlyMap<number, MaterialState>) {
     if (
+      history === undefined &&
       emitters.length === this.emitters.length &&
       emitters.every((e, i) => {
         const last = this.emitters[i];
@@ -159,7 +160,7 @@ export class Thermal {
     )
       return;
     this.emitters = emitters.map((e) => ({ ...e, pos: { ...e.pos } }));
-    this.freezePass();
+    this.freezePass(history);
   }
 
   flashFreeze(center: Vec3, radius: number, seconds: number) {
@@ -173,20 +174,24 @@ export class Thermal {
     this.freezePass();
   }
 
-  freezePass(history?: ReadonlyMap<number, MaterialState>) {
+  private rebuildAuras() {
+    if (!this.emitters.length) return undefined;
     const s = this.site;
     // Re-evaluate overlapping floors whenever global temperature changes.
-    if (this.emitters.length) {
-      this.localTemp.fill(s.tempK);
-      for (const e of this.emitters) {
-        const local = getLocalAuraTemp(s.tempK, e.factor, e.floorTempK);
-        s.grid.forEachInSphere(e.pos.x, e.pos.y, e.pos.z, e.radius, i => {
-          this.localTemp[i] = Math.min(this.localTemp[i], local);
-        });
-      }
+    this.localTemp.fill(s.tempK);
+    for (const e of this.emitters) {
+      const local = getLocalAuraTemp(s.tempK, e.factor, e.floorTempK);
+      s.grid.forEachInSphere(e.pos.x, e.pos.y, e.pos.z, e.radius, i => {
+        this.localTemp[i] = Math.min(this.localTemp[i], local);
+      });
     }
+    return this.localTemp;
+  }
+
+  freezePass(history?: ReadonlyMap<number, MaterialState>) {
+    const s = this.site;
     const { count, thawed, condensed, boiled, nextExpiry } = freezeGrid(s.grid, s.hpScale, s.tempK, s.elapsedSec,
-      this.emitters.length ? this.localTemp : undefined, this, history !== undefined, history);
+      this.rebuildAuras(), this, history !== undefined, history);
     this.nextExpiry = nextExpiry;
     if (count || thawed || condensed || boiled) s.bus.emit('voxel:frozen', { count, thawed, condensed, boiled });
   }

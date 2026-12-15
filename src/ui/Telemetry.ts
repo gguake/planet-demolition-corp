@@ -27,13 +27,13 @@ export function makeTelemetry(s: UiState) {
   }
   const t = CELESTIAL_BODY_BY_ID[site.templateId],
     tier = COSMIC_TIERS[t.tier - 1],
-    est = estimateBody(t),
+    est = estimateBody(t, site.seed),
     estTotalHp = est.totalHp * combineModifierEffects(site.modifiers).hpMult;
   const temperature = metric('현장 온도', formatTemp(site.tempK));
   const totalHpRow = metric('예상 총 내구도 (동결 기준)', formatHp(estTotalHp));
   if (estTotalHp >= 1e12) setTooltip(totalHpRow, '과학 표기: ' + formatScientific(estTotalHp), '천체 예상 총 내구도');
   const mass = metric('잔존 질량 추정', ''),
-    density = metric(t.tier >= 5 ? '평균 밀도 (성간 포함)' : '평균 밀도', ''),
+    density = metric(t.tier >= 4 ? '평균 밀도 (성간 포함)' : '평균 밀도', ''),
     report = el('p', '');
   const composition = el('div', 'composition'),
     table = el('div');

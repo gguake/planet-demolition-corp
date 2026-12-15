@@ -1,23 +1,27 @@
 import { between, integer, mulberry32, shuffle } from '../core/rng.ts';
 import type { Rng, Vec3 } from '../core/rng.ts';
-import { ALIEN_TRAIT_BY_ID, createExpansionSampler, estimateBody, generateAlienSpecies, getBodyHpScale, getMaterial, getVoxelMaxHp } from '../data/index.ts';
+import { ALIEN_TRAIT_BY_ID, instantiateTemplate, systemPlan, buildBlueprint, sampleBlueprint, estimateBody, generateAlienSpecies, getMaterial, getVoxelMaxHp } from '../data/index.ts';
 import type {
   AlienSpecies,
   CelestialBodyTemplate,
   CityDef,
-  GalaxyStructure,
   LayerDef,
   MaterialId,
   MaterialWeight,
   RingDef,
   SingleBodyStructure,
-  SubBodyDef,
+  SystemZone,
 } from '../data/index.ts';
 import { fbm, noise3 } from './noise.ts';
 import { freezeGrid } from './Thermal.ts';
 import { FLAG_EXPOSED, FLAG_FROZEN, VoxelGrid } from './VoxelGrid.ts';
 
 export interface SiteMeta {
+  zones: SystemZone[];
+  /** 1 + index into zones for every storage slot; 0 = unowned. Empty on single-body sites. */
+  zoneOf: Uint8Array;
+  zoneInitial: Uint32Array;
+  glows: Array<{ at: Vec3; radius: number; rgb: number; strength: number }>;
   bodies: Array<{ id: string; center: Vec3; radius: number; role: 'main' | 'star' | 'planet' }>;
   beltPlaneTiltRad?: number;
   hasCities: boolean;
@@ -54,16 +58,16 @@ function radialAxis(p: Vec3, center: Vec3): Vec3 {
   return Math.abs(x) >= Math.abs(z) ? { x: Math.sign(x), y: 0, z: 0 } : { x: 0, y: 0, z: Math.sign(z) };
 }
 
-export function generateBody(
-  template: CelestialBodyTemplate,
-  seed: number,
-  nativeSpawnMult = 1,
-  hpScaleOverride?: number,
-): { grid: VoxelGrid; meta: SiteMeta } {
+export function generateBody(template: CelestialBodyTemplate, seed: number, nativeSpawnMult = 1): { grid: VoxelGrid; meta: SiteMeta } {
+  template = instantiateTemplate(template, seed);
   const rng = mulberry32(seed),
-    grid = new VoxelGrid(template.gridSize),
-    effectiveHpScale = hpScaleOverride ?? getBodyHpScale(template);
+    plan = template.structure.kind === 'star_system' ? systemPlan(template.structure) : null,
+    grid = new VoxelGrid(template.gridSize, plan?.cells.keys());
   const meta: SiteMeta = {
+    zones: plan?.zones.map(zone => ({ ...zone, radius: 0 })) ?? [],
+    zoneOf: new Uint8Array(plan ? grid.capacity : 0),
+    zoneInitial: new Uint32Array((plan?.zones.length ?? 0) + 1),
+    glows: [],
     bodies: [],
     hasCities: false,
     hasRings: false,
@@ -80,7 +84,7 @@ export function generateBody(
   }
   function put(i: number, id: MaterialId) {
     const m = getMaterial(id);
-    grid.set(i, id, getVoxelMaxHp(m, m.state === 'solid', effectiveHpScale));
+    grid.set(i, id, getVoxelMaxHp(m, m.state === 'solid', template.hpScale));
   }
   // Stratified material draws preserve the requested mix even in thin shells.
   // Sorting by a seeded spatial field gives high-patchiness layers coherent ore bodies.
@@ -213,8 +217,8 @@ export function generateBody(
     meta.hasCities = meta.citySites.length > 0;
   }
 
-  function body(center: Vec3, radius: number, def: SingleBodyStructure | SubBodyDef, plane = 0) {
-    const single = 'shape' in def ? def : undefined;
+  function body(center: Vec3, radius: number, def: SingleBodyStructure, plane = 0) {
+    const single = def;
     const salt = integer(rng, [0, 0x7fffffff]);
     const cells: Array<{ i: number; r: number }> = [];
     const craters = Array.from({ length: single?.craters ? integer(rng, single.craters) : 0 }, () => ({
@@ -251,11 +255,14 @@ export function generateBody(
     cells.sort((a, b) => a.r - b.r);
     const bulk = single ? Math.round(volume(radius) * single.fillFactor) : cells.filter((cell) => cell.r < 1).length;
     const terrain = cells.slice(0, bulk);
-    // For irregular bodies normalize to the fitted surface so each shell has its data-defined share.
     const edge = terrain[bulk - 1].r;
     const layers = new Map<LayerDef, number[]>(def.layers.map((l) => [l, []]));
-    for (const cell of terrain) {
-      const r = Math.min(0.999999, cell.r / edge);
+    for (const [rank, cell] of terrain.entries()) {
+      // Craters and lobes distort the apparent radius on small grids. Convert the
+      // sorted volume percentile back to a radius for the catalog's cubic shares.
+      const r = single?.shape === 'potato' || single?.shape === 'bilobed'
+        ? Math.cbrt((rank + 0.5) / bulk)
+        : Math.min(0.999999, cell.r / edge);
       const layer = def.layers.find((l) => r >= l.rMin && r < l.rMax)!;
       layers.get(layer)!.push(cell.i);
     }
@@ -289,11 +296,14 @@ export function generateBody(
       }
     }
     for (const vein of single?.veins ?? []) {
-      const pool = terrain.filter((c) => c.r / edge >= vein.rMin && c.r / edge <= vein.rMax).map((c) => c.i);
-      const available = new Set(pool);
+      const available = new Set(
+        terrain.filter((c) => c.r / edge >= vein.rMin && c.r / edge <= vein.rMax).map((c) => c.i),
+      );
       const count = integer(rng, vein.count);
       for (let v = 0; v < count && available.size; v++) {
-        let i = pool[integer(rng, [0, pool.length - 1])];
+        // Starting on a previous vein would erase an entire ore draw on small asteroids.
+        const starts = [...available];
+        let i = starts[integer(rng, [0, starts.length - 1])];
         const length = integer(rng, vein.length);
         for (let s = 0; s < length && available.has(i); s++) {
           put(i, vein.material);
@@ -307,7 +317,7 @@ export function generateBody(
         }
       }
     }
-    const bands = single?.bands;
+    const bands = def.bands;
     if (bands) {
       const storms = Array.from({ length: integer(rng, bands.stormSpots) }, () => direction(rng));
       for (const { i, r } of terrain) {
@@ -332,7 +342,7 @@ export function generateBody(
         grid.colorOverride[i] = rgb + 1;
       }
     }
-    if (def.cities && (('inhabited' in def && def.inhabited) || rng() < template.hasCitiesChance)) {
+    if (def.cities && rng() < template.hasCitiesChance) {
       cities(
         center,
         terrain.map((c) => c.i),
@@ -375,163 +385,47 @@ export function generateBody(
         const expected = expectedCount(m.material);
         if (expected <= 50) continue;
         const existing = terrain.filter((c) => grid.materialDef(c.i)?.id === m.material).length;
-        const interior = terrain.filter((c) => c.r / edge > 0.25 && c.r / edge < 0.6);
+        const interior = terrain.filter((c) => c.r / edge > 0.67 && c.r / edge < 0.88);
         for (const { i } of shuffle(interior, rng).slice(0, Math.max(0, expected - existing))) put(i, m.material);
       }
     }
   }
 
-  function galaxy(s: GalaxyStructure) {
-    const radius = grid.center * s.radiusFrac,
-      angle = radians * between(rng, s.tiltDeg),
-      phase = tau * rng();
-    grid.forEachInSphere(0, 0, 0, s.blackHoleRadiusVoxels, (i) => put(i, 'event_horizon'));
-    // Reserve the narrow features first, before filling broad overlapping components.
-    const priority = [
-      'jet',
-      'accretion_disk',
-      'globulars',
-      'arms',
-      'ring',
-      'bulge',
-      'ellipsoid',
-      'halo_filaments',
-      'disk',
-    ];
-    const knots = Array.from({ length: 8 }, () => {
-      const a = direction(rng);
-      return { x: a.x * radius * 0.86, y: a.y * radius * 0.86, z: a.z * radius * 0.86 };
-    });
-    for (const comp of [...s.components].sort((a, b) => priority.indexOf(a.id) - priority.indexOf(b.id))) {
-      const candidates: Array<{ i: number; score: number }> = [];
-      grid.forEachInSphere(0, 0, 0, Math.min(grid.center + 0.4, radius + 1), (i, d) => {
-        if (!grid.isEmpty(i)) return;
-        const p = rotateX(grid.worldOf(i), -angle),
-          r = Math.hypot(p.x, p.z),
-          h = Math.abs(p.y);
-        // Preserve a flared axial sightline through the bulge on either side of the disk.
-        if (comp.id !== 'accretion_disk' && r < s.blackHoleRadiusVoxels + 2.4 + h * 1.25) {
-          if (comp.id !== 'jet' || h < radius * 0.55) return;
-        }
-        const theta = Math.atan2(p.z, p.x) - phase;
-        let score: number;
-        switch (comp.id) {
-          case 'accretion_disk':
-            score = Math.hypot((r - s.blackHoleRadiusVoxels - 1) * 0.75, h * 2);
-            break;
-          case 'jet':
-            score = r * 2 + Math.abs(h - radius * 0.45) * 0.2;
-            break;
-          case 'bulge':
-            score = d / s.bulgeRadiusVoxels;
-            break;
-          case 'disk':
-            score = h / Math.max(1, s.diskThicknessVoxels * 0.5) + (r / radius) * 0.45 + rng() * 2.3;
-            break;
-          case 'ring': {
-            const inner = s.ringInnerVoxels!,
-              outer = s.ringOuterVoxels!;
-            score = Math.max(0, inner - r, r - outer) * 2 + h / s.diskThicknessVoxels + rng() * 0.85;
-            break;
-          }
-          case 'arms': {
-            const arms = s.armCount!,
-              twist = (tau * s.armWindingTurns! * Math.log1p(r / 3)) / Math.log1p(radius / 3);
-            const arc =
-              (Math.abs(Math.atan2(Math.sin(arms * (theta - twist)), Math.cos(arms * (theta - twist)))) / arms) * r;
-            score = Math.hypot(arc / s.armWidthVoxels!, h / s.diskThicknessVoxels) + rng() * 0.65;
-            break;
-          }
-          case 'ellipsoid': {
-            const [a, b, c] = s.axisRatio!;
-            score = Math.hypot(p.x / a, p.y / b, p.z / c) / radius + rng() * 0.7;
-            break;
-          }
-          case 'globulars':
-            score = Math.min(...knots.map((k) => distance(p, k)));
-            break;
-          case 'halo_filaments': {
-            const shell = radius * (0.83 + 0.1 * Math.sin(3 * theta + phase));
-            const wave = 0.52 * radius * Math.sin(2 * theta + phase);
-            score = Math.abs(d - shell) * 0.65 + Math.min(Math.abs(p.y - wave), Math.abs(p.y + wave)) + rng();
-            break;
-          }
-        }
-        candidates.push({ i, score: score + rng() * 0.12 });
-      });
-      candidates.sort((a, b) => a.score - b.score);
-      const chosen = candidates.slice(0, comp.targetVoxels).map((c) => c.i);
-      fill(chosen, comp.materials, 0.38);
-      if (comp.id === 'accretion_disk') {
-        for (const i of chosen) grid.colorOverride[i] = 0xff9b44 + 1;
-      }
-    }
-  }
-
   const s = template.structure;
-  if (s.kind === 'star_system') {
-    const tilt = radians * between(rng, s.planeTiltDeg);
-    meta.beltPlaneTiltRad = tilt;
-    const planets = s.planets.filter((p) => rng() < p.spawnChance);
-    const separation = radians * s.minAngularSeparationDeg;
-    const freeArc = tau - planets.length * separation;
-    const gaps = planets.map(() => 0.2 + rng());
-    const sum = gaps.reduce((a, b) => a + b, 0);
-    let angle = rng() * tau;
-    for (const [n, sub] of [s.star, ...shuffle(planets, rng)].entries()) {
-      const orbit = sub.orbitRadiusVoxels;
-      const center = rotateX({ x: orbit * Math.cos(angle), y: 0, z: orbit * Math.sin(angle) }, tilt);
-      meta.bodies.push({ id: sub.id, center, radius: sub.radiusVoxels, role: sub.role });
-      body(center, sub.radiusVoxels, sub, tilt);
-      if (n) angle += separation + (freeArc * gaps[n - 1]) / sum;
+  if (plan) {
+    meta.beltPlaneTiltRad = plan.tilt;
+    meta.bodies.push(...plan.bodies);
+    meta.citySites.push(...plan.cities);
+    meta.hasCities = plan.cities.length > 0;
+    meta.hasRings = plan.rings;
+    for (const [key, cell] of plan.cells) {
+      const i = grid.fromLatticeKey(key);
+      if (i < 0) throw new Error(`Missing storage for ${template.id} lattice key ${key}`);
+      const zone = meta.zones[cell.zone];
+      zone.radius = Math.max(zone.radius, distance(grid.worldOf(i), zone.center) + 0.5);
+      put(i, cell.material);
+      grid.colorOverride[i] = cell.paint;
+      meta.zoneOf[i] = cell.zone + 1;
+      meta.zoneInitial[cell.zone + 1]++;
     }
-    const belt = s.belt;
-    fill(
-      annulus(origin, belt.innerRadiusVoxels, belt.outerRadiusVoxels, belt.thicknessVoxels, tilt).slice(
-        0,
-        belt.targetVoxels,
-      ),
-      belt.materials,
-    );
-  } else if (s.kind === 'cluster' || s.kind === 'filament' || s.kind === 'shell_anomaly') {
-    const sample = createExpansionSampler(s, template.gridSize);
-    const groups = new Map<readonly MaterialWeight[], number[]>();
-    const c = grid.center;
-    for (let z = -c; z <= c; z++) {
-      for (let y = -c; y <= c; y++) {
-        for (let x = -c; x <= c; x++) {
-          const place = sample(x, y, z);
-          if (!place || rng() >= place.coverage) continue;
-          const index = grid.voxelAtWorld(x, y, z);
-          if (place.materials.length === 1) put(index, place.materials[0].material);
-          else {
-            const group = groups.get(place.materials);
-            if (group) group.push(index);
-            else groups.set(place.materials, [index]);
-          }
-        }
-      }
-    }
-    for (const [mix, cells] of groups) fill(cells, mix, 0.48);
-    if (s.kind === 'cluster') {
-      for (let i = 0; i < s.nodeCount; i++) {
-        const angle = tau * i / s.nodeCount;
-        const spread = s.spreadRadiusVoxels;
-        const center = { x: spread * Math.cos(angle), y: 0.25 * spread * Math.sin(2 * angle), z: spread * Math.sin(angle) };
-        const [lo, hi] = s.nodeRadiusRange;
-        meta.bodies.push({ id: 'node_' + i, center, radius: lo + (hi - lo) * i / (s.nodeCount - 1), role: 'planet' });
-      }
-    } else meta.bodies.push({ id: template.id, center: { ...origin }, radius: c * 0.78, role: 'main' });
-  } else {
+  } else if (s.kind !== 'single' && s.kind !== 'star_system') {
+    const plan = buildBlueprint(s.shape, template.gridSize, seed);
+    sampleBlueprint(plan, rng, (i, material, paint) => {
+      put(i, material);
+      grid.colorOverride[i] = paint;
+    });
+    meta.glows.push(...plan.glows);
+    if (plan.nodes.length) for (const n of plan.nodes) meta.bodies.push({ ...n, role: 'planet' });
+    else meta.bodies.push({ id: template.id, center: { ...origin }, radius: grid.center * 0.78, role: 'main' });
+  } else if (s.kind === 'single') {
     const radius = grid.center * s.radiusFrac;
     meta.bodies.push({ id: template.id, center: { ...origin }, radius, role: 'main' });
-    if (s.kind === 'single') body(origin, radius, s);
-    else galaxy(s);
+    body(origin, radius, s);
   }
 
-  freezeGrid(grid, effectiveHpScale, template.initialTempK, 0, undefined, undefined, true);
+  freezeGrid(grid, template.hpScale, template.initialTempK, 0, undefined, undefined, true);
   const surface: number[] = [];
-  for (let i = 0; i < grid.material.length; i++) {
+  for (const i of grid.sortedActive()) {
     const m = grid.materialDef(i);
     if (!m) continue;
     meta.compositionByMaterial[m.id] = (meta.compositionByMaterial[m.id] ?? 0) + 1;

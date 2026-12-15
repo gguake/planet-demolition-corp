@@ -35,7 +35,7 @@ export interface RenderEntity {
 }
 export function entityPose(e: Entity, site: Site, reducedMotion = false, relocatingEntityId: number | null = null): RenderEntity {
   const t = site.elapsedSec,
-    size = site.grid.size;
+    size = site.detailSize;
   const pose: RenderEntity = {
     time: reducedMotion ? 0 : t,
     grounded: e.supportIndex >= 0,
@@ -54,7 +54,7 @@ export function entityPose(e: Entity, site: Site, reducedMotion = false, relocat
     const fleeing = e.kind === 'alien' && t < e.fleeUntil;
     pose.modelKey = e.kind === 'robot' ? 'slave_robot' : e.traits[0].modelKey;
     pose.tintHex = e.kind === 'alien' ? e.traits[1]?.accentHex : undefined;
-    pose.scale = Math.max(e.scale * 1.15, size / 14);
+    pose.scale = Math.min(1.35, Math.max(0.95, e.scale * 1.05));
     pose.bob = e.moving || e.movement > 0 ? (fleeing ? 0.14 : 0.08) * Math.abs(Math.sin(t * (fleeing ? 15 : 8) + e.id)) : 0;
     pose.tilt = fleeing ? 0.28 * Math.sin(t * 20 + e.id) : Math.max(0, 1 - (t - e.lastSwing) * 4) * 0.7;
     if (e.kind === 'alien' && e.swellUntil) pose.pulse = 1 + 0.23 * (1 + Math.sin(t * 22));
@@ -79,17 +79,17 @@ export function entityPose(e: Entity, site: Site, reducedMotion = false, relocat
           (e.origin === 'deployed' ? workFactor(e) * site.buffs.policyStats.alienEffMult * requireToolStat('abduction_beam', 'efficiencyMult', site.account.upgradeLevels) : 1);
     }
   } else if (e.kind === 'bomb' || e.kind === 'cryo_bomb') {
-    pose.scale = Math.max(e.scale * 1.15, size / 14);
+    pose.scale = Math.min(1.35, Math.max(0.95, e.scale * 1.08));
     if (pose.grounded) pose.pos = offset(site.grid.worldOf(e.supportIndex), e.up, cubeSupport(e.up));
     pose.pulse = 1 + 0.09 * Math.sin(8 * Math.log(0.08 + Math.max(0, e.detonateAt - t)));
   } else if (e.kind === 'dyson_cooler') {
-    pose.scale = Math.min(Math.max(3.2, site.radius * 0.36), 7);
+    pose.scale = Math.min(Math.max(3.2, site.detailRadius * 0.36), 7);
     pose.surface = offset(e.pos, e.up, pose.grounded ? -DYSON_HOVER_HEIGHT : 0);
-    pose.pos = offset(pose.surface, e.up, Math.max(2.6, site.radius * 0.28));
+    pose.pos = offset(pose.surface, e.up, Math.max(2.6, site.detailRadius * 0.28));
     pose.yaw = t * 0.65;
     pose.bob = 0.14 * Math.sin(t + e.id);
   } else {
-    pose.scale = Math.max(1.1, size / (e.kind === 'cryo_tower' ? 10 : 11));
+    pose.scale = Math.min(2, Math.max(1.1, size / 24));
     if (e.kind === 'cryo_tower' || e.kind === 'entropy_inverter') {
       pose.aura = requireToolStat(e.kind, 'auraRadius', site.account.upgradeLevels);
       pose.yaw = e.kind === 'cryo_tower' ? t : 0.12 * Math.sin(t * 0.8);

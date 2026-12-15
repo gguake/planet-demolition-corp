@@ -9,7 +9,7 @@ export const dimensional_slicer: Action = (ctx, pick) => {
   const stat = stats(ctx, 'dimensional_slicer');
   const thickness = stat('sliceThickness'), power = stat('power');
   const damage = areaDamage(site, p, source(site, 'dimensional_slicer'));
-  for (let i = 0; i < site.grid.material.length; i++) {
+  for (const i of site.grid.sortedActive()) {
     if (site.grid.isEmpty(i)) continue;
     const w = site.grid.worldOf(i);
     if (Math.abs((w.x - p.x) * n.x + (w.y - p.y) * n.y + (w.z - p.z) * n.z) <= thickness / 2)

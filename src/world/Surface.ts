@@ -75,6 +75,12 @@ export function land(s: Site, e: SurfacePose, index: number, hover = 0) {
 }
 export function settle(s: Site, e: SurfacePose, dt: number, hover = 0): SettleState {
   const grid = s.grid;
+  const evacuate = (index: number) => {
+    // During simulation a newly frozen roof can bury a moving actor. Reuse the
+    // normal hop interpolation. Instant positioning is reserved for restoration.
+    if (dt > 0 && Number.isFinite(dt) && !hover) beginStep(s, e, index, SURFACE_FALL_SPEED, 0, true);
+    else land(s, e, index, hover);
+  };
   if (grid.isSolidSupport(e.supportIndex)) {
     // Only the resting pose determines burial. A hop can cross a dome lip.
     if (e.stepTarget < 0 && !isExposed(s, e.supportIndex, hover)) {
@@ -88,7 +94,7 @@ export function settle(s: Site, e: SurfacePose, dt: number, hover = 0): SettleSt
       if (safe < 0) safe = grid.nearestExposed(e.pos, free, grid.size * 2);
       if (safe < 0) safe = grid.nearestExposed(e.pos, i => !headroomBlocked(s, i, hover), grid.size * 2);
       if (safe >= 0) {
-        land(s, e, safe, hover);
+        evacuate(safe);
         return 'evicted';
       }
     }
@@ -115,7 +121,7 @@ export function settle(s: Site, e: SurfacePose, dt: number, hover = 0): SettleSt
             e.supportIndex = -1;
             return 'stranded';
           }
-          land(s, e, safe, hover);
+          evacuate(safe);
           return 'evicted';
         }
         land(s, e, i, hover);
@@ -209,7 +215,6 @@ export function findReachableTarget(
   ensureBfsBuffers(g.material.length);
   const stamp = bfsStamp;
   const n = g.size;
-  const n2 = n * n;
   const flags = g.flags;
   const maxR2 = Number.isFinite(maxRadius) ? maxRadius * maxRadius + 1e-6 : Infinity;
   bfsVisited[start] = stamp;
@@ -225,10 +230,7 @@ export function findReachableTarget(
     const waveEnd = tail;
     for (; head < waveEnd; head++) {
       const cur = bfsQueue[head];
-      const row = Math.floor(cur / n);
-      const ci = cur % n,
-        cj = row % n,
-        ck = Math.floor(row / n);
+      const { i: ci, j: cj, k: ck } = g.coords(cur);
       const iMin = ci > 0 ? ci - 1 : 0,
         iMax = ci + 1 < n ? ci + 1 : n - 1;
       const jMin = cj > 0 ? cj - 1 : 0,
@@ -236,12 +238,10 @@ export function findReachableTarget(
       const kMin = ck > 0 ? ck - 1 : 0,
         kMax = ck + 1 < n ? ck + 1 : n - 1;
       for (let kk = kMin; kk <= kMax; kk++) {
-        const kOff = kk * n2;
         for (let jj = jMin; jj <= jMax; jj++) {
-          const jkOff = kOff + jj * n;
           for (let ii = iMin; ii <= iMax; ii++) {
-            const next = ii + jkOff;
-            if (bfsVisited[next] === stamp) continue;
+            const next = g.index(ii, jj, kk);
+            if (next < 0 || bfsVisited[next] === stamp) continue;
             if (!(flags[next] & FLAG_EXPOSED) || !g.isSolidSupport(next)) continue;
             bfsVisited[next] = stamp;
             const di = ii - startCoords.i,
@@ -283,7 +283,6 @@ export function findBestReachableTarget(
   ensureBfsBuffers(g.material.length);
   const stamp = bfsStamp;
   const n = g.size;
-  const n2 = n * n;
   const flags = g.flags;
   const maxR2 = Number.isFinite(maxRadius) ? maxRadius * maxRadius + 1e-6 : Infinity;
   bfsVisited[start] = stamp;
@@ -304,10 +303,7 @@ export function findBestReachableTarget(
 
   while (head < tail) {
     const cur = bfsQueue[head++];
-    const row = Math.floor(cur / n);
-    const ci = cur % n,
-      cj = row % n,
-      ck = Math.floor(row / n);
+    const { i: ci, j: cj, k: ck } = g.coords(cur);
     const iMin = ci > 0 ? ci - 1 : 0,
       iMax = ci + 1 < n ? ci + 1 : n - 1;
     const jMin = cj > 0 ? cj - 1 : 0,
@@ -315,12 +311,10 @@ export function findBestReachableTarget(
     const kMin = ck > 0 ? ck - 1 : 0,
       kMax = ck + 1 < n ? ck + 1 : n - 1;
     for (let kk = kMin; kk <= kMax; kk++) {
-      const kOff = kk * n2;
       for (let jj = jMin; jj <= jMax; jj++) {
-        const jkOff = kOff + jj * n;
         for (let ii = iMin; ii <= iMax; ii++) {
-          const next = ii + jkOff;
-          if (bfsVisited[next] === stamp) continue;
+          const next = g.index(ii, jj, kk);
+          if (next < 0 || bfsVisited[next] === stamp) continue;
           if (!(flags[next] & FLAG_EXPOSED) || !g.isSolidSupport(next)) continue;
           bfsVisited[next] = stamp;
           const di = ii - startCoords.i,
@@ -353,7 +347,8 @@ export function findBestReachableTarget(
 function advanceStep(s: Site, e: SurfacePose, speed: number, dt: number) {
   const span = distance(e.stepFrom, e.stepTo);
   const longHop = span > 1.85;
-  const rate = longHop ? speed / span : speed;
+  // Crossing open space between bodies never takes longer than 2.5 s of simulated time.
+  const rate = longHop ? Math.max(speed / span, s.grid.sparse ? 0.4 : 0) : speed;
   e.stepProgress = Math.min(1, e.stepProgress + rate * dt);
   const k = e.stepProgress;
   const smooth = k * k * (3 - 2 * k);

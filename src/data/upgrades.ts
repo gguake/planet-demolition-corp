@@ -21,7 +21,6 @@
  * 최근 실행 결과와 확장 규약은 docs/EXPANSION_SPEC.md 에 있다.
  */
 
-import { COSMIC_TIERS, getTierCosmicScale } from './celestialBodies.ts';
 import type { CosmicTier } from './celestialBodies.ts';
 import type { MaterialCategory } from './materials.ts';
 import { formatHp } from './balance.ts';
@@ -43,8 +42,6 @@ export interface ResourceCostCurve {
 export interface UpgradeCostCurve {
   baseCredits: number;
   creditGrowth: number;
-  /** 단계별 고정 크레딧 가격표 (지정 시 baseCredits/creditGrowth 대신 사용) */
-  creditsByLevel?: readonly number[];
   resource?: ResourceCostCurve;
 }
 
@@ -298,35 +295,6 @@ export interface GlobalUpgradeEffect {
   perLevel: number;
 }
 
-export const COSMIC_OUTPUT_SPEC_ID = 'cosmic_output_spec';
-
-/** 출력 규격이 현장 우주 등급에 미달할 때 장갑 관통률(최대 체력 비례 피해)에 곱해지는 감쇠 배율 */
-export const UNDER_SPEC_PIERCE_MULT = 0.1;
-
-export interface CosmicSpecStep {
-  level: number;
-  tier: CosmicTier;
-  unlockLicenseLevel: number;
-  nameKo: string;
-  scale: number;
-  costCredits: number;
-}
-
-/**
- * 출력 규격 개조 8단계 (T1 소행성 = 1 기준, T5 항성계는 T4 항성과 규격 공유).
- * 면허 승급만으로 출력이 자동 도약하지 않고, 플레이어가 자재과에서 직접 개조해 우주 규모 벽을 돌파한다.
- */
-export const COSMIC_SPEC_STEPS: readonly CosmicSpecStep[] = [
-  { level: 1, tier: 2, unlockLicenseLevel: 3, nameKo: '행성급 출력 규격', scale: 1e11, costCredits: 300 },
-  { level: 2, tier: 3, unlockLicenseLevel: 5, nameKo: '거대 행성급 출력 규격', scale: 1e12, costCredits: 6_000 },
-  { level: 3, tier: 4, unlockLicenseLevel: 7, nameKo: '항성급 출력 규격', scale: 1e14, costCredits: 75_000 },
-  { level: 4, tier: 6, unlockLicenseLevel: 11, nameKo: '은하급 출력 규격', scale: 1e24, costCredits: 6_000_000 },
-  { level: 5, tier: 7, unlockLicenseLevel: 13, nameKo: '은하단급 출력 규격', scale: 1e26, costCredits: 15_000_000 },
-  { level: 6, tier: 8, unlockLicenseLevel: 15, nameKo: '거대 구조급 출력 규격', scale: 1e27, costCredits: 45_000_000 },
-  { level: 7, tier: 9, unlockLicenseLevel: 17, nameKo: '이상체급 출력 규격', scale: 1e28, costCredits: 75_000_000 },
-  { level: 8, tier: 10, unlockLicenseLevel: 19, nameKo: '다중우주급 출력 규격', scale: 1e31, costCredits: 105_000_000 },
-] as const;
-
 export interface GlobalUpgradeDef {
   id: string;
   glyph: string;
@@ -336,31 +304,11 @@ export interface GlobalUpgradeDef {
   flavorKo: string;
   maxLevel: number;
   unlockLicenseLevel: number;
-  /** 단계별 필요 면허 등급 (0-indexed: currentLevel → currentLevel + 1) */
-  licenseByLevel?: readonly number[];
   effects: GlobalUpgradeEffect[];
   cost: UpgradeCostCurve;
 }
 
 export const GLOBAL_UPGRADES: readonly GlobalUpgradeDef[] = [
-  {
-    id: COSMIC_OUTPUT_SPEC_ID,
-    glyph: '⚡',
-    nameKo: '출력 규격 개조',
-    nameEn: 'Cosmic Output Spec',
-    descKo: '전 장비의 우주 규모 출력 규격을 상위 등급으로 끌어올린다. 로봇과 파견 외계인에게도 적용된다.',
-    flavorKo:
-      '곡괭이는 그대로다. 바뀐 것은 곡괭이가 상대해도 된다고 본사가 허가한 대상의 크기다.',
-    maxLevel: COSMIC_SPEC_STEPS.length,
-    unlockLicenseLevel: COSMIC_SPEC_STEPS[0].unlockLicenseLevel,
-    licenseByLevel: COSMIC_SPEC_STEPS.map((s) => s.unlockLicenseLevel),
-    effects: [],
-    cost: {
-      baseCredits: COSMIC_SPEC_STEPS[0].costCredits,
-      creditGrowth: 1,
-      creditsByLevel: COSMIC_SPEC_STEPS.map((s) => s.costCredits),
-    },
-  },
   {
     id: 'cargo_magnet',
     glyph: '🧲',
@@ -517,7 +465,7 @@ export const LICENSE_LEVELS: readonly LicenseLevelDef[] = [
     unlocksTier: 4,
     promotionBonusCredits: 150000,
     globalDamageMult: 1.35,
-    perkKo: '항성 수주 자격. 다이슨 냉각 사이펀 설치 인가.',
+    perkKo: '단일 항성계 수주 자격. 다이슨 냉각 사이펀 설치 인가.',
   },
   {
     level: 8,
@@ -535,7 +483,7 @@ export const LICENSE_LEVELS: readonly LicenseLevelDef[] = [
     unlocksTier: 5,
     promotionBonusCredits: 1500000,
     globalDamageMult: 1.5,
-    perkKo: '항성계 종합 철거 자격. 초공간 우회도로 건설기 임차 계약 체결.',
+    perkKo: '문명 항성계 종합 철거 자격. 초공간 우회도로 건설기 임차 계약 체결.',
   },
   {
     level: 10,
@@ -613,57 +561,6 @@ export function getLicenseLevelDef(level: number): LicenseLevelDef {
   return LICENSE_LEVELS[clamped - 1] as LicenseLevelDef;
 }
 
-/** 현재 면허 등급으로 해금된 최고 우주 등급의 장비 출력 규격 배율 (상한/참조용) */
-export function getLicenseCosmicScale(licenseLevel: number): number {
-  let scale = 1;
-  for (const tier of COSMIC_TIERS) {
-    if (tier.unlockLicenseLevel <= licenseLevel) scale = tier.cosmicScale;
-  }
-  return scale;
-}
-
-/** 주어진 면허 등급으로 구매할 수 있는 최대 출력 규격 개조 단계 (0..8) */
-export function getCosmicSpecLevelForLicense(licenseLevel: number): number {
-  let lv = 0;
-  for (const step of COSMIC_SPEC_STEPS) {
-    if (step.unlockLicenseLevel <= licenseLevel) lv = step.level;
-  }
-  return lv;
-}
-
-/** 플레이어가 실제로 구매 완료한 출력 규격 배율 (미구매 시 1) */
-export function getOwnedCosmicScale(levels: UpgradeLevels): number {
-  const lv = Math.max(0, Math.min(COSMIC_SPEC_STEPS.length, Math.floor(levels[COSMIC_OUTPUT_SPEC_ID] ?? 0)));
-  return lv === 0 ? 1 : (COSMIC_SPEC_STEPS[lv - 1] as CosmicSpecStep).scale;
-}
-
-/** 현장 우주 등급에서 실제 적용되는 출력 규격 배율 (하위 등급 과잉 철거 방지 조례로 현장 등급 규격이 상한) */
-export function getSiteCosmicScale(levels: UpgradeLevels, siteTier: CosmicTier): number {
-  return Math.min(getOwnedCosmicScale(levels), getTierCosmicScale(siteTier));
-}
-
-/** 해당 우주 등급 천체에 대해 플레이어의 출력 규격 개조가 미달인지 여부 */
-export function isUnderSpecForTier(levels: UpgradeLevels, siteTier: CosmicTier): boolean {
-  return getOwnedCosmicScale(levels) < getTierCosmicScale(siteTier);
-}
-
-/** 해당 우주 등급 천체를 정상 철거하기 위해 필요한 출력 규격 단계 (T1은 null) */
-export function getRequiredCosmicSpecForTier(siteTier: CosmicTier): CosmicSpecStep | null {
-  const needed = getTierCosmicScale(siteTier);
-  if (needed <= 1) return null;
-  return COSMIC_SPEC_STEPS.find((s) => s.scale >= needed) ?? null;
-}
-
-/** 면허 승급 특전(globalDamageMult) × 현장에 적용되는 구매 출력 규격 배율 */
-export function getEffectiveDamageMult(licenseLevel: number, levels: UpgradeLevels, siteTier: CosmicTier): number {
-  return getLicenseLevelDef(licenseLevel).globalDamageMult * getSiteCosmicScale(levels, siteTier);
-}
-
-/** @deprecated 자동 면허 배율 대신 getEffectiveDamageMult 사용. 참조용으로 유지. */
-export function getLicenseEffectiveDamageMult(licenseLevel: number): number {
-  return getLicenseLevelDef(licenseLevel).globalDamageMult * getLicenseCosmicScale(licenseLevel);
-}
-
 /** 누적 경험치 → 면허 등급 */
 export function getLicenseLevelForXp(xp: number): number {
   let level = 1;
@@ -697,7 +594,6 @@ export interface UpgradeEntry {
   descKo: string;
   maxLevel: number;
   unlockLicenseLevel: number;
-  licenseByLevel?: readonly number[];
   cost: UpgradeCostCurve;
 }
 
@@ -726,7 +622,6 @@ function buildUpgradeEntries(): UpgradeEntry[] {
       descKo: g.descKo,
       maxLevel: g.maxLevel,
       unlockLicenseLevel: g.unlockLicenseLevel,
-      licenseByLevel: g.licenseByLevel,
       cost: g.cost,
     });
   }
@@ -760,25 +655,13 @@ export interface UpgradeCost {
   resource: { category: MaterialCategory; amount: number } | null;
 }
 
-/** 현재 레벨에서 다음 단계를 구매하는 데 필요한 면허 등급 */
-export function getUpgradeRequiredLicense(id: string, currentLevel: number): number {
-  const entry = UPGRADE_BY_ID[id];
-  if (!entry) throw new Error(`[upgrades] 알 수 없는 업그레이드: ${id}`);
-  if (entry.licenseByLevel && currentLevel < entry.licenseByLevel.length) {
-    return entry.licenseByLevel[currentLevel] as number;
-  }
-  return entry.unlockLicenseLevel;
-}
-
 /** 현재 레벨에서 다음 레벨로 올리는 가격. 이미 최고 레벨이면 null */
 export function getUpgradeCost(id: string, currentLevel: number): UpgradeCost | null {
   const entry = UPGRADE_BY_ID[id];
   if (!entry) throw new Error(`[upgrades] 알 수 없는 업그레이드: ${id}`);
   if (currentLevel >= entry.maxLevel) return null;
   const c = entry.cost;
-  const credits = c.creditsByLevel
-    ? (c.creditsByLevel[currentLevel] as number)
-    : round2(c.baseCredits * Math.pow(c.creditGrowth, currentLevel));
+  const credits = round2(c.baseCredits * Math.pow(c.creditGrowth, currentLevel));
   let resource: UpgradeCost['resource'] = null;
   if (c.resource && currentLevel >= c.resource.fromLevel) {
     resource = {
@@ -906,7 +789,6 @@ export interface ToolSynergyView {
 export function getToolSynergiesFor(
   toolId: ToolId,
   levels: UpgradeLevels,
-  cosmicScale = getOwnedCosmicScale(levels),
 ): ToolSynergyView[] {
   return TOOL_SYNERGIES.filter((s) => s.targetTool === toolId).map((def) => {
     const sourceTool = TOOL_BY_ID[def.sourceTool];
@@ -919,9 +801,9 @@ export function getToolSynergiesFor(
     let shortTextKo: string;
     let detailTextKo: string;
     if (def.mode === 'inherit_power') {
-      const srcPower = (getToolStat(def.sourceTool, 'power', levels) ?? 1) * cosmicScale;
+      const srcPower = getToolStat(def.sourceTool, 'power', levels) ?? 1;
       const mult = getToolStat(toolId, def.stat, levels) ?? 1;
-      const totalPower = getToolStrikeStats(toolId, levels).power * cosmicScale;
+      const totalPower = getToolStrikeStats(toolId, levels).power;
       const exact = Math.abs(srcPower - Math.round(srcPower)) < 1e-6 && srcPower < 1e5 && totalPower < 1e5;
       const eq = exact ? '=' : '≈';
       shortTextKo = `위력 ${formatHp(totalPower)}`;
@@ -966,14 +848,6 @@ export function getToolStat(toolId: ToolId, stat: ToolStatKey, levels: UpgradeLe
   }
   if (stat === 'yieldMult') value = Math.min(1, value);
   return value;
-}
-
-/** 장비의 우주 규모 규격 배율을 반영한 실질 표기 위력 (UI 표시용) */
-export function getToolEffectivePower(toolId: ToolId, levels: UpgradeLevels, siteTier?: CosmicTier): number | undefined {
-  const power = getToolStat(toolId, 'power', levels);
-  if (power === undefined) return undefined;
-  const scale = siteTier !== undefined ? getSiteCosmicScale(levels, siteTier) : getOwnedCosmicScale(levels);
-  return power * scale;
 }
 
 /** getToolStat 과 같지만 없는 스탯이면 예외를 던진다 (호출부에서 ! 를 쓰지 않도록) */

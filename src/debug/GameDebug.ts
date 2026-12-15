@@ -1,3 +1,4 @@
+import type { Vec3 } from '../core/rng.ts';
 import {
   ALIEN_TRAIT_IDS, ACHIEVEMENTS, CONTRACT_MODIFIERS, CORPORATE_POLICIES, PRESTIGE_PERKS, TOOLS,
   CELESTIAL_BODIES,
@@ -198,7 +199,7 @@ export function installGameDebug(
     compareEstimate() {
       const s = game.site;
       if (!s) return null;
-      const est = estimateBody(s.template);
+      const est = estimateBody(s.template, s.seed);
       return {
         templateId: s.template.id,
         expected: est.voxelCount,
@@ -287,7 +288,10 @@ export function installGameDebug(
       return rendered(true);
     },
     resetSave: () => rendered(game.resetSave()),
-    setCamera: (az: number, polar: number, d?: number) => rendered(renderer.rig.setView(az, polar, d)),
+    zones: () => game.site!.meta.zones.map((z, i) => ({ ...z, voxels: game.site!.meta.zoneInitial[i + 1] })),
+    focus: (center: Vec3, radius: number) => rendered(renderer.rig.focus(center, radius)),
+    perf: () => renderer.perf(),
+    setCamera: (az: number, polar: number, d?: number, target?: Vec3) => rendered(renderer.rig.setView(az, polar, d, target)),
     screenshot: () => renderer.screenshot(),
   };
   window.__GAME_DEBUG__ = api;

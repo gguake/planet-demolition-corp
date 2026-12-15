@@ -1,7 +1,7 @@
 import { setTooltip } from './Tooltip.ts';
 import { icon } from './icons.ts';
 import {
-  CELESTIAL_BODY_BY_ID,
+  CELESTIAL_BODY_BY_ID, FEATURE_BY_ID, instantiateTemplate,
   COSMIC_TIERS,
   RANK_BY_ID,
   SPEED_BONUS_MULT,
@@ -10,8 +10,6 @@ import {
   formatScientific,
   formatTemp,
   getGlobalStat,
-  getRequiredCosmicSpecForTier,
-  isUnderSpecForTier,
   combineModifierEffects,
   getMaterial,
   getContractReward,
@@ -36,15 +34,27 @@ function surveyPreview(t: CelestialBodyTemplate, seed: number) {
     `<path d="${d}" fill="${fill}" stroke="${stroke}" stroke-width="${width}" stroke-linecap="round"/>`;
   let art: string;
   if (s.kind === 'star_system') {
-    art =
-      [17, 33, 49].map((r) => orbit(r, r * 0.38, '#8b9fbd')).join('') +
-      circle(0, 0, 7, color('stellar_plasma')) +
-      circle(12, 4, 3, color('magma')) +
-      circle(-28, -6, 4, color('water')) +
-      circle(42, 9, 5, color('hydrogen_helium'));
-    if (t.id === 'binary_system') art += circle(-12, 5, 5, '#ff995a');
-    if (t.id === 'pulsar_system') art += path('M-9-28L-2-6 M2 6L9 28', 'none', '#96eaff', 3);
-    if (t.id === 'dyson_swarm_system') art += orbit(12, 9, '#ffc558', 2);
+    const tint = (rgb: number) => '#' + rgb.toString(16).padStart(6,'0');
+    const half = (t.gridSize - 1) / 2, kx = 62 / half, ky = 27 / half, kr = 44 / half;
+    art = s.planets.map(p => orbit(p.orbitRadiusVoxels * kx, p.orbitRadiusVoxels * ky, '#8b9fbd')).join('');
+    for (const f of s.features ?? []) {
+      const def = FEATURE_BY_ID[f.id];
+      if (f.id === 'relativistic_jets') art += path('M-9-28L-2-6 M2 6L9 28', 'none', '#96eaff', 3);
+      else if (f.id === 'mass_transfer') {
+        const companion = s.planets[0];
+        const angle = companion.angle ?? 0;
+        const x = companion.orbitRadiusVoxels * kx * Math.cos(angle);
+        const y = companion.orbitRadiusVoxels * ky * Math.sin(angle);
+        art += path(`M0 0Q${x / 2 - y / 3} ${y / 2 + x / 3} ${x} ${y}`, 'none', '#ffb46a', 2);
+      } else if (def.slot === 'stellar') art += orbit(19, 9, '#ffc558', 2);
+      else if (def.kind === 'mega') art += circle(f.x * kx, f.z * ky, 2.5, '#83edff');
+    }
+    // Draw the stars last so orbit guides and landmarks never obscure a photosphere.
+    for (const p of [...s.planets.filter(p => p.role === 'planet'), s.star, ...s.planets.filter(p => p.role === 'star')]) {
+      const a = p.angle ?? 0;
+      const fill = p.photosphere ? tint(p.photosphere[1]) : color(p.ocean?.material ?? p.layers[0].materials[0].material);
+      art += circle(kx * p.orbitRadiusVoxels * Math.cos(a), ky * p.orbitRadiusVoxels * Math.sin(a), p.radiusVoxels * kr, fill);
+    }
   } else if (s.kind === 'galaxy') {
     const dust = color('nebula_gas'),
       stars = color('star_cluster');
@@ -103,16 +113,6 @@ function surveyPreview(t: CelestialBodyTemplate, seed: number) {
       circle(0, 3, 13, '#a7a2a1') +
       circle(16, -2, 10, '#c9c6bd') +
       circle(-4, 3, 4, '#747182');
-  } else if (t.archetype === 'star') {
-    const plasmaColor = t.id === 'neutron_star' ? color('neutron_crust') : color('stellar_plasma');
-    const glow =
-      t.id === 'neutron_star' ? '#5ce1e6' : (t.paletteOverrides?.stellar_plasma?.emissiveHex ?? '#ffc664');
-    art =
-      orbit(26, 26, glow, 2) +
-      circle(0, 0, 22, plasmaColor) +
-      (t.id === 'neutron_star' ? path('M-36-20L36 20', 'none', '#9be7ff', 2.5) : '') +
-      orbit(30, 30, glow, 0.6) +
-      path('M-15-9q6-9 14-7', 'none', '#ffefba', 3);
   } else if (s.bands || t.archetype === 'gas_giant' || t.archetype === 'ice_giant') {
     const bands = s.bands?.tintHexes ?? [color(s.layers.at(-1)!.materials[0].material), '#efc996'];
     art =
@@ -169,7 +169,7 @@ export function makeBoard(game: Game, s: UiState, logo: string, initialTier = 0,
     }
     const mult = getGlobalStat('contractRewardMult', s.upgradeLevels);
     s.board.forEach((o, index) => {
-      const t = CELESTIAL_BODY_BY_ID[o.templateId];
+      const t = instantiateTemplate(CELESTIAL_BODY_BY_ID[o.templateId], o.seed);
       if (tier && tier !== t.tier) return;
       const card = hook(el('article', 'offer'), 'offer');
       card.dataset.index = String(index);
@@ -181,6 +181,9 @@ export function makeBoard(game: Game, s: UiState, logo: string, initialTier = 0,
         chips = el('div', 'chips'),
         est = bodyEstimate(t);
       chips.append(chip('T' + t.tier + ' · ' + t.spectralCode), chip(t.nameKo));
+      if (t.structure.kind === 'star_system') {
+        for (const id of new Set(t.structure.features?.map(f => f.id))) chips.append(chip(FEATURE_BY_ID[id].nameKo));
+      }
       const risks = el('div', 'chips');
       risks.append(
         chip(formatTemp(t.initialTempK)),
@@ -198,20 +201,7 @@ export function makeBoard(game: Game, s: UiState, logo: string, initialTier = 0,
           '천체 철거 규모',
         );
       }
-      const specWarn = isUnderSpecForTier(s.upgradeLevels, t.tier) ? getRequiredCosmicSpecForTier(t.tier) : null;
-      if (specWarn) {
-        const warnChip = chip('규격 미달 · ' + specWarn.nameKo + ' 필요', '#f76b15');
-        setTooltip(
-          warnChip,
-          '현재 장비 출력 규격이 이 천체 규모에 미달합니다.\n자재과(본사 지원)에서 「' +
-            specWarn.nameKo +
-            '」 개조를 완료하면 정상 철거할 수 있습니다.',
-          '출력 규격 미달 주의',
-        );
-        risks.append(hpChip, warnChip, ...modifiers.map(modifierChip));
-      } else {
-        risks.append(hpChip, ...modifiers.map(modifierChip));
-      }
+      risks.append(hpChip, ...modifiers.map(modifierChip));
       const { policyStats: p, prestigeStats: h, achievementBuffs: a } = s.buffs;
       const reward = mult * effects.rewardMult * p.contractRewardMult * h.creditMult * a.creditMult;
       const accept = button(

@@ -1,4 +1,4 @@
-import { CHAIN_DETONATION_DELAY_SEC, MAX_CHAIN_DEPTH, requireToolStat } from '../data/index.ts';
+import { CHAIN_DETONATION_DELAY_SEC, MAX_CHAIN_DEPTH, requireToolStat, toAlienCombatPower } from '../data/index.ts';
 import { source } from '../tools/actions/mining.ts';
 import { areaDamage } from '../world/damage.ts';
 import { FLAG_FROZEN } from '../world/VoxelGrid.ts';
@@ -21,7 +21,9 @@ export function detonate(sys: EntitySystem, e: Charge) {
   const stat = (key: 'aoeRadius' | 'power' | 'edgeFalloff' | 'chainBonusPct' | 'freezeDurationSec') =>
     requireToolStat(e.kind, key, levels);
   const radius = stat('aoeRadius'),
-    power = stat('power') * (1 + e.chainDepth * (stat('chainBonusPct') + site.buffs.policyStats.chainBonusAdd)),
+    basePower = stat('power'),
+    chainMult = 1 + e.chainDepth * (stat('chainBonusPct') + site.buffs.policyStats.chainBonusAdd),
+    power = basePower * chainMult,
     edge = stat('edgeFalloff');
   const cryo = e.kind === 'cryo_bomb',
     hits: { i: number; dist: number }[] = [];
@@ -29,7 +31,7 @@ export function detonate(sys: EntitySystem, e: Charge) {
     if (!site.grid.isEmpty(i) && (!cryo || site.grid.flags[i] & FLAG_FROZEN)) hits.push({ i, dist });
   });
   if (cryo) site.thermal.flashFreeze(e.pos, radius, stat('freezeDurationSec'));
-  sys.shockwave(e.pos, radius, power, e.chainDepth, cryo ? 'cryo' : 'bomb');
+  sys.shockwave(e.pos, radius, toAlienCombatPower(basePower) * chainMult, e.chainDepth, cryo ? 'cryo' : 'bomb');
   const damage = areaDamage(site, e.pos, source(site, e.kind));
   for (const { i, dist } of hits) damage(i, power * (1 + ((edge - 1) * dist) / radius));
 }

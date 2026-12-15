@@ -1,6 +1,6 @@
 # 행성철거공사 (Planetary Demolition Corp.) — Architecture spec
 
-Audience: the Step 3 implementer (`gpt-6.2-astra`). Step 1 delivered the data layer in `src/data/`, the balance simulator, and this spec. Step 3 builds the playable game on top of it.
+This document describes the runtime, simulation and save layout for cosmic scale revision 5.
 
 Section numbers are referenced from code comments (`§3` boot order, `§5` voxel and thermal rules, `§7` assets, `§9` balance). Keep them stable when editing.
 
@@ -8,7 +8,7 @@ Section numbers are referenced from code comments (`§3` boot order, `§5` voxel
 
 ## §1 Scope and ground rules
 
-**What the game is.** An incremental demolition game. The player takes a demolition contract for a celestial body, destroys its voxels with 11 tools, sells the rubble, buys upgrades, earns license XP, and moves up six cosmic tiers (asteroids → rocky planets → giants → stars → a star system → galaxies). A full run from license level 1 to 12 is designed to take 25–35 minutes.
+Players demolish 42 types of celestial bodies using 16 tools, sell resources from 53 materials and progress through 20 license levels across ten cosmic tiers. The simulator targets 105–125 minutes to license 20 at skill 1.0.
 
 **Stack (installed and verified).** three 0.172.0, TypeScript 7.0.2, Vite 8.4.2, vite-plugin-singlefile 2.3.4, Node 24.18.1. No UI framework, no other runtime dependency. `npm run build` must keep producing exactly one file, `dist/index.html`, that runs from `file://`.
 
@@ -63,8 +63,8 @@ src/
   data/                        ✅ READ-ONLY for Step 3 except for balance fixes
     index.ts                      barrel — import everything from './data/index.ts'
     materials.ts                  32 materials
-    celestialBodies.ts            6 tiers, 17 templates, name generators
-    tools.ts                      11 tools + their upgrade definitions
+    celestialBodies.ts            10 tiers, 42 templates, name generators
+    tools.ts                      16 tools + their upgrade definitions
     aliens.ts                     6 traits, species generator
     upgrades.ts                   cost curves, global upgrades, license levels, stat math
     balance.ts                    constants, thermal model, payout formulas, estimator
@@ -90,7 +90,7 @@ src/
     Robot.ts  Alien.ts  Device.ts  Charge.ts
   render/
     Renderer.ts                scene, lights, backdrop, resize, frame
-    CameraRig.ts               orbit camera
+    CameraRig.ts               orbit, pan, zoom and landmark focus
     Picking.ts                 voxel DDA raycast (§4.4)
     VoxelMesh.ts               instanced voxel batches (§6.7)
     AssetLoader.ts             GLB registry with procedural fallback (§7)
@@ -99,6 +99,7 @@ src/
     UiStore.ts                 UI state snapshot + subscribe (§8.1)
     UIRoot.ts  Hud.ts  Toolbar.ts  ContractBoard.ts  Shop.ts  Bay.ts
     Receipt.ts  EventPopup.ts  Notice.ts  Toast.ts  SpeechBubbles.ts  Guide.ts
+    FocusBar.ts                system navigation and live clearance
     styles.css                 one stylesheet, imported from main.ts (inlined by the build)
   debug/
     GameDebug.ts               window.__GAME_DEBUG__ (§8.3)
@@ -143,7 +144,7 @@ type GamePhase = 'loading' | 'intro' | 'board' | 'site' | 'receipt' | 'ending';
 
 ```
 loading → intro → site → receipt → board → site → receipt → board → …
-                                      └→ ending (first time license 12 is reached) → board
+                                      └→ ending (first time license 20 is reached) → board
 ```
 
 `document.body.dataset.phase` always mirrors the current phase.
@@ -166,14 +167,15 @@ loading → intro → site → receipt → board → site → receipt → board 
 - A site is a cubic grid of `N = template.gridSize` voxels per axis. Voxel indices are integers `(i, j, k)` with `0 ≤ i, j, k ≤ N − 1`.
 - **Voxel size is exactly 1.0 world unit.**
 - Let `c = (N − 1) / 2`. **The center of voxel `(i, j, k)` is at world position `(i − c, j − c, k − c)`.** The grid is therefore centered on the world origin `(0, 0, 0)`.
-- Every `gridSize` in the data is odd (15, 17, 19, 21, 23, 25, 27, 29, 31), so `c` is an integer and voxel `(c, c, c)` sits exactly on the origin.
+- Every `gridSize` is odd, so `c` is an integer. T1–T3 use dense grids of 11, 23–25 and 43–47 per axis. T4 and T5 use sparse lattices of 177³ and 225³. T6–T8 use dense 59³ grids and T9–T10 use dense 61³ grids.
 - Axes follow three.js: right-handed, **+Y is up** (the rotation axis of single bodies, the normal of disks before tilt), +X right, +Z toward the default camera.
 
 ```ts
 const c = (N - 1) / 2;
 worldOf(i, j, k)  = { x: i - c, y: j - c, z: k - c };
 voxelOf(x, y, z)  = { i: Math.round(x + c), j: Math.round(y + c), k: Math.round(z + c) };
-indexOf(i, j, k)  = i + N * (j + N * k);          // linear index into the typed arrays
+latticeKey(i,j,k) = i + N * (j + N * k);          // blueprint key, equal to the slot only on dense grids
+slot              = grid.index(i, j, k);          // -1 for unallocated vacuum or outside the lattice
 inBounds(i, j, k) = i >= 0 && i < N && j >= 0 && j < N && k >= 0 && k < N;
 ```
 
@@ -192,7 +194,7 @@ inBounds(i, j, k) = i >= 0 && i < N && j >= 0 && j < N && k >= 0 && k < N;
 Several mechanics say "천체 중심 방향" (toward the body center): pickaxe carry, drill axis, robots falling, devices settling.
 
 - **Single bodies** (`structure.kind === 'single'`): the center is the origin. Direction at world position `p` is `−normalize(p)`.
-- **Star systems and galaxies**: `Site.gravityCenterAt(p)` returns the center of the sub-body whose surface is nearest to `p` (the star, a planet, or the origin for the belt and for galaxies). Entities walk and fall relative to that. The **drill uses the camera view direction as its axis on these two archetypes**, as stated in its `mechanicsKo`.
+- `Site.gravityCenterAt` uses the host star for stellar structures, the planet for its rings and the local center for independent orbital structures. Exact occupied cells take precedence over nearby gravity regions. Clusters use the nearest node surface. Multi-body drilling follows the camera axis.
 - Stepping "one voxel toward the center" means: move from the voxel center by 1.0 along the direction, then round to the containing voxel. If rounding returns the same voxel, step again.
 
 ### 4.4 Picking
@@ -204,8 +206,10 @@ Several mechanics say "천체 중심 방향" (toward the body center): pickaxe c
 
 ### 4.5 Camera
 
-- Orbit camera around the origin. Right-drag (or two-finger drag) orbits, wheel zooms, no panning.
-- Default distance `N × 1.9`, min `N × 0.7`, max `N × 3.2`, vertical field of view 45°, polar angle clamped to 8°–172°.
+- Right-drag or drag empty space with one finger to orbit. Middle-drag or Shift+right-drag pans in camera space. Two fingers pan by the centroid and zoom by the distance ratio. Wheel zoom and R reset work on desktop.
+- WASD and arrows move the target at 0.9 times the camera radius per second with normalized diagonals. Overlays, IME, editable controls and focused toolbars suppress these keys. Blur, visibility and phase changes release held input.
+- The target is clamped to a sphere of radius `0.55 N`. Dense grids use distances from `max(6, 0.16 N)` to `3.5 N` and a far plane of `max(600, 9 N)`. T1–T10 opening multipliers are 3.4, 2, 1.36, 1.2, 1.2, 1.5, 1.5, 1.5, 1.5 and 1.55 before portrait correction.
+- Wide system views open at `1.2 N` with a 50° field of view. Distances range from 10 to `1.8 N` and clipping planes are 0.5 and `max(1600, 10 N)`. Focus frames a zone at 3.2 times its radius over about 0.9 seconds, instantly with reduced motion. Large zones frame the densest remaining brick. Local effects and devices use `site.detailSize` (47) and `site.detailRadius` (22). Whole-site cuts and corridors span the full site.
 - Left mouse is always the selected tool. A left-press that starts on UI must not reach the tool system.
 
 ---
@@ -219,7 +223,7 @@ Per voxel the grid stores (§6.3): material, current HP, flags (`FROZEN`, `FLASH
 - A **solid** material (`state === 'solid'`) is always minable. Its `freezingPointK` is `null`.
 - A **fluid** material (`liquid`, `gas`, `plasma`) is minable at full value only while **frozen**. It is frozen while its effective temperature is at or below `freezingPointK` (with hysteresis), or while a cryo bomb's flash freeze is active on it.
 - The `FROZEN` flag means "currently behaves as a solid". For solid materials it is always set (`resolveFrozen` returns `true` for them), so game code can test one flag.
-- A material with `requiresFreeze: true` (`dark_matter`, `event_horizon`, both freezing at 0.01 K) takes **no damage from anything** until frozen, and a flash freeze does not work on it. Only global temperature can freeze it, which needs the `dyson_hawking` upgrade.
+- `requiresFreeze` materials only take damage when frozen through global cooling. Local auras and flash freeze cannot bypass the temperature gate. The Bullet Cluster includes dark matter at T7.
 - **Max HP** = `getVoxelMaxHp(material, frozen, template.hpScale)`: `frozenDurability × hpScale` for a frozen fluid, otherwise `durability × hpScale`.
 - **When a voxel's frozen state flips, keep its damage ratio**: `hp = hp / oldMaxHp × newMaxHp`.
 
@@ -254,7 +258,7 @@ Steps, in this order:
 7. Subtract. If HP ≤ 0 the voxel is destroyed and `overflow = −hp`.
 8. On destruction, pay out with `finalYield = (unfrozenFluid ? src.fluid.yieldMult : 1) × src.yieldMult`:
    - credits += `getVoxelCredits(material, template.valueScale, getGlobalStat('voxelCreditMult', levels) × (event voxel_credit_mult), finalYield)`
-   - `resources[material.category]` += `getVoxelResourceUnits(getGlobalStat('resourceYieldMult', levels), finalYield)`
+   - `resources[material.category]` += `template.resourceScale × getVoxelResourceUnits(getGlobalStat('resourceYieldMult', levels), finalYield)`
    - then clear the voxel, set `EXPOSED` on its six neighbors, mark the render batches dirty, emit `voxel:destroyed`.
 
 Defaults that follow from the data:
@@ -288,7 +292,7 @@ There is **one global temperature per site**. The header of `celestialBodies.ts`
   | Each `entropy_eater` alien | `(behavior.coolingKps + behavior.coolingPctOfAmbient × ambientTempK) × efficiency` (1 for natives, beam efficiency for deployed individuals) | `behavior.floorTempK` (0.005 K) |
 
 - **Local aura.** A voxel inside the `auraRadius` of a cryo tower or Dyson siphon uses `effectiveTemp = getEffectiveTemp(tempK, auraFactor)`, where `auraFactor` is the **smallest** `auraTempFactor` among the devices covering it (0.5 for towers, 0.012 for the siphon; factors do not stack). Outside every aura the factor is 1. Aliens have no aura.
-- **Freeze pass.** For every fluid voxel: `frozen = resolveFrozen(material, wasFrozen, effectiveTemp, flashActive)`. It freezes at `effectiveTemp ≤ freezingPointK` and thaws only above `freezingPointK × THAW_HYSTERESIS` (1.12). Run the pass at 5 Hz and immediately whenever a cooling device is placed, moved or removed, or a flash freeze starts or ends. Recompute the aura field only when devices change. At 31³ voxels a full pass is cheap.
+- **Freeze pass.** For every fluid voxel: `frozen = resolveFrozen(material, wasFrozen, effectiveTemp, flashActive)`. It freezes at `effectiveTemp ≤ freezingPointK` and thaws only above `freezingPointK × THAW_HYSTERESIS` (1.12). Run the pass at 5 Hz and immediately whenever a cooling device is placed, moved or removed, or a flash freeze starts or ends. Recompute the aura field only when devices change. The pass snapshots the fluid list. Aura updates visit emitter spheres and keep a dense local-temperature field.
 - **Flash freeze** (cryo bomb): sets `FLASH` and an expiry time on unfrozen fluid voxels in range. While active the voxel counts as frozen whatever the temperature. On expiry the normal test decides. It never applies to `requiresFreeze` materials.
 - **Initial state**: after generation, run one freeze pass at `initialTempK` so that, for example, a comet's water ice (273.15 K) starts frozen at 210 K while its ammonia (195.4 K) does not.
 - **Presentation**: a frozen fluid uses `frozenNameKo` and `frozenColorHex`. While `tempK < CMB_TEMP_K` (2.725) the HUD shows `UI_TEXT.belowCmbWarning`. It is cosmetic.
@@ -298,7 +302,7 @@ The cooling ladder per body (which freezing points lie below the starting temper
 ### 5.4 Completion
 
 - `progress = destroyedVoxels / initialVoxelCount`.
-- A contract completes when `progress ≥ COMPLETION_THRESHOLD` (0.92) **and**, for galaxies (`GALAXY_REQUIRES_BLACK_HOLE`), no `event_horizon` voxel remains.
+- A contract completes when `progress ≥ COMPLETION_THRESHOLD` (0.97) **and**, for galaxies (`GALAXY_REQUIRES_BLACK_HOLE`), no `event_horizon` voxel remains.
 - On completion, sweep the remaining voxels with a short effect. A swept voxel that is minable (solid or frozen) pays out at yield 1; an unfrozen fluid pays nothing.
 - Then go to the `receipt` phase (§6.8).
 
@@ -398,19 +402,25 @@ const FLAG_FLASH   = 2;   // cryo-bomb flash freeze active
 const FLAG_EXPOSED = 4;   // has at least one empty or out-of-bounds 6-neighbor
 
 class VoxelGrid {
+  constructor(size: number, lattice?: Iterable<number>);
+  readonly sparse: boolean;
+  readonly capacity: number;             // slots in each per-cell array
+  readonly brickCount: number;
   readonly size: number;                 // N
   readonly center: number;               // c = (N - 1) / 2
   readonly material: Uint8Array;         // 0 = empty, otherwise index into MATERIALS + 1
-  readonly hp: Float64Array;             // current HP (max voxel HP reaches 4.56e7; totals reach 1e10)
+  readonly hp: Float64Array;             // current HP (max voxel HP reaches ~4.5e22; totals reach ~3.8e25)
   readonly flags: Uint8Array;
   readonly flashUntil: Float32Array;     // site time in seconds
-  readonly colorOverride: Uint32Array;   // 0 = use the material color, otherwise 0xRRGGBB + 1 (band tint, palette)
+  readonly colorOverride: Uint32Array;   // packed color, shrink and glow (see §6.7)
 
   index(i: number, j: number, k: number): number;
+  latticeKey(index: number): number;
+  fromLatticeKey(key: number): number;
   coords(index: number): { i: number; j: number; k: number };
   inBounds(i: number, j: number, k: number): boolean;
   worldOf(index: number): { x: number; y: number; z: number };
-  voxelAtWorld(x: number, y: number, z: number): number;     // -1 if out of bounds
+  voxelAtWorld(x: number, y: number, z: number): number;     // -1 if outside or unallocated
   isEmpty(index: number): boolean;
   materialDef(index: number): MaterialDef | null;
   set(index: number, material: MaterialId, hp: number): void;
@@ -424,12 +434,17 @@ class VoxelGrid {
 }
 ```
 
-`const enum` is not allowed under the current compiler settings; use plain `const` numbers as shown. 31³ = 29,791 voxels, so every array is tiny and a full scan is acceptable wherever it is simpler.
+Passing the system plan's lattice keys allocates 8³ bricks covering matter and a one-cell apron for construction and slag. Bricks are numbered in ascending table order so insertion order cannot affect saves. Each brick contributes 512 slots. Size per-cell arrays by `capacity`. Use `coords`, `index` and neighbor iterators for navigation. Only `VoxelGrid` may decode a storage slot. Vacuum reads as empty and must be skipped before a write.
+
+`active` and `fluid` hold packed grid indices. Their inverse arrays enable constant-time swap removal on replacement or clear. Iterate a snapshot when callbacks may mutate the grid and sort by index before order-sensitive operations such as RNG draws or save encoding. Sparse nearest-surface queries visit populated bricks in order of minimum distance. Dense grids search expanding shells. Robots can cross gaps between bodies in hops of at most 2.5 seconds each.
 
 ### 6.4 `world/BodyGenerator.ts` and `world/Site.ts`
 
 ```ts
 interface SiteMeta {
+  zones: SystemZone[];
+  zoneOf: Uint8Array;                     // slot -> zone index + 1, zero for unowned
+  zoneInitial: Uint32Array;               // original cell count by one-based zone number
   bodies: Array<{ id: string; center: Vec3; radius: number; role: 'main' | 'star' | 'planet' }>;
   hasCities: boolean;
   hasRings: boolean;
@@ -446,7 +461,7 @@ function generateBody(template: CelestialBodyTemplate, seed: number): { grid: Vo
 Requirements:
 
 - **Deterministic**: the same `(template.id, seed)` always yields the same voxels. Use the seeded RNG for everything; never `Math.random()` here.
-- **Faithful to the estimator**: total voxel count within ±15% of `estimateBody(template).voxelCount`, and each material above 50 expected voxels within ±30%. `__GAME_DEBUG__.compareEstimate()` (§8.3) reports this. If the generator cannot hit the numbers, fix the generator, not the template. The balance in §9 assumes these volumes.
+- Compare generation with `estimateBody(template, seed)`. The voxel-count error must stay below 5%. T4–T10 share placement and material sampling with the estimator.
 - Everything is clipped to the grid.
 
 Generation by `structure.kind`:
@@ -462,8 +477,9 @@ Generation by `structure.kind`:
   8. `rings` (roll `hasRingsChance`): an annulus in the tilted equatorial plane, filled at `density`.
   9. `cities` (roll `hasCitiesChance`): cluster centers on land, towers growing outward up to `maxHeightVoxels` in `blockMaterial`, plus `coresPerCluster` `coreMaterial` voxels buried under each cluster.
   10. `bands`: write a latitude-band tint into `colorOverride` (alternating `tintHexes`, boundary wobble by `turbulence`, a few `stormSpots`).
-- **`star_system`**: the star at the origin; each planet (roll `spawnChance`) on a circle of `orbitRadiusVoxels` in a plane tilted by `planeTiltDeg`, at random angles at least `minAngularSeparationDeg` apart; the belt as `targetVoxels` scattered voxels in its annulus. Sub-bodies use the same layer, ocean, atmosphere, ring and city steps.
-- **`galaxy`**: a sphere of `event_horizon` with radius `blackHoleRadiusVoxels` at the origin, then each component placed until it reaches its `targetVoxels`: `bulge`, `arms` (logarithmic spiral with `armCount`, `armWindingTurns`, `armWidthVoxels`), `disk`, `ring` (`ringInnerVoxels`–`ringOuterVoxels`), `ellipsoid` (`axisRatio`), `halo_filaments`, `globulars`, `accretion_disk`, `jet` (along the disk normal).
+- T4 단일 항성계 and T5 문명 항성계 use `structure.kind === 'star_system'`. `instantiateTemplate(template, seed)` places planets of radius 7–10.5 and chooses from 20 structures and natural features. The hierarchical trinary system keeps all three stars and its ocean world on every roll. The three most recent compiled plans per template are shared by cards, generation and estimates. Each call on the base template returns a fresh wrapper with frozen nested data. The final composition normalizes HP and price to the budget. `budget.voxels` controls resource yield. The unseeded estimate averages 24 seeds.
+- Each `SystemZone` has an ID, Korean name, kind, center, radius and gravity origin. Every initial system voxel belongs to one zone. `Site.zoneClearance` caches remaining counts by topology revision. Dynamic additions such as slag have zone number zero, even when they replace a cleared cell.
+- T6–T10 use `buildBlueprint` for cells, coverage, weighted materials, paint, nodes and light pools. `sampleBlueprint` replays draws in ascending cell order. T6 keeps the event horizon exposed. T10 branes cache local column heights. Unseeded estimates weight the cached reference blueprint by coverage.
 
 `paletteOverrides` on the template replaces material colors for that body (for example red plasma on a red dwarf).
 
@@ -589,7 +605,7 @@ Rules shared by all surface entities:
 ```ts
 class Renderer {
   constructor(canvas: HTMLCanvasElement, assets: AssetLoader);
-  setSite(site: Site | null): void;            // rebuilds voxel batches, resets the camera distance to N × 1.9
+  setSite(site: Site | null): void;            // rebuilds voxel batches, resets orbit, pan and tier distance
   frame(dtReal: number): void;                 // draw; called once per animation frame
   pick(clientX: number, clientY: number): PickResult | null;
   cameraData(): { origin: Vec3; forward: Vec3 };
@@ -608,17 +624,10 @@ interface PickResult {
 }
 ```
 
-`VoxelMesh` draws **exposed voxels only**, as instanced unit cubes in three batches:
+`VoxelMesh` draws exposed instances in material batches including `luminous` and `mist`. In `colorOverride`, zero means material defaults. Bits 0–24 hold RGB + 1, bits 25–27 encode shrink in 7.5% steps and bits 28–31 encode glow. Frozen fluids mix in 62% paint. Air and vapor retain wrapping UV scroll. The additive points and pooled corona layers dim as cells freeze or disappear.
 
-| Batch | Contents | Material |
-|---|---|---|
-| `opaque` | solids and frozen fluids | lit, `instanceColor`, flat shaded |
-| `fluid` | unfrozen liquids and gases | transparent (≈0.55 opacity), `depthWrite: false`, drawn after `opaque` |
-| `glow` | voxels whose material has `emissiveHex` and is not frozen (magma, plasma, star clusters) | unlit, `toneMapped: false`; optional bloom |
+Backdrop stars follow the camera. Barge and buoy placement uses camera distance to the panned target. The background multiplier for T5–T10 is 0.6, 0.42, 0.34, 0.26, 0.26 and 0.2.
 
-- Instance color: `colorOverride` if set, else `frozenColorHex` when a fluid is frozen, else `colorHex`; then a ±6% brightness jitter from a hash of the voxel index, and darkening by up to 35% as HP drops.
-- When any voxel changes, set a dirty flag and rebuild the affected batch once in the next frame. A full rebuild of 30k instances is about a millisecond, so no incremental bookkeeping is needed.
-- Unfrozen fluids should read as "not yet minable" at a glance: translucent and slowly pulsing. Freezing should be a visible event (color snap plus a frost particle burst).
 - Entities are ordinary `Object3D` instances cloned from `AssetLoader`, positioned at `pos` and oriented so local +Y points along `up`.
 - Effects needed by the tool specs: bomb and cryo explosions, the laser beam, the crusher's 0.4 s implosion, the bypass's 0.8 s translucent yellow corridor preview, floating credit numbers (batched: at most one label per 100 ms per screen region), frost burst, abduction beam cone.
 
@@ -671,7 +680,9 @@ class Game {
 - The board is regenerated after every completed or abandoned contract and stored in the save.
 - An offer card shows: `targetName`, tier badge with `COSMIC_TIERS` accent color, `spectralCode`, `compositionSummaryKo`, the reason, `baseRewardCredits` after the reward multiplier, `targetClearSec`, `initialTempK`, and the freeze ladder from `estimateBody`.
 
-**During a contract.** HUD: credits, license level and XP bar, temperature with ladder ticks, progress toward 92%, elapsed versus target time. The shop ("자재과"), bay and guide are overlays that do not pause the site.
+**During a contract.** HUD: credits, license level and XP bar, temperature with ladder ticks, progress toward 97%, elapsed versus target time. The shop ("자재과"), bay and guide are overlays that do not pause the site.
+
+On star systems, `FocusBar` shows 전체 and live clearance for stars, planets, megastructures, natural features and belts. Click a pill or cycle with `F` and `Shift+F`. Cycling skips cleared zones and includes the overview. `R` resets the camera and selection. `Tab` retains the site terminal.
 
 **Completion.** When `site.isComplete()`:
 
@@ -763,7 +774,7 @@ Measured from the files in `src/assets/models/`:
 - Alien keys come from `AlienTraitDef.modelKey`; they match the file names. A species with two traits uses the primary trait's model, tinted toward the secondary trait's `accentHex`.
 - Pickaxe, drill, orbital laser, crusher and bypass have no model; they are effects only.
 - **File facts that affect loading**: glTF 2.0, Y-up, one mesh per file with one primitive per material, 6–13 flat-color PBR materials (`baseColorFactor`, `metallicFactor`, `roughnessFactor`, `doubleSided`), **`POSITION` only**. There are no normals, UVs, textures, vertex colors or animations. three's `GLTFLoader` detects the missing normals and sets `flatShading = true` on the materials, which is the intended look. Do not call `computeVertexNormals()` expecting smooth shading. All motion (bobbing, swinging, swelling before a boomer explodes) is procedural transform animation in code.
-- **Scale**: a model is authored at roughly one voxel wide. Draw entities at `scale = 0.8 × sizeVoxels` for aliens (`AlienStats.sizeVoxels`, growing with predator meals), `0.8` for robots and bombs, `1.0` for the cryo tower, `1.3` for the Dyson siphon, so they read clearly against 1.0-unit voxels without covering their neighbors.
+- **Entity scale** stays tied to voxels. Robots and aliens use `1.05 × entity.scale` and charges use `1.08 × entity.scale`, both clamped to 0.95–1.35. Stationary devices use `N / 24` clamped to 1.1–2. The orbital Dyson siphon uses `0.36 × site.radius` clamped to 3.2–7.
 - **Placement**: base-origin models sit with their origin at the center of the top face of the support voxel (`voxel center + 0.5 × up`). The Dyson siphon hovers 2 voxels above the surface, disc normal along `up`. The barge is not on the grid: park it at about `1.4 × N` from the origin on the camera's side.
 - To regenerate the models: `blender -b --factory-startup --python-exit-code 1 --python scripts/blender/generate_assets.py` (see `docs/TOOLS_CHECK.md` for the Blender path).
 
@@ -897,7 +908,7 @@ interface GameDebugApi {
   resetSave(): void;
 
   // ── view ──
-  setCamera(azimuthDeg: number, polarDeg: number, distance?: number): void;
+  setCamera(azimuthDeg: number, polarDeg: number, distance?: number, target?: Vec3): void;
   screenshot(): string;                         // PNG data URL of the canvas
 }
 
@@ -957,85 +968,36 @@ node scripts/verify-balance.ts --skill=0.6    # a slower player (aim efficiency 
 node scripts/verify-balance.ts --calibrate    # re-derives hpScale per body from targetClearSec
 ```
 
-It exits with code 1 if any integrity check fails (dangling material ids, duplicate hotkeys, upgrades without a price curve, layers with gaps, structures that leave the grid, events without exactly two choices, and so on), if a route ends below license 12, or if any contract takes more than 30 simulated minutes (softlock). It warns if the simulated total leaves the 20–28 minute window.
+The verifier checks catalog integrity, grid and composition limits, contract completion and time to license 20. Run `node scripts/verify-balance.ts --skill=0.75` to check the slower profile.
 
-The simulated player is diligent: always holding the best manual tool at 65–85% aim efficiency, using bombs, the crusher and the bypass on cooldown when they pay for themselves, filling robot and cooler slots at the start of each contract, buying the upgrade with the best DPS per credit as soon as it is affordable, and **never using aliens**. Aliens are a bonus on top of this curve. Real play is expected to be 15–25% slower.
+### 9.2 Results for revision 5
 
-**Run it after any change in `src/data/`** and update the summary comment at the bottom of `balance.ts` and the tables below.
+| Skill | Standard total | Alternate total | Target in minutes |
+|---|---:|---:|---:|
+| 1.0 | 122:47 | 122:33.5 | 105–125 |
+| 0.75 | 157:26 | 147:26 | 135–165 |
 
-### 9.2 Result of the current data (2026-12-14)
+For T4/T5 the simulator samples local fill near occupied cells, uses a body-weighted span and allows 1.5 seconds per landmark divided by skill. The gates use total route time including the final contract.
 
-`무결성 검사 통과 (재질 32 · 천체 17 · 장비 11 · 업그레이드 46 · 이벤트 16)`
-
-Total simulated time, license 1 → 12, including `BETWEEN_CONTRACT_SEC` (14 s) between contracts:
-
-| Run | Total | Final license |
-|---|---|---|
-| Standard route (17 contracts) | **22:44** | 12 |
-| Shuffled route (different order, other bodies) | **20:36** | 12 |
-| Standard route, `--skill=0.6` | 31:54 | 12 |
-| Shuffled route, `--skill=0.6` | 29:00 | 12 |
-
-Per tier, standard route:
-
-| Tier | Contracts | Time | Avg body HP | Avg DPS | Net income | Credits/min | License |
-|---|---|---|---|---|---|---|---|
-| T1 Asteroids | 4 | 4:03 | 7,856 | 158 | 8,919 | 2,202 | 1 → 3 |
-| T2 Rocky planets | 3 | 4:04 | 160 k | 2,085 | 54,670 | 13,471 | 3 → 5 |
-| T3 Giants | 2 | 3:09 | 4.93 M | 56,318 | 332 k | 105 k | 5 → 7 |
-| T4 Stars | 3 | 4:20 | 14.9 M | 401 k | 3.80 M | 878 k | 7 → 9 |
-| T5 Star system | 2 | 2:34 | 180 M | 5.69 M | 26.26 M | 10.23 M | 9 → 11 |
-| T6 Galaxies | 3 | 4:35 | 5.39 B | 100 M | 310 M | 68.35 M | 11 → 12 |
-
-Per body (volumes from `estimateBody`, times from the standard route; bodies marked † only appear in the shuffled route):
-
-| Body | Grid | License | Voxels | Total HP | Max voxel HP | Rubble value | Base reward | Target | Simulated |
-|---|---|---|---|---|---|---|---|---|---|
-| `asteroid_c` | 15 | 1 | 650 | 1,200 | 3 | 748 | 300 | 1:00 | 0:48 |
-| `asteroid_s` | 15 | 1 | 698 | 3,688 | 12 | 1,468 | 450 | 1:00 | 0:43 |
-| `asteroid_m` | 17 | 2 | 879 | 12,621 | 26 | 3,066 | 900 | 1:10 | 0:56 |
-| `comet_nucleus` | 17 | 2 | 769 | 13,918 | 24 | 1,259 | 600 | 1:00 | 0:40 |
-| `desert_planet` | 19 | 3 | 2,091 | 39,677 | 123 | 7,460 | 4,000 | 1:15 | 0:57 |
-| `lava_planet` | 21 | 3 | 2,572 | 109 k | 196 | 10,561 | 6,000 | 1:25 | 1:12 |
-| `methane_moon` † | 19 | 3 | 2,216 | 36,938 | 42 | 7,191 | 4,500 | 1:15 | 0:58 |
-| `ocean_world` | 23 | 4 | 3,428 | 331 k | 532 | 15,151 | 8,000 | 1:30 | 1:13 |
-| `ice_giant` | 23 | 5 | 2,200 | 2.56 M | 22,000 | 86,043 | 45,000 | 1:40 | 1:20 |
-| `gas_giant` | 25 | 6 | 2,170 | 7.29 M | 10,800 | 97,668 | 50,000 | 1:50 | 1:21 |
-| `red_dwarf` | 25 | 7 | 2,483 | 9.25 M | 11,200 | 541 k | 280 k | 1:25 | 1:08 |
-| `yellow_star` | 27 | 8 | 4,712 | 10.87 M | 5,950 | 604 k | 320 k | 1:30 | 1:14 |
-| `blue_supergiant` | 27 | 8 | 7,166 | 24.61 M | 41,600 | 722 k | 400 k | 1:35 | 1:17 |
-| `star_system` | 29 | 9 | 635 | 180 M | 1.33 M | 6.12 M | 3.0 M | 1:55 | 1:24, then 0:42 |
-| `spiral_galaxy` | 31 | 11 | 1,529 | 1.89 B | 12.9 M | 40.4 M | 20 M | 1:50 | 1:22 |
-| `ring_galaxy` | 31 | 11 | 1,275 | 3.86 B | 28.1 M | 40.4 M | 20 M | 1:45 | 1:15 |
-| `elliptical_galaxy` | 31 | 11 | 1,687 | 10.4 B | 45.6 M | 45.6 M | 25 M | 2:00 | 1:16 |
-
-How to read it:
-
-- Each tier multiplies body HP by roughly 10–30× and income per minute by roughly 6–10×. Tool generations (drill → laser → crusher → bypass) and the license damage multiplier (1.0 → 1.8) close the gap. Staying in one tier to farm is deliberately a losing strategy.
-- A repeated contract in the same tier is much faster than the first (the second star system takes 0:42). That is the intended "I got stronger" moment before the next tier.
-- T4 and later include forced cooling waits of 15–46 s per contract in the simulation. In the real game the Dyson siphon's aura (factor 0.012) freezes plasma around it as soon as the global temperature is under about 4,000 K, so the player mines next to the siphon instead of waiting.
-- End-state economy: about 300 M credits spent on upgrades and 47 M on consumables in both routes. Resource exchange purchases are 0.1% of upgrade spending on the standard route and 1.8% on the shuffled one. No route needed a resource that could not be obtained.
+Estimated total frozen HP ranges from 1,537 for `asteroid_c` to 38.5자 for `baby_universe`.
 
 ### 9.3 The knobs
 
 | Knob | Where | Effect |
 |---|---|---|
 | `hpScale` | each template | Voxel HP multiplier. The main difficulty dial. `--calibrate` proposes values for `targetClearSec × 0.8`. |
+| `resourceScale` | each template | Multiplies resource units in estimates and payouts. |
 | `valueScale` | each template | Rubble price multiplier. Sets income per contract. |
 | `baseRewardCredits`, `licenseXp` | each template | Contract payout and how many contracts a tier takes. |
-| `siteCostMult` | each template (1 / 5 / 35 / 260 / 2,200 / 16,000 by tier) | Scales consumable prices, bounties and indexed event amounts so they stay relevant in every tier. |
+| `siteCostMult` | each template | Scales consumable prices, bounties and indexed event amounts so they stay relevant in every tier. |
 | `reheatRate`, `initialTempK`, `ambientTempK` | each template | How much cooling a site needs and how fast it warms back up. |
 | `UPGRADE_COSTS`, `GLOBAL_UPGRADES[].cost` | `upgrades.ts` | Price curves. `cost = round2(baseCredits × creditGrowth^n)`. |
 | `LICENSE_LEVELS` | `upgrades.ts` | XP thresholds, tier and tool gates, promotion bonuses, global damage multiplier. |
 | `baseStats`, `upgrades[].perLevel` | `tools.ts` | Tool strength and growth. |
 
-Known sensitivities: `asteroid_c` is pinned (first contract, `hpScale` 1) and everything early is tuned from it. Percent-of-max-HP damage (crusher, bypass) makes clear time insensitive to `hpScale` once those tools dominate, so calibrate T5 and T6 by their flat `power` and cooldowns rather than by `hpScale` alone.
+### 9.4 Regression checks
 
-### 9.4 What Step 3 must check against this
-
-- `__GAME_DEBUG__.compareEstimate()` on every template: total voxels within ±15% of the "Voxels" column.
-- A real first contract on `asteroid_c` with only the pickaxe and a few bombs should take about a minute.
-- Playing normally, license 3 should arrive in roughly 4–6 minutes and license 12 in roughly 25–35 minutes.
+Run `verify-generation.ts` for seeded composition and exposed horizons, `verify-cosmic-scale.ts` for scale, camera math, saves and layout determinism, and `verify-gameplay.ts` for movement, temperature, tools and contract flow.
 
 ---
 
@@ -1044,22 +1006,10 @@ Known sensitivities: `asteroid_c` is pinned (first contract, `hpScale` 1) and ev
 - Storage: `localStorage[SAVE_KEY]` (`'pdc_save_v1'`), JSON. Valid v1 saves at `planet-demolition-corp/save/v1` migrate on load.
 - Autosave every `AUTOSAVE_INTERVAL_SEC` (10 s) of real time, and immediately after a contract completes, a purchase, or a modal is confirmed. Wrap access in `try/catch`: storage can be unavailable on `file://` in some browsers, and the game must run without it.
 
-```ts
-interface SaveDataV1 {
-  version: 1;
-  savedAt: number;                              // Date.now()
-  credits: number;
-  resources: Record<MaterialCategory, number>;
-  licenseXp: number;
-  upgradeLevels: Record<string, number>;
-  bay: Record<string, BayStack>;
-  board: ContractOffer[];
-  stats: PlayerStats;
-  settings: { reducedMotion: boolean; sfxVolume: number };
-}
-```
+`SaveSystem` exports version 1 with `cosmicScaleRev: 5`. The active contract stores the template ID, seed, modifiers, timing, tally, entities, thermal history, damage and additions. The cleared mask is `{ n, bits }`. Bit k (least significant first) indexes the ascending `initialActive` list. `n` is its original length. Base64 payload size and padding are validated. Legacy grid index arrays remain readable. Restore dynamic cells in a batch before resolving temperatures. Auto-sales mark the state dirty and share the 1.5-second save interval.
 
-- **The active site is not saved in v1.** Reloading during a contract returns to the board with the same offers; consumables spent on the unfinished contract are lost. Offers carry their `seed`, so the same body regenerates.
+Missing revisions and revisions 0–3 use `legacyLayout = 3` and `LEGACY_VOXELS`. A legacy boolean true also maps to 3. Revision 4 star systems use `legacyLayout = 4` and `REV4_SYSTEMS`. Sparse revision 5 masks record the lattice edge. Earlier untagged sparse masks use the original T4 and T5 edges of 145 and 185 and migrate even if the voxel count is unchanged. Other revision 4 sites and matching revision 5 layouts restore exactly. For migration or mismatched mask lengths, estimate progress from the saved mask length or legacy count and cap it at 95%. Erode the same fraction of each zone, starting farthest from its gravity origin. Retain the wallet and contract metadata. Deployed aliens are already represented in the saved bay. Discard stale bombs, recover or refund equipment and write the new layout after restoring pending promotions. Reject malformed bitsets and invalid or future revisions.
+
 - On load, validate defensively: unknown upgrade ids are dropped, levels are clamped to `maxLevel`, missing resource categories become 0, a wrong `version` or malformed JSON starts a new game (keep the old string under `SAVE_KEY + '.bak'`).
 - `resetSave` uses the `UI_TEXT.resetSave` / `resetConfirm` strings.
 
@@ -1067,7 +1017,7 @@ interface SaveDataV1 {
 
 ## §11 Performance and presentation budget
 
-- Target 60 fps on integrated graphics at 1080p. The largest grid is 31³ = 29,791 cells, and the fullest body (`blue_supergiant`) has about 7,200 voxels, so instance counts are small. Draw calls should stay under about 60.
+- Target 60 fps on integrated graphics at 1080p. The largest dense grid is 61³ = 226,981 cells. The sparse generation regression budget is 400,000 slots per system. Use the active and fluid indices for sparse work.
 - Entity caps from the data: 28 aliens (`MAX_ALIENS_PER_SITE`), 12 robots, 5 cryo towers, 3 siphons, 7 armed bombs and 2 armed cryo bombs at maximum upgrades.
 - Pool particles (cap about 2,000) and floating numbers (cap about 24). Late-game tools destroy hundreds of voxels in one frame; aggregate their feedback into one burst and one number.
 - Respect `settings.reducedMotion`: no camera shake, no screen flashes.
@@ -1081,11 +1031,11 @@ interface SaveDataV1 {
 1. `npx tsc --noEmit` passes; `npm run build` produces a single `dist/index.html` that runs when opened from disk.
 2. `node scripts/verify-balance.ts` still exits 0.
 3. Boot follows §3; `body[data-ready="1"]` appears and `__GAME_DEBUG__.errors` is empty.
-4. All 17 templates generate within the tolerances of §6.4 and are fully demolishable, including both `requiresFreeze` materials after `dyson_hawking`.
-5. All 11 tools behave as their `mechanicsKo` says, with the hotkeys from `tools.ts`.
+4. All 42 templates generate within the tolerances of §6.4 and are fully demolishable, including protected materials after sufficient cooling.
+5. All 16 tools behave as their `mechanicsKo` says, with the hotkeys from `tools.ts`.
 6. All 6 alien behaviors work natively and when deployed; abduct and deploy round-trip through the bay.
 7. Thermal rules of §5.3 hold: freezing ladders, hysteresis, auras, flash freeze, floors.
-8. Board → site → receipt → board works for a whole run to license 12 and the ending notice; abandon works; the resource exchange works.
+8. Board → site → receipt → board works for a whole run to license 20 and the ending notice; abandon works; the resource exchange works.
 9. Popup events appear, auto-dismiss to the second choice, and every `EventEffect` kind is implemented.
 10. Save, reload, corrupted-save recovery and reset work.
 11. The DOM hooks of §8.2 and the full `GameDebugApi` of §8.3 exist and behave as specified.

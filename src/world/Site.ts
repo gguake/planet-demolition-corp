@@ -11,15 +11,10 @@ import {
   MATERIALS,
   generateNoticeNumber,
   generateTargetName,
-  getBodyHpScale,
-  getEffectiveDamageMult,
+  getLicenseLevelDef,
   getLicenseLevelForXp,
-  getMaterial,
-  getOwnedCosmicScale,
-  getSiteCosmicScale,
-  getTierCosmicScale,
+  instantiateTemplate, getMaterial,
   getVoxelMaxHp,
-  isUnderSpecForTier,
 } from '../data/index.ts';
 import type { ContractModifierId, PolicyStats, PrestigeStats, AchievementBuffs, CelestialBodyTemplate, MaterialCategory, MaterialId, UpgradeLevels } from '../data/index.ts';
 import { generateBody } from './BodyGenerator.ts';
@@ -72,12 +67,15 @@ export class Site {
   localYield: (index: number) => { credits: number; units: number } = () => ({ credits: 1, units: 1 });
   disturb: (pos: Vec3) => void = () => {};
   auditDamage: (index: number) => number = () => 1;
-  get hpScale() { return getBodyHpScale(this.template) * this.modEffects.hpMult; }
+  get hpScale() { return this.template.hpScale * this.modEffects.hpMult; }
   get ambientTempK() { return Math.max(0.01, this.template.ambientTempK + this.modEffects.tempOffsetK); }
   get reheatRate() { return this.template.reheatRate * this.modEffects.reheatMult; }
   get effectiveCostMult() {
     return this.template.siteCostMult * this.modEffects.costMult * this.buffs.policyStats.consumableCostMult;
   }
+  /** Particle, ring and device scale. A system is wide, but its worlds are T3-sized. */
+  get detailSize() { return this.template.structure.kind === 'star_system' ? 47 : this.grid.size; }
+  get detailRadius() { return this.template.structure.kind === 'star_system' ? 22 : this.radius; }
   get targetSec() { return this.template.targetClearSec + this.bonusTargetSec; }
   readonly template: CelestialBodyTemplate;
   readonly seed: number;
@@ -92,6 +90,7 @@ export class Site {
   readonly radius: number;
   readonly bus: EventBus;
   readonly account: SiteAccount;
+  readonly initialActive: Uint32Array;
   readonly initialMaterial: Uint8Array;
   readonly initialCivVoxels: number;
   readonly damagedLiquids = new Set<number>();
@@ -113,12 +112,12 @@ export class Site {
   eventDamageMult = 1;
   eventVoxelCreditMult = 1;
   alienCreditMult = 1;
-  underSpecWarned = false;
 
   constructor(template: CelestialBodyTemplate, seed: number, bus = new EventBus(), account?: SiteAccount,
     modifiers: ContractModifierId[] | undefined = undefined, buffs: SiteBuffs = {
       policyStats: getPolicyStats([]), prestigeStats: getPrestigeStats({}, 0), achievementBuffs: getAchievementBuffs([]),
     }) {
+    template = instantiateTemplate(template, seed);
     const offer = createOffer(template, seed);
     this.modifiers = [...(modifiers ?? offer.modifiers)];
     this.modEffects = combineModifierEffects(this.modifiers);
@@ -139,12 +138,14 @@ export class Site {
     this.initialTempK = Math.max(MIN_TEMPERATURE_K, template.initialTempK + this.modEffects.tempOffsetK);
     this.tempK = this.initialTempK;
     const { grid, meta } = generateBody({
-      ...template, initialTempK: this.tempK,
-    }, seed, this.modEffects.nativeSpawnMult, this.hpScale);
+      ...template, hpScale: this.hpScale, initialTempK: this.tempK,
+    }, seed, this.modEffects.nativeSpawnMult);
     this.grid = grid;
     this.meta = meta;
+    this.zoneLeft = new Uint32Array(meta.zoneInitial.length);
     this.initialCivVoxels = MATERIALS.reduce((n, m) =>
       n + (m.category === 'civilization' ? meta.compositionByMaterial[m.id] ?? 0 : 0), 0);
+    this.initialActive = grid.sortedActive();
     this.initialMaterial = new Uint8Array(grid.material);
     this.freezeStagesK = [
       ...new Set(
@@ -162,32 +163,15 @@ export class Site {
       ...Array.from(condensation, tempK => ({ tempK, kind: 'condense' as const })),
     ].sort((a, b) => b.tempK - a.tempK);
     let extent = 0;
-    for (let i = 0; i < grid.material.length; i++) {
-      if (!grid.material[i]) continue;
+    for (const i of this.initialActive) {
       const p = grid.worldOf(i);
       extent = Math.max(extent, Math.hypot(Math.abs(p.x) + 0.5, Math.abs(p.y) + 0.5, Math.abs(p.z) + 0.5));
     }
     this.radius = extent;
     this.thermal = new Thermal(this);
   }
-  get ownedCosmicScale() {
-    return getOwnedCosmicScale(this.account.upgradeLevels);
-  }
-  get siteCosmicScale() {
-    return getSiteCosmicScale(this.account.upgradeLevels, this.template.tier);
-  }
-  get isUnderSpec() {
-    return isUnderSpecForTier(this.account.upgradeLevels, this.template.tier);
-  }
-  get isOutputCapped() {
-    return this.ownedCosmicScale > getTierCosmicScale(this.template.tier);
-  }
   private get licenseDamageMult() {
-    return getEffectiveDamageMult(
-      getLicenseLevelForXp(this.account.licenseXp),
-      this.account.upgradeLevels,
-      this.template.tier,
-    );
+    return getLicenseLevelDef(getLicenseLevelForXp(this.account.licenseXp)).globalDamageMult;
   }
   private get baseDamageMult() {
     return this.licenseDamageMult * this.buffs.policyStats.damageMult * this.buffs.prestigeStats.damageMult * this.buffs.achievementBuffs.damageMult;
@@ -218,25 +202,53 @@ export class Site {
   progress() {
     return Math.max(0, this.destroyedVoxels / (this.initialVoxelCount + this.addedVoxels));
   }
-  placeDynamicVoxel(index: number, id: MaterialId) {
-    if (index < 0 || index >= this.grid.material.length || !this.grid.isEmpty(index)) return false;
+  private clearanceAt = -1;
+  private readonly zoneLeft: Uint32Array;
+  /** Share of each landmark already removed. Recounted only after the topology changed. */
+  zoneClearance(zone: number) {
+    const { grid, meta } = this;
+    if (this.clearanceAt !== grid.topologyRevision) {
+      this.clearanceAt = grid.topologyRevision;
+      this.zoneLeft.fill(0);
+      for (let n = 0; n < grid.activeCount; n++) this.zoneLeft[meta.zoneOf[grid.active[n]]]++;
+    }
+    return 1 - this.zoneLeft[zone + 1] / Math.max(1, meta.zoneInitial[zone + 1]);
+  }
+  /** Camera target: the body itself, or the densest remaining stretch of a belt, jet or disk. */
+  zoneFocus(zone: number): { center: Vec3; radius: number } {
+    const { grid, meta } = this, z = meta.zones[zone];
+    if (z.radius <= 32) return { center: z.center, radius: z.radius };
+    const bricks = new Map<number, number>();
+    let top = -1, most = 0;
+    for (const i of grid.active.subarray(0, grid.activeCount)) {
+      if (meta.zoneOf[i] !== zone + 1) continue;
+      const b = grid.brickOf(i), n = (bricks.get(b) ?? 0) + 1;
+      bricks.set(b, n);
+      if (n > most || (n === most && b < top)) { most = n; top = b; }
+    }
+    if (top < 0) return { center: z.center, radius: 32 };
+    return { center: grid.brickCenter(top), radius: 13 };
+  }
+  placeDynamicVoxel(index: number, id: MaterialId, deferFreeze = false) {
+    if (!Number.isInteger(index) || this.grid.latticeKey(index) < 0 || !this.grid.isEmpty(index)) return false;
     const mat = getMaterial(id);
     this.grid.set(index, id, getVoxelMaxHp(mat, mat.state === 'solid', this.hpScale));
+    if (this.meta.zoneOf.length) this.meta.zoneOf[index] = 0; // slag never counts against a landmark
     this.addedVoxels++;
     this.bus.emit('voxel:placed', { index, material: id });
-    this.thermal.freezePass();
+    if (!deferFreeze) this.thermal.freezePass();
     return true;
   }
   freezeGuidance() {
     const galaxy = this.template.structure.kind === 'galaxy';
-    if (!galaxy && this.template.tier < 8) return null;
+    if (!galaxy && this.template.tier < 7) return null;
     const atInspection = this.progress() >= COMPLETION_THRESHOLD;
     const possible = protectedMaterials.reduce((n, m) =>
       this.tempK > m.freezingPointK! ? n + this.grid.countMaterial(m.id) : n, 0);
     if (!possible || (!atInspection && possible < this.grid.countNonEmpty())) return null;
     if (galaxy && atInspection && !this.eventHorizonRemaining() && possible < this.grid.countNonEmpty()) return null;
     let blocked = 0, ultra = false;
-    for (let i = 0; i < this.grid.material.length; i++) {
+    for (const i of this.grid.fluid.subarray(0, this.grid.fluidCount)) {
       const m = this.grid.materialDef(i);
       if (m?.requiresFreeze && !(this.grid.flags[i] & FLAG_FROZEN) && this.tempK > m.freezingPointK!) {
         blocked++;
@@ -249,7 +261,7 @@ export class Site {
   isComplete() {
     return (
       this.progress() >= COMPLETION_THRESHOLD &&
-      !(this.template.tier >= 8 && this.freezeGuidance()) &&
+      !(this.template.tier >= 7 && this.freezeGuidance()) &&
       (!GALAXY_REQUIRES_BLACK_HOLE || this.template.structure.kind !== 'galaxy' || !this.eventHorizonRemaining())
     );
   }
@@ -261,28 +273,24 @@ export class Site {
     damaged: readonly [number, number][],
     added: ReadonlyArray<[number, MaterialId, number]> = [],
   ) {
-    this.thermal.freezePass();
     for (const index of cleared) {
       if (index < 0 || index >= this.grid.material.length || this.grid.isEmpty(index)) continue;
       this.grid.clear(index);
       this.destroyedVoxels++;
     }
-    for (const [index, id, hp] of added) {
-      if (!this.placeDynamicVoxel(index, id)) continue;
-      const mat = this.grid.materialDef(index);
-      if (!mat || !Number.isFinite(hp) || hp <= 0) continue;
-      const maxHp = getVoxelMaxHp(mat, !!(this.grid.flags[index] & FLAG_FROZEN), this.hpScale);
-      this.grid.hp[index] = Math.max(0.01, Math.min(maxHp, hp));
-      if (this.grid.isLiquid(index) && !mat.requiresFreeze && hp < maxHp)
-        this.thermal.trackLiquid(index);
-      this.grid.markChanged(index);
-    }
+    const restored: [number, number][] = [];
+    for (const [index, id, hp] of added)
+      if (this.placeDynamicVoxel(index, id, true)) restored.push([index, hp]);
+    this.thermal.freezePass();
+    this.restoreDamage([...restored, ...damaged]);
+  }
+  restoreDamage(damaged: readonly [number, number][]) {
     for (const [index, hp] of damaged) {
       if (index < 0 || index >= this.grid.material.length || this.grid.isEmpty(index)) continue;
       const mat = this.grid.materialDef(index);
       if (!mat || !Number.isFinite(hp) || hp <= 0) continue;
       const maxHp = getVoxelMaxHp(mat, !!(this.grid.flags[index] & FLAG_FROZEN), this.hpScale);
-      this.grid.hp[index] = Math.max(0.01, Math.min(maxHp, hp));
+      this.grid.hp[index] = Math.min(maxHp, hp);
       if (this.grid.isLiquid(index) && !mat.requiresFreeze && hp < maxHp)
         this.thermal.trackLiquid(index);
       this.grid.markChanged(index);
@@ -301,6 +309,16 @@ export class Site {
     if (s.kind !== 'star_system') {
       out.x = out.y = out.z = 0;
       return out;
+    }
+    const owner = this.grid.voxelAtWorld(p.x, p.y, p.z);
+    const zone = owner < 0 ? 0 : this.meta.zoneOf[owner];
+    if (zone) return Object.assign(out, this.meta.zones[zone - 1].gravity);
+    // Slag and fliers above a landmark inherit it while they remain inside its reach.
+    for (const z of this.meta.zones) {
+      if (z.kind !== 'mega' && z.kind !== 'natural') continue;
+      if (z.gravity !== this.meta.bodies[0].center &&
+        Math.hypot(p.x - z.center.x, p.y - z.center.y, p.z - z.center.z) <= z.radius + 1)
+        return Object.assign(out, z.gravity);
     }
     // The belt is itself a gravity region anchored at the origin.
     const tilt = this.meta.beltPlaneTiltRad!,

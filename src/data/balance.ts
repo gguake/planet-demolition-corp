@@ -1,3 +1,4 @@
+import { instantiateTemplate, systemPlan } from './instantiate.ts';
 /**
  * balance.ts — 전역 밸런스 상수, 온도 모델, 보상 공식, 물량 추정기
  *
@@ -7,21 +8,34 @@
 
 import { MATERIAL_BY_ID, MATERIAL_CATEGORIES } from './materials.ts';
 import type { MaterialCategory, MaterialDef, MaterialId, MaterialState } from './materials.ts';
-import { CELESTIAL_BODIES, COSMIC_TIERS, getBodyHpScale } from './celestialBodies.ts';
+import { mulberry32 } from '../core/rng.ts';
+import { buildBlueprint, sampleBlueprint } from './cosmicShapes.ts';
+import type { Blueprint, CosmicShapeId } from './cosmicShapes.ts';
+import { CELESTIAL_BODIES, COSMIC_TIERS } from './celestialBodies.ts';
 import type {
   CelestialBodyTemplate,
   CosmicTier,
-  ExpansionStructure,
   LayerDef,
   MaterialWeight,
-  SubBodyDef,
 } from './celestialBodies.ts';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 전역 상수
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** 새 게임 시작 자금 (폭탄 서너 개 값) */
+/**
+ * 우주 규모 리밸런스 지수 (α = 2.5).
+ * 도구 위력과 천체 내구도가 거듭제곱 규모로 확장됨에 따라,
+ * 고정 체력(8~120)을 가진 외계 생물 대상 전투 피해는 이 지수의 역수로 환산해 기존 전투 감각을 유지한다.
+ */
+export const POWER_SCALE_EXPONENT = 2.5;
+
+/** 복셀 철거 위력을 외계 생물 고정 체력 기준 전투 피해로 환산한다. */
+export function toAlienCombatPower(demolitionPower: number): number {
+  if (!Number.isFinite(demolitionPower) || demolitionPower <= 0) return 0;
+  return Math.pow(demolitionPower, 1 / POWER_SCALE_EXPONENT);
+}
+/** 시작 자금 — 첫 소행성 철거 전에도 소모품/탐색 여유를 확보하는 초기 크레딧 */
 export const START_CREDITS = 60;
 
 /** 처음 복셀 수 대비 이만큼 부수면 계약 완료. 구석에 남은 한 칸을 찾아 헤매지 않게 한다. */
@@ -324,161 +338,51 @@ function shellVoxels(r: number, thickness: number): number {
   return SPHERE(r + thickness) - SPHERE(r);
 }
 
-function addSubBody(acc: Map<MaterialId, number>, sub: SubBodyDef, weight: number): void {
-  const v = SPHERE(sub.radiusVoxels) * weight;
-  addLayers(acc, sub.layers, v);
-  if (sub.atmosphere) {
-    addMix(
-      acc,
-      [{ material: sub.atmosphere.material, weight: 1 }],
-      shellVoxels(sub.radiusVoxels, sub.atmosphere.thicknessVoxels) * sub.atmosphere.coverage * weight,
-    );
+const meanCache = new WeakMap<CelestialBodyTemplate, BodyEstimate>();
+function meanSystem(template: CelestialBodyTemplate): BodyEstimate {
+  const cached = meanCache.get(template);
+  if (cached) return cached;
+  const all = Array.from({ length: 24 }, (_,i) => estimateBody(template, i * 7919 + 1));
+  const mean = (fn: (e: BodyEstimate) => number) => all.reduce((sum,e) => sum + fn(e),0)/all.length;
+  const stages = [...new Set(all.flatMap(e => e.freezeStagesK))].sort((a,b) => b-a);
+  const byMaterial: BodyEstimate['byMaterial'] = {};
+  for (const m of Object.values(MATERIAL_BY_ID)) {
+    const n = mean(e => e.byMaterial[m.id] ?? 0);
+    if (n) byMaterial[m.id] = n;
   }
-  if (sub.rings) {
-    const R = sub.radiusVoxels;
-    const area = Math.PI * (Math.pow(sub.rings.outerRadiusFrac * R, 2) - Math.pow(sub.rings.innerRadiusFrac * R, 2));
-    addMix(acc, sub.rings.materials, area * sub.rings.thicknessVoxels * sub.rings.density * weight);
-  }
-  if (sub.cities) {
-    const c = sub.cities;
-    const clusters = (c.clusters[0] + c.clusters[1]) / 2;
-    const towers = (c.towersPerCluster[0] + c.towersPerCluster[1]) / 2;
-    acc.set(c.blockMaterial, (acc.get(c.blockMaterial) ?? 0) + clusters * towers * ((1 + c.maxHeightVoxels) / 2) * weight);
-    acc.set(c.coreMaterial, (acc.get(c.coreMaterial) ?? 0) + clusters * c.coresPerCluster * weight);
-  }
-}
-
-/** Probability and material weights for one lattice site, before drawing its material. */
-export interface VoxelPlacement {
-  coverage: number;
-  materials: readonly MaterialWeight[];
-}
-
-type VoxelSampler = (x: number, y: number, z: number) => VoxelPlacement | undefined;
-
-function layerSampler(layers: readonly LayerDef[]) {
-  const regions = layers.map(l => ({ ...l, placement: { coverage: 1, materials: l.materials } }));
-  return (radius: number) => regions.find(l => radius >= l.rMin && (radius < l.rMax || l.rMax === 1 && radius <= 1))?.placement;
-}
-
-function deposit(material: MaterialId | undefined, coverage: number): VoxelPlacement | undefined {
-  return material && coverage > 0 ? { coverage, materials: [{ material, weight: 1 }] } : undefined;
-}
-
-/** Coordinates are centered integer voxel centers. Use the returned sampler once per site. */
-export function createExpansionSampler(s: ExpansionStructure, gridSize: number): VoxelSampler {
-  const c = (gridSize - 1) / 2;
-  const core = layerSampler(s.coreLayers);
-  if (s.kind === 'cluster') {
-    const outer = layerSampler(s.outerLayers);
-    const nodes = Array.from({ length: s.nodeCount }, (_, i) => {
-      const a = 2 * Math.PI * i / s.nodeCount;
-      const spread = s.spreadRadiusVoxels;
-      const [small, large] = s.nodeRadiusRange;
-      return { x: spread * Math.cos(a), y: 0.25 * spread * Math.sin(2 * a), z: spread * Math.sin(a),
-        r: small + (large - small) * i / Math.max(1, s.nodeCount - 1) };
-    });
-    const halo = deposit(s.haloMaterial, s.haloCoverage);
-    const bridge = deposit(s.bridgeMaterial, 1);
-    return (x, y, z) => {
-      let rim = false;
-      for (const n of nodes) {
-        const d = Math.hypot(x - n.x, y - n.y, z - n.z);
-        if (d <= n.r / 2) return core(2 * d / n.r);
-        if (d <= n.r) return outer(2 * d / n.r - 1);
-        if (d <= n.r + 1) rim = true;
-      }
-      for (let i = 0; bridge && i < s.bridgeCount; i++) {
-        const a = nodes[i], b = nodes[(i + 1) % nodes.length];
-        const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
-        const u = Math.max(0, Math.min(1, ((x-a.x)*dx + (y-a.y)*dy + (z-a.z)*dz) / (dx*dx + dy*dy + dz*dz)));
-        if (Math.hypot(x-a.x-u*dx, y-a.y-u*dy, z-a.z-u*dz) <= 1.35) return bridge;
-      }
-      return rim ? halo : undefined;
-    };
-  }
-  if (s.kind === 'filament') {
-    const sheath = layerSampler(s.sheathLayers);
-    const dust = deposit(s.dustMaterial, s.dustCoverage);
-    const axes = Array.from({ length: s.strands }, (_, i) => {
-      const a = Math.PI * i / s.strands, elevation = 0.38 * Math.cos(2 * a);
-      return [Math.cos(a) * Math.cos(elevation), Math.sin(elevation), Math.sin(a) * Math.cos(elevation)];
-    });
-    return (x, y, z) => {
-      const r2 = x*x + y*y + z*z;
-      if (r2 <= s.junctionRadiusVoxels ** 2) return core(Math.sqrt(r2) / s.junctionRadiusVoxels);
-      let distance = Infinity;
-      for (const [dx, dy, dz] of axes) {
-        const axial = x*dx + y*dy + z*dz;
-        if (Math.abs(axial) <= c - 2) distance = Math.min(distance, Math.sqrt(Math.max(0, r2 - axial*axial)));
-      }
-      if (distance <= s.strandRadiusVoxels) return sheath(distance / s.strandRadiusVoxels);
-      return distance <= s.strandRadiusVoxels + 1 ? dust : undefined;
-    };
-  }
-  const shell = layerSampler(s.shellLayers);
-  const R = c * s.outerRadiusFrac, thickness = s.shellThicknessVoxels, coreR = c * s.coreRadiusFrac;
-  const throat = deposit(s.throatMaterial, 1);
-  const tilt = 55 * Math.PI / 180, azimuth = 24 * Math.PI / 180;
-  const axis = [Math.sin(tilt) * Math.sin(azimuth), Math.cos(tilt), Math.sin(tilt) * Math.cos(azimuth)];
-  const lattice = deposit('chronon_lattice', 1);
-  const paper = deposit('bureaucratic_paperwork', 1);
-  return (x, y, z) => {
-    const r = Math.hypot(x, y, z), rho = Math.hypot(x, z);
-    if (s.style !== 'wormhole' && r <= coreR) return core(r / coreR);
-    // Depth from each style's outer surface; a negative value is outside.
-    let depth = R - r;
-    switch (s.style) {
-      case 'archive_cube': {
-        const ax = Math.abs(x), ay = Math.abs(y), az = Math.abs(z);
-        depth = R - Math.max(ax, ay, az);
-        if (depth >= 0 && depth < 1) {
-          const edge = Math.floor(R);
-          return (ax === edge && az === edge) || (ay % 4 === 0 && ay !== edge) ? lattice : paper;
-        }
-        break;
-      }
-      case 'wormhole': {
-        const axial = x * axis[0] + y * axis[1] + z * axis[2];
-        const radial = Math.sqrt(Math.max(0, r*r - axial*axial));
-        // The core forms a collar around the open bore.
-        const collar = Math.hypot(radial - 0.52 * R, axial);
-        if (collar <= coreR / 2) return core(2 * collar / coreR);
-        const portals = s.portalRingCount ?? 0;
-        for (let i = 0; i < portals; i++) {
-          const h = 0.82 * R * (2 * i / Math.max(1, portals - 1) - 1);
-          if (Math.hypot(radial - 0.52 * R, axial - h) <= 1.05) return throat;
-        }
-        return radial >= 0.52 * R && depth >= 0 && depth <= thickness ? shell(1 - depth / thickness) : undefined;
-      }
-      case 'brane_pair':
-        depth = rho <= R ? thickness - 2 * Math.abs(Math.abs(y) - 0.36 * R) : -1;
-        break;
-      case 'string_knot': {
-        // A (2,3) torus knot passes each azimuth twice, with opposite minor-circle offsets.
-        const a = 1.5 * Math.atan2(z, x);
-        const dr = 0.22 * R * Math.cos(a), dy = 0.27 * R * Math.sin(a);
-        const mid = rho - 0.64 * R;
-        const line = Math.min(Math.hypot(mid - dr, y - dy), Math.hypot(mid + dr, y + dy));
-        depth = 1.35 * thickness - line;
-        break;
-      }
-    }
-    if (depth >= 0 && depth <= thickness) return shell(1 - depth / thickness);
-    const rings = s.portalRingCount ?? 0;
-    for (let i = 0; throat && i < rings; i++) {
-      const height = R * ((i + 1) / (rings + 1) - 0.5);
-      if (Math.hypot(rho - 0.44 * R, y - height) <= 0.9) return throat;
-    }
-    return undefined;
+  const byCategory = { ...all[0].byCategory };
+  for (const k of MATERIAL_CATEGORIES) byCategory[k] = mean(e => e.byCategory[k]);
+  const estimate = {
+    voxelCount: Math.round(mean(e => e.voxelCount)), totalHp: mean(e => e.totalHp),
+    initiallyMinableHp: mean(e => e.initiallyMinableHp), totalVoxelCredits: mean(e => e.totalVoxelCredits),
+    avgVoxelHp: mean(e => e.totalHp)/mean(e => e.voxelCount), maxVoxelHp: Math.max(...all.map(e => e.maxVoxelHp)),
+    byMaterial, byCategory, freezeStagesK: stages, lowestFreezePointK: stages.at(-1) ?? null,
   };
+  meanCache.set(template,estimate);
+  return estimate;
 }
 
+function addBlueprint(acc: Map<MaterialId, number>, b: Blueprint) {
+  const totals = b.mixes.map(() => 0);
+  for (let i = 0; i < b.cells.length; i++) totals[b.mix[i]] += b.coverage[i];
+  b.mixes.forEach((m, i) => addMix(acc, m, totals[i]));
+}
+const references = new Map<string, Blueprint>();
+export function referenceBlueprint(shape: CosmicShapeId, size: number): Blueprint {
+  const key = shape + size;
+  let b = references.get(key);
+  if (!b) references.set(key, b = buildBlueprint(shape, size, 0));
+  return b;
+}
 /**
  * 템플릿으로부터 기대 물량을 계산한다 (확률 요소는 기댓값으로 반영).
- * 실제 생성 결과와 ±15% 안에서 맞아야 한다. 생성기를 고칠 때 이 함수도 같이 맞출 것.
+ * 시드별 실제 생성 결과와 복셀 수 및 총 내구도 오차가 각각 5% 미만이어야 한다. 생성기를 고칠 때 이 함수도 같이 맞출 것.
  */
-export function estimateBody(template: CelestialBodyTemplate): BodyEstimate {
+export function estimateBody(template: CelestialBodyTemplate, seed?: number): BodyEstimate {
+  if (template.structure.kind === 'star_system' && !template.structure.resolved) {
+    if (seed === undefined) return meanSystem(template);
+    template = instantiateTemplate(template,seed);
+  }
   const acc = new Map<MaterialId, number>();
   const c = (template.gridSize - 1) / 2;
   const s = template.structure;
@@ -490,6 +394,7 @@ export function estimateBody(template: CelestialBodyTemplate): BodyEstimate {
     if (s.veins) {
       for (const v of s.veins) {
         const n = ((v.count[0] + v.count[1]) / 2) * ((v.length[0] + v.length[1]) / 2);
+        addLayers(acc, s.layers, -n);
         acc.set(v.material, (acc.get(v.material) ?? 0) + n);
       }
     }
@@ -524,22 +429,13 @@ export function estimateBody(template: CelestialBodyTemplate): BodyEstimate {
       acc.set(ct.coreMaterial, (acc.get(ct.coreMaterial) ?? 0) + clusters * ct.coresPerCluster * p);
     }
   } else if (s.kind === 'star_system') {
-    addSubBody(acc, s.star, 1);
-    for (const p of s.planets) addSubBody(acc, p, p.spawnChance);
-    addMix(acc, s.belt.materials, s.belt.targetVoxels);
-  } else if (s.kind === 'galaxy') {
-    for (const comp of s.components) addMix(acc, comp.materials, comp.targetVoxels);
-    acc.set('event_horizon', (acc.get('event_horizon') ?? 0) + SPHERE(s.blackHoleRadiusVoxels));
+    for (const [id,n] of systemPlan(s).counts) acc.set(id,n);
+  } else if (seed === undefined) {
+    addBlueprint(acc, referenceBlueprint(s.shape, template.gridSize));
   } else {
-    const sample = createExpansionSampler(s, template.gridSize);
-    for (let x = -c; x <= c; x++) {
-      for (let y = -c; y <= c; y++) {
-        for (let z = -c; z <= c; z++) {
-          const cell = sample(x, y, z);
-          if (cell) addMix(acc, cell.materials, cell.coverage);
-        }
-      }
-    }
+    sampleBlueprint(buildBlueprint(s.shape, template.gridSize, seed), mulberry32(seed), (_, id) => {
+      acc.set(id, (acc.get(id) ?? 0) + 1);
+    });
   }
 
   const byMaterial: Partial<Record<MaterialId, number>> = {};
@@ -551,14 +447,13 @@ export function estimateBody(template: CelestialBodyTemplate): BodyEstimate {
   let credits = 0;
   let maxVoxelHp = 0;
 
-  const effectiveHpScale = getBodyHpScale(template);
   for (const [id, rawCount] of acc) {
     const count = Math.max(0, rawCount);
     if (count < 0.5) continue;
     const m = MATERIAL_BY_ID[id];
-    const hp = getVoxelMaxHp(m, true, effectiveHpScale);
+    const hp = getVoxelMaxHp(m, true, template.hpScale);
     byMaterial[id] = Math.round(count);
-    byCategory[m.category] += count;
+    if (!m.noYield) byCategory[m.category] += count * template.resourceScale;
     voxelCount += count;
     totalHp += count * hp;
     credits += count * m.basePrice * template.valueScale;
@@ -571,7 +466,6 @@ export function estimateBody(template: CelestialBodyTemplate): BodyEstimate {
     }
   }
 
-  for (const k of MATERIAL_CATEGORIES) byCategory[k] = Math.round(byCategory[k]);
   const freezeStagesK = [...stages].sort((a, b) => b - a);
 
   return {
@@ -617,22 +511,6 @@ export function formatScientific(value: number, digits = 2): string {
     ch === '-' ? '⁻' : SUPERSCRIPT_DIGITS[Number(ch)] ?? ch,
   );
   return `${mantissa} ×10${power}`;
-}
-
-/** 우주 규모 배율 표기: 1 → "×1", 1e11 → "×1,000억", 1e24 → "×1자", 1e31 → "×1,000양" */
-export function formatCosmicMult(scale: number): string {
-  if (!Number.isFinite(scale) || scale <= 1) return '×1';
-  if (scale < 1e4) return `×${Math.round(scale).toLocaleString('ko-KR')}`;
-  const exp4 = Math.floor(Math.log10(scale) / 4);
-  if (exp4 >= 1 && exp4 <= KOREAN_LARGE_UNITS.length) {
-    const unit = KOREAN_LARGE_UNITS[exp4 - 1] as string;
-    const scaled = scale / Math.pow(10, exp4 * 4);
-    const num = Math.abs(scaled - Math.round(scaled)) < 1e-6
-      ? Math.round(scaled).toLocaleString('ko-KR')
-      : trim1(scaled);
-    return `×${num}${unit}`;
-  }
-  return `×${formatScientific(scale)}`;
 }
 
 /** 체력·위력 표기: 살아 있는 블럭이 0으로 표시되지 않도록 10 미만은 소수 1자리 올림. 만~극(10⁴⁸) 지원 후 과학 표기 전환 */

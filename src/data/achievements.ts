@@ -189,7 +189,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     rewardXp: 180,
     buff: { stat: 'creditMult', value: 0.03 },
   },
-  // ── 이사 (항성·항성계) ────────────────────────────────────────────────────
+  // ── 이사 (단일 항성계·문명 항성계) ────────────────────────────────────────────────────
   {
     id: 'hundred_thousand_voxels',
     glyph: '⛏️',

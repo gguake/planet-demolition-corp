@@ -1,11 +1,11 @@
+import { validPacked } from './voxelSave.ts';
 import {
   ALIEN_TRAIT_IDS,
   ALL_UPGRADES,
   CELESTIAL_BODIES,
   CELESTIAL_BODY_BY_ID,
-  COSMIC_OUTPUT_SPEC_ID,
   CONTRACT_BOARD_SIZE, CONTRACT_MODIFIER_IDS, CORPORATE_POLICY_IDS, ACHIEVEMENTS, PRESTIGE_PERKS,
-  getCosmicSpecLevelForLicense, getPolicyStats, getLicenseLevelDef, getLicenseLevelForXp, getTierCosmicScale,
+  getPolicyStats, getLicenseLevelDef, getLicenseLevelForXp,
   LEGACY_SAVE_KEY,
   MATERIAL_CATEGORIES,
   MATERIAL_IDS,
@@ -112,9 +112,11 @@ function parseSavedSite(value: unknown): SavedSite | null {
   const s = record(value);
   if (!known(bodies, s.templateId) || !Number.isInteger(s.seed)) return null;
   const tl = record(s.tally);
+  const limit = Math.max(33, CELESTIAL_BODY_BY_ID[s.templateId].gridSize) ** 3;
   const cleared = Array.isArray(s.cleared)
-    ? s.cleared.filter((n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0)
-    : [];
+    ? [...new Set(s.cleared.filter((n): n is number => Number.isSafeInteger(n) && n >= 0 && n < limit))]
+    : validPacked(s.cleared) ? s.cleared : null;
+  if (!cleared && s.cleared !== undefined) return null;
   const damaged = Array.isArray(s.damaged)
     ? s.damaged.filter(
         (pair): pair is [number, number] =>
@@ -177,7 +179,8 @@ function parseSavedSite(value: unknown): SavedSite | null {
     selectedTool: known(TOOL_IDS, s.selectedTool) ? s.selectedTool : 'pickaxe',
     abductionMode: s.abductionMode === 'deploy' ? 'deploy' : 'abduct',
     selectedBayKey: typeof s.selectedBayKey === 'string' ? s.selectedBayKey : null,
-    cleared,
+    cleared: cleared ?? [],
+    ...(s.legacyLayout === 3 || s.legacyLayout === 4 ? { legacyLayout: s.legacyLayout } : s.legacyLayout === true ? { legacyLayout: 3 as const } : {}),
     damaged,
     ...(phaseHistory.length ? { phaseHistory } : {}),
     ...(added.length ? { added } : {}),
@@ -186,7 +189,7 @@ function parseSavedSite(value: unknown): SavedSite | null {
 }
 export class SaveSystem {
   static export(state: GameState) {
-    return JSON.stringify({ ...state, licenseCurve: 2, cosmicScaleRev: 2, version: 1, savedAt: Date.now() });
+    return JSON.stringify({ ...state, licenseCurve: 2, cosmicScaleRev: 5, version: 1, savedAt: Date.now() });
   }
   static parse(json: string): GameState | null {
     try {
@@ -280,28 +283,19 @@ export class SaveSystem {
       const market = record(raw.market);
       if (known(MATERIAL_CATEGORIES, market.category)) state.market.category = market.category;
       state.market.remainingSec = positive(market.remainingSec, state.market.remainingSec);
-      const cosmicRev = typeof raw.cosmicScaleRev === 'number' && Number.isFinite(raw.cosmicScaleRev) ? raw.cosmicScaleRev : 0;
-      const maxAllowedSpec = getCosmicSpecLevelForLicense(currentLevel);
-      if (cosmicRev < 2) {
-        if (maxAllowedSpec > 0) {
-          state.upgradeLevels[COSMIC_OUTPUT_SPEC_ID] = Math.max(
-            state.upgradeLevels[COSMIC_OUTPUT_SPEC_ID] ?? 0,
-            maxAllowedSpec,
-          );
+      let cosmicRev = 0;
+      if (raw.cosmicScaleRev !== undefined) {
+        if (typeof raw.cosmicScaleRev !== 'number' || !Number.isInteger(raw.cosmicScaleRev) || raw.cosmicScaleRev < 0 || raw.cosmicScaleRev > 5) {
+          return null;
         }
-      } else if ((state.upgradeLevels[COSMIC_OUTPUT_SPEC_ID] ?? 0) > maxAllowedSpec) {
-        if (maxAllowedSpec > 0) state.upgradeLevels[COSMIC_OUTPUT_SPEC_ID] = maxAllowedSpec;
-        else delete state.upgradeLevels[COSMIC_OUTPUT_SPEC_ID];
+        cosmicRev = raw.cosmicScaleRev;
       }
       if (raw.activeSite !== undefined && raw.activeSite !== null) {
         const site = parseSavedSite(raw.activeSite);
-        if (site && cosmicRev < 1) {
-          const scale = getTierCosmicScale(CELESTIAL_BODY_BY_ID[site.templateId].tier);
-          if (scale !== 1) {
-            site.damaged = site.damaged.map(([idx, hp]) => [idx, hp * scale]);
-            if (site.added) site.added = site.added.map(([idx, id, hp]) => [idx, id, hp * scale]);
-          }
-        }
+        if (!site) return null;
+        if (cosmicRev < 4) site.legacyLayout = 3;
+        // Revision 5 re-laid only the star systems. Every other revision 4 dig keeps its exact voxels.
+        else if (cosmicRev === 4 && CELESTIAL_BODY_BY_ID[site.templateId].structure.kind === 'star_system') site.legacyLayout ??= 4;
         state.activeSite = site;
       }
       return state;

@@ -1,4 +1,4 @@
-import { getAlienTrait, getVoxelMaxHp, requireToolStat, speciesStackKey } from '../data/index.ts';
+import { getAlienTrait, getVoxelMaxHp, requireToolStat, speciesStackKey, toAlienCombatPower } from '../data/index.ts';
 import type { AlienComfortRange, AlienBehavior, AlienSpecies, AlienTraitDef } from '../data/index.ts';
 import { baySlots } from '../core/GameState.ts';
 import { source, swing } from '../tools/actions/mining.ts';
@@ -314,10 +314,11 @@ export function updateAlien(
   if (e.swellUntil) {
     if (t >= e.swellUntil) {
       const b = behavior(e, 'exploder')!;
-      const power = requireToolStat('bomb', 'power', sys.levels) * b.bombPowerMult;
+      const basePower = requireToolStat('bomb', 'power', sys.levels);
+      const power = basePower * b.bombPowerMult;
       const overheated = e.origin === 'native' && e.thermalState === 'heat' && e.thermalStressSec + 1e-9 >= e.surviveSec;
       sys.remove(e, overheated ? 'thermal' : 'killed');
-      sys.shockwave(e.pos, b.blastRadius, power, e.chainDepth, 'boomer');
+      sys.shockwave(e.pos, b.blastRadius, toAlienCombatPower(basePower) * b.bombPowerMult, e.chainDepth, 'boomer');
       const src = { ...source(site, 'bomb'), toolId: null };
       g.forEachInSphere(e.pos.x, e.pos.y, e.pos.z, b.blastRadius, (i) => applyDamage(site, i, power, src));
     }
@@ -827,8 +828,8 @@ export function updateAlien(
         const crowdedHere = supportClaims > 0;
         const normalReplan =
           t >= (e.next.wander ?? 0) ||
-          !isExposed(site, e.target) ||
-          (e.supportIndex !== e.target && !pathValid(site, e, coldPass));
+          (e.target >= 0 && (!isExposed(site, e.target) ||
+            (e.supportIndex !== e.target && !pathValid(site, e, coldPass))));
         const forcedSpread = crowdedHere && !normalReplan;
         if (normalReplan || crowdedHere) {
           const wanderClaims = passiveMiner ? getClaims() : null;
@@ -850,13 +851,6 @@ export function updateAlien(
               e.supportIndex,
               (i) => (i !== e.supportIndex && i !== e.lastSupport && homeOk(i) && (!avoidCold || warm(i)) ? wanderScore(i) : -Infinity),
               stage === 2 && civilian(e) ? Infinity : 3.2,
-              coldPass,
-            ) ??
-            findBestReachableTarget(
-              site,
-              e.supportIndex,
-              (i) => (i !== e.supportIndex && homeOk(i) && (!avoidCold || warm(i)) ? wanderScore(i) : -Infinity),
-              2,
               coldPass,
             );
           if (picked) {

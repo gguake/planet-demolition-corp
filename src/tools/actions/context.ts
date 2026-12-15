@@ -1,5 +1,5 @@
 import type { AbductionMode, ToolId, ToolStatKey, UpgradeLevels } from '../../data/index.ts';
-import { requireToolStat } from '../../data/index.ts';
+import { requireToolStat, toAlienCombatPower } from '../../data/index.ts';
 import type { EntitySystem } from '../../entities/EntitySystem.ts';
 import type { Vec3 } from '../../core/rng.ts';
 import type { Site } from '../../world/Site.ts';
@@ -73,6 +73,6 @@ export function hitCells(ctx: ToolContext, cells: Set<number>, power: number, op
     }
     if (!hit) continue;
     if (bypass && e.kind === 'alien') ctx.entities.remove(e, 'bypassed');
-    else ctx.entities.hit(e, power, 0, laser || bypass, minAlienFrac);
+    else ctx.entities.hit(e, toAlienCombatPower(power), 0, laser || bypass, minAlienFrac);
   }
 }

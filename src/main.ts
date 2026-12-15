@@ -69,12 +69,14 @@ async function boot(app: HTMLElement) {
     renderNow();
   });
   const offEventShown = bus.on('event:shown', () => {
+    renderer.rig.cancel();
     checkOcclusion = true;
   });
   const offEventResolved = bus.on('event:resolved', () => {
     checkOcclusion = true;
   });
   const debug = installGameDebug(game, renderer, assets, errors, () => store.getState(), renderNow);
+  renderer.rig.canNavigate = () => game.phase === 'site' && !game.modal && !game.overlay && !game.popup;
   renderer.rig.onToolDown = (p) => {
     if (game.blockingOverlay) return;
     hoverDwellSec = HOVER_DWELL_SEC;
@@ -121,7 +123,7 @@ async function boot(app: HTMLElement) {
       !isDeployedAlien &&
       !hoveredVoxelImmune &&
       !game.blockingOverlay &&
-      !renderer.rig.isOrbiting &&
+      !renderer.rig.isNavigating &&
       renderer.rig.pointerType !== 'touch' &&
       HOVER_MINE_TOOLS.has(game.tools.selected);
     if (canHover) {
@@ -132,7 +134,7 @@ async function boot(app: HTMLElement) {
       game.tools.hovering = false;
     }
     if (dt > 0) game.update(dt);
-    renderer.reducedMotion = state.settings.reducedMotion;
+    renderer.reducedMotion = renderer.rig.reducedMotion = state.settings.reducedMotion;
     renderer.setEntities(
       game.entities?.all().map((e) => entityPose(e, game.site!, state.settings.reducedMotion, game.tools.relocatingEntityId)) ?? [],
     );
@@ -166,7 +168,7 @@ async function boot(app: HTMLElement) {
   let rightDown: { x: number; y: number } | null = null;
   const capture = { ...options, capture: true };
   window.addEventListener('pointerdown', e => {
-    if (e.button === 2) rightDown = { x: e.clientX, y: e.clientY };
+    if (e.button === 2) rightDown = e.shiftKey ? null : { x: e.clientX, y: e.clientY };
   }, capture);
   window.addEventListener('pointerup', e => {
     if (e.button !== 2) return;

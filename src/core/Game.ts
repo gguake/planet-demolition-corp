@@ -1,3 +1,4 @@
+import { legacyLayoutOf, packCleared, restoreCleared } from './voxelSave.ts';
 import {
   ALIEN_TRAIT_IDS,
   ALL_UPGRADES,
@@ -14,16 +15,12 @@ import {
   getAvailableBodies,
   getContractReward,
   getGlobalStat,
-  getLicenseCosmicScale,
   getLicenseLevelDef,
   getLicenseLevelForXp,
   getMaxTierForLicense,
-  getOwnedCosmicScale,
   getPriceIndexForLicense,
   getResourceExchangePrice,
-  getTierCosmicScale,
   getUpgradeCost,
-  getUpgradeRequiredLicense,
   getVoxelMaxHp, resolvePhase,
   MARKET_INTERVAL_SEC,
   MARKET_SURGE_MULT,
@@ -142,7 +139,7 @@ export class Game {
       if (e.material === 'coprolite_slag') this.checkMetric('slagDestroyed', ++state.stats.slagDestroyed);
       if (state.settings.autoSell && e.units && this.site) {
         const before = state.credits;
-        this.sellResource(getMaterial(e.material).category, e.units);
+        this.sellResource(getMaterial(e.material).category, e.units, true);
         this.site.tally.voxelIncome += state.credits - before;
       }
       if (!state.discoveredMaterials.includes(e.material)) {
@@ -191,8 +188,10 @@ export class Game {
   private enterSavedPhase() {
     if (this.state.board.length !== this.boardSize) this.refreshBoard();
     const pending = this.state.pendingPromotions.map(getLicenseLevelDef);
-    if (this.state.activeSite && this.restoreSite(this.state.activeSite)) {
+    const restored = this.state.activeSite && this.restoreSite(this.state.activeSite);
+    if (restored) {
       this.promotions = pending;
+      if (restored.migrate) this.save();
       if (pending.length) this.bus.emit('ui:changed', { overlay: null });
       return;
     }
@@ -239,20 +238,6 @@ export class Game {
     const buckets = [pool.filter(b => b.tier === tier), pool.filter(b => b.tier === tier - 1),
       pool.filter(b => b.tier < tier - 1)];
     const offers = [createOffer(buckets[0].pop()!, this.seed())];
-    // 출력 규격 개조가 상위 등급에 미달한 경우, 0 Cr에서도 복구할 수 있도록 현재 규격으로 처리 가능한 일감을 최소 1건 보장한다.
-    const ownedScale = getOwnedCosmicScale(this.state.upgradeLevels);
-    if (ownedScale < getLicenseCosmicScale(this.licenseLevel) && offers.length < this.boardSize) {
-      const clearable = pool.find(
-        (b) => getTierCosmicScale(b.tier) <= ownedScale && b.id !== offers[0].templateId,
-      );
-      if (clearable) {
-        for (const bucket of buckets) {
-          const idx = bucket.indexOf(clearable);
-          if (idx >= 0) bucket.splice(idx, 1);
-        }
-        offers.push(createOffer(clearable, this.seed()));
-      }
-    }
     while (offers.length < this.boardSize) {
       const roll = this.rng();
       const bucket = buckets[roll < 0.6 ? 0 : roll < 0.9 ? 1 : 2];
@@ -332,7 +317,16 @@ export class Game {
     this.nextEvent = saved.elapsedSec + POPUP_FIRST_DELAY_SEC;
     this.seen.clear();
     this.horizonNoticeShown = saved.horizonNoticeShown;
-    this.site.applySavedVoxels(saved.cleared, [], saved.added ?? []);
+    const { indices, migrate } = restoreCleared(this.site, saved);
+    if (migrate) {
+      const scale = this.site.grid.size / legacyLayoutOf(saved, this.site).size;
+      const limit = this.site.grid.center;
+      const project = (v: number) => Math.max(-limit, Math.min(limit, v * scale));
+      const entities = saved.entities.filter(e => e.kind !== 'alien' && e.kind !== 'bomb' && e.kind !== 'cryo_bomb')
+        .map(e => ({ ...e, supportIndex: -1, pos: { x: project(e.pos.x), y: project(e.pos.y), z: project(e.pos.z) } }));
+      saved = { ...saved, entities, damaged: [], added: [], addedVoxelCount: 0, phaseHistory: [] };
+    }
+    this.site.applySavedVoxels(indices, [], saved.added ?? []);
     if (saved.addedVoxelCount !== undefined && saved.addedVoxelCount > this.site.addedVoxels) {
       // A dynamic block can be created and mined between saves, leaving no grid delta.
       this.site.destroyedVoxels += saved.addedVoxelCount - this.site.addedVoxels;
@@ -346,12 +340,12 @@ export class Game {
       if (until > saved.elapsedSec && !mat.requiresFreeze) this.site.grid.flashUntil[index] = until;
       history.set(index, phase);
     }
-    this.entities.restore(saved.entities, history);
+    this.entities.restore(saved.entities, history, migrate);
     // Added voxels also use the max HP of the restored local phase.
     const damaged = [...saved.damaged];
     for (const [index, id, hp] of saved.added ?? [])
       if (this.site.grid.materialDef(index)?.id === id) damaged.push([index, hp]);
-    this.site.applySavedVoxels([], damaged);
+    this.site.restoreDamage(damaged);
     if (!this.tools.select(saved.selectedTool)) this.tools.select('pickaxe');
     this.tools.setAbductionMode(saved.abductionMode);
     this.tools.selectBaySpecies(saved.selectedBayKey);
@@ -362,7 +356,10 @@ export class Game {
       seed: saved.seed,
       targetName: this.site.targetName,
     });
-    return true;
+    if (migrate) {
+      this.bus.emit('toast', { textKo: '현장 재측량 완료 — 공정률은 승계되었습니다.', tone: 'info' });
+    }
+    return { migrate };
   }
   private releaseSite() {
     this.entities?.recallAll();
@@ -517,10 +514,9 @@ export class Game {
   }
   buyUpgrade(id: string) {
     const u = Object.hasOwn(UPGRADE_BY_ID, id) ? UPGRADE_BY_ID[id] : null;
-    if (!u) return false;
-    const level = this.state.upgradeLevels[id] ?? 0;
-    if (getUpgradeRequiredLicense(id, level) > this.licenseLevel) return false;
-    const cost = getUpgradeCost(id, level);
+    if (!u || u.unlockLicenseLevel > this.licenseLevel) return false;
+    const level = this.state.upgradeLevels[id] ?? 0,
+      cost = getUpgradeCost(id, level);
     if (!cost) return false;
     if (cost.resource && this.state.resources[cost.resource.category] < cost.resource.amount) {
       this.bus.emit('toast', { textKo: UI_TEXT.notEnoughResource, tone: 'bad' });
@@ -572,12 +568,13 @@ export class Game {
     this.save();
     return true;
   }
-  sellResource(c: MaterialCategory, n: number) {
+  sellResource(c: MaterialCategory, n: number, automatic = false) {
     if (!MATERIAL_CATEGORIES.includes(c) || !Number.isFinite(n) || n <= 0 || this.state.resources[c] < n)
       return false;
     this.resource(c, -n);
     this.credits(this.exchangePrice(c) * n * RESOURCE_RESALE_MULT, 'exchange');
-    this.save();
+    if (automatic) this.saveDirty = true;
+    else this.save();
     return true;
   }
   setAutoSell(enabled: boolean) {
@@ -681,7 +678,7 @@ export class Game {
     const { template, tally } = s;
     // Sweep minable leftovers through the same payout pipeline. Protected fluid has zero salvage.
     const src = { ...source(s, 'pickaxe'), settlement: true };
-    for (let i = 0; i < s.grid.material.length; i++) {
+    for (const i of s.grid.sortedActive()) {
       if (s.grid.isEmpty(i)) continue;
       const result = applyDamage(s, i, Number.MAX_VALUE, src);
       if (result.immune) {
@@ -790,7 +787,7 @@ export class Game {
     const e = this.entities,
       g = this.site.grid,
       indices: number[] = [];
-    for (let i = 0; i < g.material.length; i++) if (g.flags[i] & FLAG_EXPOSED && g.isSolidSupport(i)) indices.push(i);
+    for (const i of g.sortedActive()) if (g.flags[i] & FLAG_EXPOSED && g.isSolidSupport(i)) indices.push(i);
     if (!indices.length) return 0;
     const species = this.makeSpecies(trait, secondary);
     let n = 0;
@@ -999,10 +996,10 @@ export class Game {
     if (this.phase !== 'site' || !s || !this.entities) return null;
     const g = s.grid;
     const phaseHistory: NonNullable<SavedSite['phaseHistory']> = [];
-    const cleared: number[] = [];
+    const cleared = packCleared(s);
     const damaged: Array<[number, number]> = [];
     const added: Array<[number, MaterialId, number]> = [];
-    for (let i = 0; i < s.initialMaterial.length; i++) {
+    for (const i of g.sortedActive()) {
       const m = g.materialDef(i);
       const phase = g.phaseOf(i);
       let savedHp = g.hp[i];
@@ -1015,7 +1012,8 @@ export class Game {
         const resolved = m.state === 'solid' ? 'solid' : resolvePhase(m, prevPhase, effective, flash);
         savedMaxHp = getVoxelMaxHp(m, resolved, s.hpScale);
         if ((phase === 'solid') !== (resolved === 'solid')) {
-          savedHp = (g.hp[i] / getVoxelMaxHp(m, phase, s.hpScale)) * savedMaxHp;
+          const prevMaxHp = getVoxelMaxHp(m, phase, s.hpScale);
+          savedHp = g.hp[i] >= prevMaxHp ? savedMaxHp : (g.hp[i] / prevMaxHp) * savedMaxHp;
         }
         if ((resolved === 'solid' || resolved === 'liquid') && m.state !== 'solid' &&
             (flash || resolved !== resolvePhase(m, null, effective, false))) {
@@ -1023,21 +1021,14 @@ export class Game {
         }
       }
       const roundSavedHp = (hp: number) => (hp >= 1e12 || hp < 0.01 ? hp : Number(hp.toFixed(3)));
-      if (!s.initialMaterial[i]) {
-        if (m) added.push([i, m.id, roundSavedHp(savedHp)]);
-        continue;
-      }
-      if (g.isEmpty(i)) {
-        cleared.push(i);
-        continue;
-      }
       if (!m) continue;
       if (g.material[i] !== s.initialMaterial[i]) {
-        cleared.push(i);
         added.push([i, m.id, roundSavedHp(savedHp)]);
         continue;
       }
-      if (savedHp < savedMaxHp - Math.max(1e-4, savedMaxHp * Number.EPSILON * 16)) damaged.push([i, roundSavedHp(savedHp)]);
+      if (savedHp < savedMaxHp && (savedMaxHp >= 1e12 || savedMaxHp - savedHp > 1e-4)) {
+        damaged.push([i, roundSavedHp(savedHp)]);
+      }
     }
     return {
       templateId: s.template.id,

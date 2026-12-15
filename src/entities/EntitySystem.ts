@@ -1,5 +1,5 @@
 import {
-  resolveAlienComfortTemp, MIN_TEMPERATURE_K, MAX_ALIENS_PER_SITE, GLOBAL_BASE_STATS, getToolStat,
+  getToolUsageCost, resolveAlienComfortTemp, MIN_TEMPERATURE_K, MAX_ALIENS_PER_SITE, GLOBAL_BASE_STATS, getToolStat,
   MAX_SPEECH_BUBBLES,
   DYSON_HOVER_HEIGHT,
   MAX_CHAIN_DEPTH,
@@ -573,24 +573,36 @@ export class EntitySystem {
     }
     return out;
   }
-  restore(saved: readonly SavedEntity[], history?: ReadonlyMap<number, MaterialState>) {
+  restore(saved: readonly SavedEntity[], history?: ReadonlyMap<number, MaterialState>, migrate = false) {
     const g = this.site.grid;
     const support = (raw: SavedEntity) =>
       raw.supportIndex >= 0 && raw.supportIndex < g.material.length && !g.isEmpty(raw.supportIndex)
         ? raw.supportIndex : -1;
+    const reLand = (e: Device | Robot, hover = 0) => {
+      if (settle(this.site, e, Infinity, hover) === 'stranded') {
+        const near = g.nearestExposed(e.pos, i => isExposed(this.site, i, hover), g.size * 2);
+        if (near >= 0) land(this.site, e, near, hover);
+        else {
+          const tool = e.kind === 'robot' ? 'slave_robot' : deviceTool(e.kind);
+          this.state.credits += getToolUsageCost(tool, this.levels, this.site.effectiveCostMult);
+          return;
+        }
+      }
+      this.add(e);
+    };
     // A cooling device can turn gas into the surface supporting the saved actors.
     for (const raw of saved) {
       if (!isDevice(raw)) continue;
       const idx = support(raw);
       const e: Device = { ...this.base(idx, raw.pos), kind: raw.kind, lastPlacedAt: raw.lastPlacedAt ?? 0, nextPulse: raw.nextPulse };
       const hover = raw.kind === 'dyson_cooler' ? DYSON_HOVER_HEIGHT : 0;
+      if (migrate) { reLand(e, hover); continue; }
       if (raw.up && (idx >= 0 || isCoolingDevice(raw.kind))) e.up = { ...raw.up };
       else if (idx >= 0) land(this.site, e, idx, hover);
       else if (!isCoolingDevice(raw.kind)) settle(this.site, e, Infinity, hover);
       this.add(e);
     }
-    this.refreshAuras();
-    this.site.thermal.freezePass(history);
+    this.site.thermal.setEmitters(this.auraEmitters(), history);
     for (const raw of saved) {
       if (isDevice(raw)) continue;
       const idx = support(raw);
@@ -607,6 +619,7 @@ export class EntitySystem {
           spreadRev: -1,
           spreadCheckAt: 0,
         };
+        if (migrate) { reLand(e); continue; }
         if (idx >= 0) land(this.site, e, idx);
         else settle(this.site, e, Infinity);
         this.add(e);
@@ -683,7 +696,8 @@ export class EntitySystem {
         this.add(e);
       }
     }
-    this.refreshAuras();
-    this.site.thermal.freezePass(history);
+    // Only frost-bearing aliens add another source after the device pass.
+    if (this.aliens().some(a => !a.swellUntil && behavior(a, 'frost_aura')))
+      this.site.thermal.setEmitters(this.auraEmitters(), history);
   }
 }

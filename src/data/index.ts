@@ -10,3 +10,7 @@ export * from './modifiers.ts';
 export * from './policies.ts';
 export * from './achievements.ts';
 export * from './prestige.ts';
+
+export * from './cosmicShapes.ts';
+export * from './systemFeatures.ts';
+export * from './instantiate.ts';

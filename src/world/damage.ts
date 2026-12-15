@@ -1,4 +1,4 @@
-import { UNDER_SPEC_PIERCE_MULT, getGasOverheadDamageMult, getGlobalStat, getRequiredCosmicSpecForTier, getTool, getToolStat, getVoxelCredits, getVoxelMaxHp, getVoxelResourceUnits } from '../data/index.ts';
+import { getGasOverheadDamageMult, getGlobalStat, getTool, getToolStat, getVoxelCredits, getVoxelMaxHp, getVoxelResourceUnits } from '../data/index.ts';
 import type { ToolFluidRule, ToolId } from '../data/index.ts';
 import type { Vec3 } from '../core/rng.ts';
 import type { Site } from './Site.ts';
@@ -60,19 +60,7 @@ export function applyDamage(
   const overhead = src.settlement || !grid.unfrozenGasCount ? 1 : getGasOverheadDamageMult(
     grid.countUnfrozenGasAbove(index, site.gravityCenterAt(grid.worldOf(index))),
   );
-  const underSpec = !src.settlement && site.isUnderSpec;
-  const piercePct = src.armorPiercePct * (underSpec ? UNDER_SPEC_PIERCE_MULT : 1);
-  const damage = overhead * (basePower * flatMult + piercePct * max) * multiplier * audit * (critical ? policyStats.critMult : 1);
-  if (underSpec && !site.underSpecWarned && src.toolId && !src.carry) {
-    site.underSpecWarned = true;
-    const req = getRequiredCosmicSpecForTier(site.template.tier);
-    site.bus.emit('toast', {
-      textKo: req
-        ? `출력 규격 미달: 대상이 타격을 거의 인지하지 못합니다. 자재과에서 「${req.nameKo}」 개조를 진행하십시오.`
-        : '출력 규격 미달: 자재과에서 상위 출력 규격을 개조하십시오.',
-      tone: 'bad',
-    });
-  }
+  const damage = overhead * (basePower * flatMult + src.armorPiercePct * max) * multiplier * audit * (critical ? policyStats.critMult : 1);
   if (!src.skipDisturb && !src.settlement && damage > 0 && site.disasterStage() === 1) site.disturb(grid.worldOf(index));
   const before = grid.hp[index],
     left = before - damage;
@@ -93,7 +81,7 @@ export function applyDamage(
   const credits = material.id === 'coprolite_slag'
     ? policyStats.slagCreditValue * site.template.valueScale * valueMult * yieldScale * nanite
     : getVoxelCredits(material, site.template.valueScale, valueMult * nanite, material.noYield ? 0 : yieldScale);
-  const units = getVoxelResourceUnits(getGlobalStat('resourceYieldMult', levels), material.noYield ? 0 : yieldScale * local.units);
+  const units = site.template.resourceScale * getVoxelResourceUnits(getGlobalStat('resourceYieldMult', levels), material.noYield ? 0 : yieldScale * local.units);
   account.credits += credits;
   account.resources[material.category] += units;
   site.tally.voxelIncome += credits;

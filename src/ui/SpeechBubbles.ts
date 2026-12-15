@@ -37,7 +37,7 @@ export function speechBubbles(game: Game, renderer: Renderer) {
       const top = (hud?.bottom ?? 0) + 8,
         bottom = (toolbar?.top ?? innerHeight) - 8;
       const placed: Array<{ x: number; y: number; w: number; h: number }> = [];
-      const cam = renderer.rig.camera.position;
+      const cam = renderer.rig.camera.position, wide = !!game.site?.grid.sparse;
       for (const [id, b] of bubbles) {
         const e = game.entities?.get(id);
         if (!e || !game.site || b.end <= game.site.elapsedSec) {
@@ -50,7 +50,9 @@ export function speechBubbles(game: Game, renderer: Renderer) {
           (e.pos.x - c.x) * (cam.x - e.pos.x) +
           (e.pos.y - c.y) * (cam.y - e.pos.y) +
           (e.pos.z - c.z) * (cam.z - e.pos.z);
-        b.node.hidden = !p.visible || facing < 0 || right <= left;
+        // From the system view a bubble is larger than the planet under it.
+        const tooFar = wide && Math.hypot(cam.x - e.pos.x, cam.y - e.pos.y, cam.z - e.pos.z) > 90;
+        b.node.hidden = !p.visible || facing < 0 || right <= left || tooFar;
         if (b.node.hidden) continue;
         b.node.style.maxWidth = Math.min(205, right - left) + 'px';
         const w = b.node.offsetWidth,

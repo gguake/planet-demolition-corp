@@ -10,7 +10,6 @@ import {
   EVENT_AUTO_DISMISS_SEC,
   formatHp,
   getAlienTrait,
-  getBodyHpScale,
   getLicenseLevelDef,
   getMaterial,
   getToolUsageCost,
@@ -37,8 +36,9 @@ import { SaveSystem } from '../src/core/SaveSystem.ts';
 import { mulberry32 } from '../src/core/rng.ts';
 import { previewVoxel } from '../src/render/Effects.ts';
 import { tooltipPosition } from '../src/ui/Tooltip.ts';
+import { nextFocusSlot } from '../src/ui/FocusBar.ts';
 import { pickVoxel } from '../src/world/Picking.ts';
-import { distance, isExposed, headroomBlocked, minable, settle, stepTo } from '../src/world/Surface.ts';
+import { cubeSupport, direction, offset, distance, isExposed, headroomBlocked, minable, settle, stepTo } from '../src/world/Surface.ts';
 import { FLAG_EXPOSED, FLAG_FLASH, FLAG_FROZEN } from '../src/world/VoxelGrid.ts';
 import type { PickResult } from '../src/world/Picking.ts';
 
@@ -72,6 +72,7 @@ function fixture(template = 'asteroid_c') {
   const at = (x: number, y = 0, z = 0) => g.voxelAtWorld(x, y, z);
   function put(x: number, y = 0, z = 0, hp = 100, id: MaterialId = 'regolith') {
     const i = at(x, y, z);
+    ok(i >= 0, `fixture voxel outside ${g.size}³ grid at ${x},${y},${z}`);
     g.set(i, id, hp);
     return i;
   }
@@ -106,7 +107,7 @@ test('pickaxe carry stops at the configured depth; robot inherits live pickaxe u
   equal(site.destroyedVoxels, 1 + requireToolStat('pickaxe', 'carryVoxels', game.state.upgradeLevels));
   ok(!game.tools.use(pick(2)));
   game.step(1);
-  const i = put(5, 0, 0, 10000),
+  const i = put(5, 0, 0, 1e7),
     before = g.hp[i];
   const limit = requireToolStat('slave_robot', 'maxUnits', {});
   for (let n = 0; n < limit; n++) notEqual(entities.spawnRobot(pick(5)), null);
@@ -121,6 +122,61 @@ test('pickaxe carry stops at the configured depth; robot inherits live pickaxe u
       site.damageMult,
   );
 });
+test('a stranded robot crosses the sparse system to another body after its planet clears', () => {
+  const game = new Game(new GameState(), undefined, mulberry32(2));
+  game.setLicenseLevel(12);
+  game.startContract('star_system', 2, []);
+  const site = game.site!, sys = game.entities!, { grid, meta } = site;
+  sys.recallAll();
+  // Leave the generated planets intact, with no nearby belt or structure to intercept the hop.
+  site.applySavedVoxels([...site.initialActive].filter(i => meta.zones[meta.zoneOf[i] - 1].kind !== 'planet'), []);
+  const planet = meta.zones.findIndex(z => z.kind === 'planet');
+  const cells = site.initialActive.filter(i => meta.zoneOf[i] === planet + 1);
+  const index = cells.find(i => isExposed(site, i) && minable(site, i));
+  ok(index !== undefined, 'no starting surface');
+  const point = grid.worldOf(index);
+  const id = sys.spawnRobot({
+    index, ...grid.coords(index), point, hitPoint: point, normal: { x: 0, y: 1, z: 0 },
+    adjacentIndex: -1, adjacentCoords: grid.coords(index),
+  });
+  ok(id !== null);
+  const robot = sys.get(id)!;
+  equal(robot.supportIndex, index);
+  site.applySavedVoxels([...cells], []);
+  equal(site.zoneClearance(planet), 1);
+  for (let tick = 0; tick < 3 / SIM_STEP_SEC; tick++) {
+    game.step(SIM_STEP_SEC);
+    if (grid.isSolidSupport(robot.supportIndex)) break;
+  }
+  const destination = meta.zoneOf[robot.supportIndex] - 1;
+  ok(destination >= 0 && destination !== planet, 'robot never landed on a different zone');
+  ok(['star', 'planet'].includes(meta.zones[destination].kind), 'expected a different body');
+  ok(distance(point, robot.pos) > 10 && distance(grid.worldOf(robot.supportIndex), robot.pos) < 2, 'hop incomplete');
+});
+
+test('slag leaves zone clearance intact and FocusBar skips cleared zones in both directions', () => {
+  const game = new Game(new GameState(), undefined, mulberry32(23));
+  game.startContract('star_system', 23, []);
+  const site = game.site!, { meta } = site;
+  const order = meta.zones.map((_, i) => i);
+  const planet = meta.zones.findIndex(z => z.kind === 'planet');
+  ok(planet > 0 && planet + 1 < order.length);
+  equal(nextFocusSlot(site, order, planet - 1, 1), planet);
+  const cells = site.initialActive.filter(i => meta.zoneOf[i] === planet + 1);
+  site.applySavedVoxels([...cells], []);
+  const shares = order.map(i => site.zoneClearance(i));
+  equal(shares[planet], 1);
+  ok(!site.placeDynamicVoxel(-1, 'coprolite_slag'));
+  ok(site.placeDynamicVoxel(cells[0], 'coprolite_slag'));
+  equal(meta.zoneOf[cells[0]], 0);
+  deepEqual(order.map(i => site.zoneClearance(i)), shares);
+  equal(nextFocusSlot(site, order, planet - 1, 1), planet + 1);
+  equal(nextFocusSlot(site, order, planet + 1, -1), planet - 1);
+  equal(nextFocusSlot(site, order, order.length - 1, 1), -1);
+  equal(nextFocusSlot(site, order, -1, -1), order.length - 1);
+  equal(nextFocusSlot(site, [planet], -1, 1), -1);
+});
+
 test('drill cuts only its cylinder and uses camera forward on a star system', () => {
   for (const template of ['asteroid_c', 'star_system']) {
     const { game, put, pick, g, at } = fixture(template);
@@ -277,7 +333,7 @@ test('lithovore seeks stronger metal, pierces its armor and pays the enriched yi
   );
   g.hp[id] = 1;
   game.step(b.biteIntervalSec + 0.1);
-  near(game.state.resources.metal, b.yieldMult);
+  near(game.state.resources.metal, site.template.resourceScale * b.yieldMult);
 });
 test('abduction charges bay slots, deployment selects a stack, deployed survivor is recalled', () => {
   const { game, put, pick, entities } = fixture();
@@ -389,7 +445,7 @@ test('paid tools refuse without charging; drill remains free; exchange unblocks 
 });
 test('orbital laser bills each tick, crusher implodes after its preview, boomer reacts to direct tool contact', () => {
   const { game, g, put, pick, spawn, site } = fixture();
-  const i = put(2, 0, 0, 1e8);
+  const i = put(2, 0, 0, 1e11);
   game.state.credits = 10000;
   game.selectTool('orbital_laser');
   const p = pick(2);
@@ -398,7 +454,7 @@ test('orbital laser bills each tick, crusher implodes after its preview, boomer 
   game.step(0.21);
   game.tools.pointerUp();
   near(site.tally.consumableSpend, 3 * getToolUsageCost('orbital_laser', {}, site.template.siteCostMult));
-  ok(g.hp[i] < 1e8);
+  ok(g.hp[i] < 1e11);
   game.selectTool('singularity_crusher');
   const before = g.hp[i];
   ok(game.tools.use(p));
@@ -959,7 +1015,7 @@ test('all expansion structures start from the board and regenerate their geometr
 test('thumper and hive pulse on schedule, bill once, and restore placement limits and timers', () => {
   for (const tool of ['seismic_thumper', 'nanite_swarm'] as const) {
     const { game, put, pick, site, g, entities } = fixture();
-    const anchor = put(0, 0, 0, 1e7);
+    const anchor = put(0, 0, 0, 1e10);
     const ore = put(1, 0, 0, 1);
     game.state.credits = 1e5;
     const alienId = entities.spawnAlien(game.makeSpecies('bureaucrat_crab'), 'native', pick(0).point)!;
@@ -975,8 +1031,8 @@ test('thumper and hive pulse on schedule, bill once, and restore placement limit
     const restored = reload(game);
     equal(restored.tools.placedCount(tool), 1);
     game.step(SIM_STEP_SEC);
-    ok(g.isEmpty(ore) && g.hp[anchor] < 1e7);
-    near(game.state.resources.silicate, 1);
+    ok(g.isEmpty(ore) && g.hp[anchor] < 1e10);
+    near(game.state.resources.silicate, site.template.resourceScale);
     const share = tool === 'nanite_swarm' ? 1 + requireToolStat(tool, 'creditSharePct', {}) : 1;
     near(site.tally.voxelIncome, getMaterial('regolith').basePrice * site.template.valueScale * share);
     const alien = entities.get(alienId);
@@ -1023,7 +1079,7 @@ test('slicer cuts the view-normal plane only and observes immunity, yield, and c
   ok(g.isEmpty(target) && g.isEmpty(across));
   equal(g.hp[behind], 1);
   equal(g.hp[protectedIdx], 1);
-  near(game.state.resources.silicate - before, 2 * requireToolStat('dimensional_slicer', 'yieldMult', {}));
+  near(game.state.resources.silicate - before, 2 * site.template.resourceScale * requireToolStat('dimensional_slicer', 'yieldMult', {}));
   equal(game.tools.use(pick(5)), false);
   equal(cuts, 1);
   equal(site.tally.consumablesUsed, 1);
@@ -1032,7 +1088,7 @@ test('slicer cuts the view-normal plane only and observes immunity, yield, and c
 test('shredder charges before each hold tick, stops on insufficient funds, leaves protected fluid intact', () => {
   const { game, site, entities, put, pick, g } = fixture();
   game.setLicenseLevel(20);
-  const target = put(0, 0, 0, 1e15), protectedIdx = put(1, 0, 0, 1, 'higgs_condensate');
+  const target = put(0, 0, 0, 1e21), protectedIdx = put(1, 0, 0, 1, 'higgs_condensate');
   const alienId = entities.spawnAlien(game.makeSpecies('chrono_turtle'), 'native', pick(0).point)!;
   const cost = getToolUsageCost('reality_shredder', {}, site.effectiveCostMult);
   game.state.credits = 2 * cost;
@@ -1046,7 +1102,7 @@ test('shredder charges before each hold tick, stops on insufficient funds, leave
   deepEqual(order, ['bill', 'tick', 'bill', 'tick']);
   equal(game.state.credits, 0);
   equal(game.tools.firingHold, false);
-  ok(g.hp[target] < 1e15 && g.hp[protectedIdx] === 1);
+  ok(g.hp[target] < 1e21 && g.hp[protectedIdx] === 1);
   ok(!entities.get(alienId));
 });
 
@@ -1074,7 +1130,7 @@ test('every protected thermal boundary freezes and thaws within one step; late i
 });
 
 test('wild leeches drain once per interval and deployed leeches enrich only nearby mining', () => {
-  const { game, site, entities, put, pick, spawn } = fixture();
+  const { game, site, entities, put, pick, spawn } = fixture('desert_planet');
   put(0, 0, 0, 1e5);
   const b = trait('void_leech', 'leech');
   game.state.credits = 100;
@@ -1114,7 +1170,7 @@ test('quantum slime blinks on damage and schedule; deployed slimes duplicate ore
   game.step(trait('quantum_slime', 'quantum').mitosisIntervalSec + 0.1);
   equal(entities.aliens().length, 2);
   let doubled = 0;
-  game.bus.on('voxel:destroyed', e => { if (e.units === 2) doubled++; });
+  game.bus.on('voxel:destroyed', e => { if (e.units === 2 * site.template.resourceScale) doubled++; });
   const anchor = entities.aliens()[0].supportIndex;
   for (let i = 0; i < 150; i++) {
     g.set(anchor, 'regolith', 1);
@@ -1178,10 +1234,10 @@ test('contract modifiers scale initial HP, freeze/thaw HP, native count, tempera
   ok(i >= 0);
   const water = getMaterial('water');
   game.setTemperature(400);
-  near(g.hp[i], getVoxelMaxHp(water, false, getBodyHpScale(body)) * 1.35);
+  near(g.hp[i], getVoxelMaxHp(water, false, body.hpScale) * 1.35);
   g.hp[i] /= 2;
   game.setTemperature(100);
-  near(g.hp[i], getVoxelMaxHp(water, true, getBodyHpScale(body)) * 1.35 / 2);
+  near(g.hp[i], getVoxelMaxHp(water, true, body.hpScale) * 1.35 / 2);
   const loaded = reload(game).site!;
   near(loaded.grid.hp[i], g.hp[i], 1e-5);
   deepEqual(loaded.modifiers, s.modifiers);
@@ -1468,7 +1524,7 @@ test('dynamic slag placement and removal keep live telemetry totals in sync', ()
 });
 
 test('robot ignores unreachable floating block while reachable surface blocks exist, then boost-hops smoothly to clear it', () => {
-  const { game, g, put, pick, entities } = fixture();
+  const { game, g, put, pick, entities } = fixture('desert_planet');
   game.setTemperature(350);
   // Connected surface: unfrozen water bridge from x=-2..2 leading to a reachable solid regolith block at x=2 (dist 4)
   for (let x = -2; x <= 1; x++) put(x, 4, 0, 100, 'water');
@@ -1615,7 +1671,7 @@ test('robot recovers when stranded over a hollow core, when waiting for cooling,
 test('mining aliens ignore unreachable floating blocks first, navigate craters, and boost-hop when isolated or stranded', () => {
   // 1. Deployed intelligent miner prefers reachable surface block over closer floating block, then boost-hops to floating block
   {
-    const { game, g, put, entities } = fixture();
+    const { game, g, put, entities } = fixture('desert_planet');
     game.setTemperature(350);
     for (let x = -2; x <= 1; x++) put(x, 4, 0, 100, 'water');
     const reachable = put(2, 4, 0, 10, 'regolith');
@@ -1631,7 +1687,7 @@ test('mining aliens ignore unreachable floating blocks first, navigate craters, 
 
   // 2. Lithovore prefers reachable ore around a U-shaped gap over a closer floating higher-HP metal block, then crosses gap
   {
-    const { game, g, put, entities } = fixture();
+    const { game, g, put, entities } = fixture('desert_planet');
     game.setTemperature(350);
     const bridge: [number, number, number][] = [
       [-2, 4, 0], [-1, 4, 0], [-1, 4, 1], [-1, 4, 2],
@@ -1651,7 +1707,7 @@ test('mining aliens ignore unreachable floating blocks first, navigate craters, 
 
   // 3. Deployed thermovore recovers from hollow-core stranding and crosses void to melt distant slag
   {
-    const { game, g, put, entities } = fixture();
+    const { game, g, put, entities } = fixture('desert_planet');
     const islandA = put(0, 5, 0, 1, 'regolith');
     const islandB = put(0, -5, 0, 1, 'coprolite_slag');
     entities.spawnAlien(game.makeSpecies('thermovore'), 'deployed', g.worldOf(islandA));
@@ -1665,7 +1721,7 @@ test('mining aliens ignore unreachable floating blocks first, navigate craters, 
 test('predator hunts around craters and across gaps; stranded passive alien perches back onto surface', () => {
   // 1. Predator catches prey around a U-shaped gap, then crosses empty space to catch a second prey on a floating island
   {
-    const { game, g, put, entities } = fixture();
+    const { game, g, put, entities } = fixture('desert_planet');
     const bridge: [number, number, number][] = [
       [-2, 4, 0], [-1, 4, 0], [-1, 4, 1], [-1, 4, 2],
       [0, 4, 2], [1, 4, 2], [1, 4, 1], [1, 4, 0], [2, 4, 0],
@@ -1935,8 +1991,8 @@ test('an area hit disturbs once and an immune blast never disturbs', () => {
   }
   equal(calls, 3);
   game.setTemperature(300);
-  put(-6, 0, 0, 5, 'air');
-  const charge = entities.get(entities.armCharge('cryo_bomb', pick(-6))!);
+  put(-5, 0, 0, 5, 'air');
+  const charge = entities.get(entities.armCharge('cryo_bomb', pick(-5))!);
   ok(charge?.kind === 'cryo_bomb');
   detonate(entities, charge);
   equal(calls, 3);
@@ -2110,7 +2166,7 @@ test('native comfort covers every template and trait with either or both heat mo
   const variants: ContractModifierId[][] = [
     [], ['thermal_surge'], ['superheated_core'], ['thermal_surge', 'superheated_core'],
   ];
-  equal(CELESTIAL_BODIES.length, 41);
+  equal(CELESTIAL_BODIES.length, 42);
   for (const body of CELESTIAL_BODIES) for (const mods of variants) {
     const game = new Game(new GameState(), undefined, mulberry32(5));
     ok(game.startContract(body.id, 17, mods));
@@ -2321,7 +2377,7 @@ test('expanded upgrade prices and capped stats stay finite, positive and bounded
   equal(max.pickaxe_power, 65);
   equal(max.drill_power, 55);
   near(requireToolStat('slave_robot', 'maxUnits', max), 21);
-  near(requireToolStat('cryo_tower', 'auraRadius', max), 10);
+  near(requireToolStat('cryo_tower', 'auraRadius', max), 16);
   near(requireToolStat('cryo_tower', 'maxUnits', max), 7);
   near(requireToolStat('singularity_crusher', 'armorPiercePct', max), 0.68);
   for (const t of TOOLS) for (const u of t.upgrades) {
@@ -2764,6 +2820,24 @@ test('a dome lip blocks resting, falling and spawn positions without evicting mi
   ok(isExposed(site, base));
 });
 
+// Find a gas-covered shelf with enough depth to bury the actors when the dome forms.
+function domeColumn(game: Game) {
+  const s = game.site!, g = s.grid, ray = { x: 0, y: -1, z: 0 };
+  const radius = requireToolStat('cryo_tower', 'auraRadius', game.state.upgradeLevels);
+  for (let r = 0; r <= g.center; r++) for (let x = -r; x <= r; x++) for (let z = -r; z <= r; z++) {
+    if (Math.max(Math.abs(x), Math.abs(z)) !== r) continue;
+    const origin = { x, y: g.size, z };
+    const top = pickVoxel(g, origin, ray, { includeUnfrozenGas: true });
+    const base = pickVoxel(g, origin, ray);
+    if (!top?.isUnfrozenGas || !base || !isExposed(s,base.index)) continue;
+    const gap = top.j-base.j;
+    const p = g.worldOf(base.index), up = direction(s.gravityCenterAt(p),p);
+    const above = offset(p,up,cubeSupport(up)+0.15);
+    if (gap >= 1 && distance(top.point, p) <= radius && g.isUnfrozenGas(g.voxelAtWorld(above.x,above.y,above.z))) return { top, base };
+  }
+  throw new Error('Missing exposed shelf under gas');
+}
+
 for (const [id, seed] of [
   ['hot_jupiter', 42], ['ice_giant', 42], ['gas_giant', 1], ['gas_giant', 42], ['gas_giant', 101],
 ] as const) {
@@ -2775,9 +2849,10 @@ for (const [id, seed] of [
     const site = game.site!, g = site.grid, sys = game.entities!;
     // Isolate the escape from randomly spawned predators that can eat the test actors.
     if (id === 'gas_giant') sys.recallAll();
-    const origin = { x: 0, y: g.size, z: 0 }, ray = { x: 0, y: -1, z: 0 };
-    const top = pickVoxel(g, origin, ray, { includeUnfrozenGas: true })!;
-    const base = pickVoxel(g, origin, ray)!;
+    // Reach the liquid shelf below the thicker hydrogen envelopes.
+    if (id === 'hot_jupiter') game.setUpgradeLevel('cryo_range', 3);
+    if (id === 'ice_giant') game.setUpgradeLevel('cryo_range', 2);
+    const { top, base } = domeColumn(game);
     ok(top.isUnfrozenGas && isExposed(site, base.index));
     const gas = new Set<number>();
     g.material.forEach((_, i) => { if (g.isUnfrozenGas(i)) gas.add(i); });
@@ -2860,9 +2935,11 @@ function checkDomeMotion(game: Game, stayWarmId?: number) {
   return visits;
 }
 
-for (const seed of [1, 2, 27, 77, 314, 101]) {
+// Keep the historical seeds alongside known inhabited sites, including ringless giants.
+const inhabitedGiants = [3, 4, 6, 8, 9, 10, 15, 16, 20, 21, 22, 24, 30, 32, 34, 35, 38, 39, 77, 314];
+for (const seed of [...Array.from({ length: 40 }, (_, i) => i + 1), 54, 77, 314, 101]) {
   const upgraded = seed === 101;
-  test('gas_giant seed ' + seed + (upgraded ? ' radius-10 dome' : ' with all natural natives') + ' avoids rim loops and jumps for 20s', () => {
+  test('gas_giant seed ' + seed + (upgraded ? ' radius-16 dome' : ' with all natural natives') + ' avoids rim loops and jumps for 20s', () => {
     const game = new Game(new GameState(), undefined, mulberry32(7));
     game.setLicenseLevel(12);
     game.startContract('gas_giant', seed, []);
@@ -2870,14 +2947,12 @@ for (const seed of [1, 2, 27, 77, 314, 101]) {
     const site = game.site!, g = site.grid, sys = game.entities!;
     if (upgraded) {
       game.setUpgradeLevel('cryo_range', 8);
-      equal(requireToolStat('cryo_tower', 'auraRadius', game.state.upgradeLevels), 10);
+      equal(requireToolStat('cryo_tower', 'auraRadius', game.state.upgradeLevels), 16);
     } else {
-      ok(sys.aliens().length > 0);
+      if (inhabitedGiants.includes(seed)) ok(sys.aliens().length > 0);
       equal(sys.aliens().length, site.meta.nativeSpawns.length);
     }
-    const origin = { x: 0, y: g.size, z: 0 }, ray = { x: 0, y: -1, z: 0 };
-    const top = pickVoxel(g, origin, ray, { includeUnfrozenGas: true })!;
-    const base = pickVoxel(g, origin, ray)!;
+    const { top, base } = domeColumn(game);
     ok(top.isUnfrozenGas && isExposed(site, base.index));
     ok(sys.spawnRobot(base) && sys.spawnRobot(base));
     const worker = sys.spawnAlien(game.makeSpecies('intelligent'), 'deployed', g.worldOf(base.index));

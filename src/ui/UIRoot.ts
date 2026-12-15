@@ -8,6 +8,7 @@ import { UI_TEXT, ACHIEVEMENT_BY_ID, formatCredits, formatHp, formatScientific, 
 import { HOVER_MINE_TOOLS } from '../tools/ToolSystem.ts';
 import { UiStore, siteKey, type UiState } from './UiStore.ts';
 import { makeHud } from './Hud.ts';
+import { makeFocusBar } from './FocusBar.ts';
 import { makeRemainingLegend } from './RemainingLegend.ts';
 import { makeToolbar } from './Toolbar.ts';
 import { makeMarket, makeShop, type ShopOwner } from './Shop.ts';
@@ -68,7 +69,8 @@ export function mountUi(
     legend = makeRemainingLegend(),
     popup = makeEventPopup(game),
     speech = speechBubbles(game, renderer),
-    toasts = makeToasts(game);
+    toasts = makeToasts(game),
+    focusBar = makeFocusBar(game, renderer);
   const drawer = el('aside', 'drawer glass'),
     nav = el('nav', 'drawer-tabs'),
     pane = el('div', 'drawer-pane');
@@ -103,7 +105,7 @@ export function mountUi(
   targetPlate.hidden = true;
   const banner = el('aside', 'relocate-banner glass');
   banner.setAttribute('role', 'status');
-  topStack.append(banner, targetPlate, hud.guidance, toasts.chain);
+  topStack.append(focusBar.root, banner, targetPlate, hud.guidance, toasts.chain);
   hudStack.append(hud.root, hud.resourceBar, topStack);
   const fieldDock = el('div', 'field-dock'),
     hoverToggle = button(
@@ -112,7 +114,7 @@ export function mountUi(
       'hover-toggle glass',
       'hover-mine-toggle',
     ),
-    hint = el('aside', 'field-hint', '좌클릭 채굴 · 우클릭 회전 · 휠 확대');
+    hint = el('aside', 'field-hint', '좌클릭 채굴 · 우클릭 회전 · 휠클릭/WASD 이동 · 휠 확대 · R 초기화');
   fieldDock.append(hoverToggle, hint);
   const overlay = hook(el('div', 'modal-back'), 'modal');
   overlay.setAttribute('role', 'dialog');
@@ -160,6 +162,7 @@ export function mountUi(
     toolbar.update(s);
     popup.update(s);
     legend.update(s);
+    focusBar.update();
     const tab = isTab(s.overlay) ? s.overlay : null;
     if (s.phase !== 'board' || !tab) {
       if (drawer.parentElement !== field) field.append(drawer);
@@ -281,11 +284,11 @@ export function mountUi(
       '호버 채굴 꺼짐 [H]');
     put(
       hint,
-      hoverState === 'active'
-        ? '마우스 올리기 채굴 · Shift 일시정지 · 우클릭 회전 · 휠 확대'
+      matchMedia('(pointer: coarse)').matches ? '빈 공간 한 손가락 회전 · 두 손가락 이동·확대' : hoverState === 'active'
+        ? '마우스 올리기 채굴 · Shift 일시정지 · 우클릭 회전 · 휠클릭/WASD 이동 · 휠 확대 · R 초기화'
         : hoverState === 'standby'
-          ? '좌클릭 사용 (호버는 곡괭이·드릴 전용) · 우클릭 회전 · 휠 확대'
-          : '좌클릭 채굴 · 우클릭 회전 · 휠 확대',
+          ? '좌클릭 사용 (호버는 곡괭이·드릴 전용) · 우클릭 회전 · 휠클릭/WASD 이동 · 휠 확대 · R 초기화'
+          : '좌클릭 채굴 · 우클릭 회전 · 휠클릭/WASD 이동 · 휠 확대 · R 초기화',
     );
     const kind =
       (tab && s.phase === 'board' ? 'terminal' : tab ? null : s.overlay) ??
@@ -463,6 +466,10 @@ export function mountUi(
       return;
     }
     if (e.repeat) return;
+    if (e.code === 'KeyF' && focusBar.cycle(e.shiftKey ? -1 : 1)) {
+      e.preventDefault();
+      return;
+    }
     if (e.code === 'KeyB') {
       game.openModal(game.overlay === 'shop' ? null : 'shop');
       return;

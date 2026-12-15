@@ -155,14 +155,22 @@ export class Effects {
     [0.86, 0.18],
     [1, 0],
   ]);
-  private corona = new THREE.Sprite(
-    new THREE.SpriteMaterial({ map: this.coronaMap, blending: THREE.AdditiveBlending, depthWrite: false }),
-  );
+  private pools: Array<{ sprite: THREE.Sprite; base: number; lit: number[] }> = [];
+  private poolTick = 0;
+  private haloMap = radialTexture([[0, 1], [0.12, 0.72], [0.28, 0.34], [0.5, 0.12], [0.75, 0.03], [1, 0]]);
+  private coronas = Array.from({ length: 3 * 2 }, (_,i) => {
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: i % 2 ? this.haloMap : this.coronaMap, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false,
+    }));
+    sprite.renderOrder = -1;
+    sprite.visible = false;
+    return sprite;
+  });
   private guides = new THREE.Group();
   private guideMat = new THREE.LineBasicMaterial({
     color: 0xa5bdde,
     transparent: true,
-    opacity: 0.19,
+    opacity: 0.4,
     depthWrite: false,
   });
   private roadTexture = this.roadStripes();
@@ -170,8 +178,6 @@ export class Effects {
     new THREE.MeshBasicMaterial({ color: 0x170c27 }));
   private collapseTime = 0;
   private shake = 0;
-  private hotPlasma = 0;
-  private initialPlasma = 0;
   private reducedMotion = false;
   private box = new THREE.LineSegments(
     new THREE.EdgesGeometry(new THREE.BoxGeometry(1.035, 1.035, 1.035)),
@@ -321,7 +327,7 @@ export class Effects {
     this.lamp.position.y = buoyBounds.max.y - 0.06;
     this.buoy.add(this.lamp);
     this.group.add(
-      this.corona,
+      ...this.coronas,
       this.guides,
       this.face,
       this.barge,
@@ -398,13 +404,17 @@ export class Effects {
     this.singularity.visible = false;
     this.shredderTime = this.cutTime = 0;
     this.shredder.visible = this.shredderRay.visible = this.cutPlane.visible = false;
-    this.initialPlasma = this.hotPlasma = 0;
-    this.corona.visible = false;
+    for (const sprite of this.coronas) sprite.visible = false;
+    this.poolTick = 1;
     for (const r of this.ranges) r.show(false);
     this.lastSteam = 0;
     this.rangeCacheKey = '';
-    for (const line of this.guides.children) (line as THREE.LineLoop).geometry.dispose();
+    for (const obj of this.guides.children) {
+      if (obj instanceof THREE.LineLoop) obj.geometry.dispose();
+      else if (obj instanceof THREE.Sprite) obj.material.dispose();
+    }
     this.guides.clear();
+    this.pools = [];
     this.group.visible = !!site;
     this.active = 0;
     for (const pool of Object.values(this.debrisPools)) pool.count = 0;
@@ -424,26 +434,32 @@ export class Effects {
     this.labels = [];
     if (!site) return;
     const { grid, bus } = site;
-    const star = site.subBodies.find(
-      (b) => b.role === 'star' || (b.role === 'main' && site.template.archetype === 'star'),
-    );
-    const plasma = new Map<number, boolean>();
-    if (star) {
-      this.corona.position.copy(star.center);
-      this.corona.scale.setScalar(2.6 * star.radius);
-      this.corona.material.color.set(
-        site.template.paletteOverrides?.stellar_plasma?.emissiveHex ??
-          getMaterial('stellar_plasma').emissiveHex!,
-      );
-      this.corona.renderOrder = -1;
-      grid.forEachInSphere(star.center.x, star.center.y, star.center.z, star.radius + 1, (i) => {
-        const id = grid.materialDef(i)?.id;
-        if (id !== 'stellar_plasma' && id !== 'fusion_core_plasma') return;
-        const hot = !(grid.flags[i] & FLAG_FROZEN);
-        plasma.set(i, hot);
-        this.hotPlasma += Number(hot);
+    const structure = site.template.structure;
+    if (structure.kind === 'star_system') {
+      const stars = [structure.star, ...structure.planets.filter(p => p.role === 'star')];
+      stars.forEach((star,n) => {
+        const b = site.subBodies.find(body => body.id === star.id)!;
+        const lit: number[] = [];
+        grid.forEachInSphere(b.center.x,b.center.y,b.center.z,b.radius,(i,d) => {
+          if (d < b.radius && site.initialMaterial[i]) lit.push(i);
+        });
+        for (const layer of [0,1]) {
+          const sprite = this.coronas[2*n+layer];
+          sprite.position.copy(b.center);
+          sprite.scale.setScalar((layer ? 5.4 : 2.5)*b.radius);
+          sprite.material.color.setHex(star.photosphere?.[1] ?? 0xffb648);
+          sprite.visible = true;
+          this.pools.push({ sprite, base: layer ? 0.4 : 0.72, lit });
+        }
       });
-      this.initialPlasma = plasma.size;
+    }
+    for (const g of site.meta.glows) {
+      const pool = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.haloMap, color: g.rgb, opacity: g.strength * 0.55, blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false, transparent: true }));
+      pool.position.copy(g.at); pool.scale.setScalar(2 * g.radius); pool.renderOrder = 2; this.guides.add(pool);
+      // the pool dims as the voxels that justify it are frozen or removed
+      const lit: number[] = [];
+      grid.forEachInSphere(g.at.x, g.at.y, g.at.z, g.radius * 0.45, i => { if (site.initialMaterial[i] && lit.length < 400) lit.push(i); });
+      this.pools.push({ sprite: pool, base: g.strength * 0.55, lit });
     }
     if (site.template.structure.kind === 'star_system') {
       for (const b of site.subBodies.filter((b) => b.role === 'planet')) {
@@ -502,7 +518,7 @@ export class Effects {
         this.burst(p, 3, '#ffcf64', { kind: 'spark', size: 0.24 });
         if (site.elapsedSec - this.lastCritical < 0.45) return;
         this.lastCritical = site.elapsedSec;
-        this.pulseRing(p, Math.max(1.5, site.grid.size * 0.085), 0xffd26c);
+        this.pulseRing(p, Math.max(1.5, site.detailSize * 0.085), 0xffd26c);
         const screen = this.project(p);
         if (!screen.visible) return;
         const node = document.createElement('span');
@@ -606,12 +622,6 @@ export class Effects {
         if (droplets.length < 8 && previous[i] & FLAG_PHASE_GAS && grid.isLiquid(i)) droplets.push(i);
         if (steam.length < 8 && previous[i] & FLAG_PHASE_LIQUID && grid.isUnfrozenGas(i)) steam.push(i);
         previous[i] = grid.flags[i];
-        const wasHot = plasma.get(i);
-        if (wasHot !== undefined) {
-          const hot = !grid.isEmpty(i) && !(grid.flags[i] & FLAG_FROZEN);
-          this.hotPlasma += Number(hot) - Number(wasHot);
-          plasma.set(i, hot);
-        }
       }),
     );
   }
@@ -714,7 +724,7 @@ export class Effects {
       else if (f?.kind === 'cylinder') grid.forEachInCylinder(center, f.direction, f.radius, f.depth, add);
       else if (width) grid.forEachInCorridor(center, ray, width, add);
       else if (thickness) {
-        for (let i = 0; i < grid.material.length; i++) {
+        for (const i of grid.active.subarray(0, grid.activeCount)) {
           if (!(grid.flags[i] & FLAG_EXPOSED)) continue;
           const w = grid.worldOf(i);
           if (Math.abs((w.x - center.x) * ray.x + (w.y - center.y) * ray.y + (w.z - center.z) * ray.z) <= thickness / 2) add(i);
@@ -775,7 +785,7 @@ export class Effects {
     const maxLife = (opts.life ?? 0.38 + Math.random() * 0.32) * 1.25;
     bit.life = maxLife;
     bit.maxLife = maxLife;
-    bit.size = (opts.size ?? 0.16 + Math.random() * 0.14) * 1.35 * Math.max(1, (this.site?.grid.size ?? 19) / 25);
+    bit.size = (opts.size ?? 0.16 + Math.random() * 0.14) * 1.35 * Math.max(1, (this.site?.detailSize ?? 19) / 25);
     bit.gravity = opts.gravity ?? 2.5;
     bit.drag = opts.drag ?? 0.6;
     bit.grow = opts.grow ?? 0;
@@ -1236,7 +1246,7 @@ export class Effects {
     label.y += (s.y - label.y) / label.samples;
     label.value += value;
   }
-  update(dt: number, camera: THREE.PerspectiveCamera, reducedMotion: boolean) {
+  update(dt: number, camera: THREE.PerspectiveCamera, reducedMotion: boolean, target: THREE.Vector3) {
     if (!this.site) return;
     this.reducedMotion = reducedMotion;
     this.time += reducedMotion ? 0 : dt;
@@ -1246,13 +1256,13 @@ export class Effects {
     this.cameraOrigin.copy(camera.position);
     this.across.setFromMatrixColumn(camera.matrixWorld, 0);
     this.axis.setFromMatrixColumn(camera.matrixWorld, 1);
-    const radius = this.site.radius;
-    const depth = camera.position.length();
+    const radius = this.site.detailRadius;
+    const depth = camera.position.distanceTo(target);
     const height = Math.max(1, this.overlay.clientHeight);
     const width = this.overlay.clientWidth;
     const unit = 2 * depth * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / height;
     const scale = unit * Math.min(16, height / 48);
-    this.barge.position.copy(this.across).multiplyScalar(unit * (width / 2 - this.drawerInset - 78))
+    this.barge.position.copy(target).addScaledVector(this.across, unit * (width / 2 - this.drawerInset - 78))
       .addScaledVector(this.axis, unit * (height / 2 - Math.max(154, height * 0.23)) + 0.1 * scale * Math.sin(t));
     this.barge.scale.setScalar(scale);
     this.barge.quaternion.copy(camera.quaternion);
@@ -1276,7 +1286,7 @@ export class Effects {
         .addScaledVector(this.axis, radius * (0.45 + 0.12 * Math.sin(orbit)))
         .addScaledVector(this.cameraDirection, -radius * 0.48);
       const fade = THREE.MathUtils.smoothstep(this.shredderTime, 0, 0.35);
-      this.shredder.scale.setScalar(Math.max(1.8, this.site.grid.size / 11));
+      this.shredder.scale.setScalar(Math.max(1.8, this.site.detailSize / 11));
       this.shredderRay.material.opacity = 0.72 * fade;
       for (const material of this.shredderMaterials) material.opacity = fade;
       this.shredder.lookAt(this.shredderTarget);
@@ -1290,9 +1300,15 @@ export class Effects {
     this.cutPlane.material.opacity = this.cutTime * 1.1;
     const rim = this.cutPlane.children[0] as THREE.Mesh<THREE.TorusGeometry, THREE.MeshBasicMaterial>;
     rim.material.opacity = Math.min(1, this.cutTime * 3);
-    this.corona.visible = this.hotPlasma > 0;
-    this.corona.material.opacity =
-      (this.hotPlasma / Math.max(1, this.initialPlasma)) * (0.75 + 0.04 * Math.sin(t));
+    if (this.site && this.pools.length && (this.poolTick += dt) > 0.4) {
+      this.poolTick = 0;
+      const g = this.site.grid;
+      for (const p of this.pools) {
+        let k = 0;
+        for (const i of p.lit) if (!g.isEmpty(i)) k += g.flags[i] & FLAG_FROZEN && g.materialDef(i)!.state !== 'solid' ? 0.3 : 1;
+        p.sprite.material.opacity = p.base * k / Math.max(1, p.lit.length);
+      }
+    }
     this.roadTexture.offset.y = t * 0.8;
     this.shake = reducedMotion ? 0 : Math.max(0, this.shake - dt);
     const obj = this.transform;
@@ -1366,7 +1382,7 @@ export class Effects {
     }
     this.collapseTime = Math.max(0, this.collapseTime - dt);
     this.singularity.visible = this.collapseTime > 0;
-    this.singularity.scale.setScalar(Math.max(1.1, this.site.grid.size * 0.065) * this.collapseTime / CRUSHER_IMPLOSION_SEC);
+    this.singularity.scale.setScalar(Math.max(1.1, this.site.detailSize * 0.065) * this.collapseTime / CRUSHER_IMPLOSION_SEC);
     for (const r of this.rings) {
       r.left -= dt;
       r.mesh.visible = r.left > 0;
@@ -1394,7 +1410,7 @@ export class Effects {
         mesh.quaternion.setFromRotationMatrix(
           this.orientation.makeBasis(this.across.copy(axes.right), this.vec.copy(axes.up), this.axis),
         );
-        const length = 2.2 * radius;
+        const length = 2.2 * this.site!.radius;
         mesh.scale.set(2 * target.radius + 1, 0.13, length);
       } else {
         this.axis.subVectors(this.barge.position, this.vec.copy(target.point));
@@ -1428,7 +1444,8 @@ export class Effects {
     this.lamp.geometry.dispose();
     this.lamp.material.dispose();
     this.coronaMap.dispose();
-    this.corona.material.dispose();
+    this.haloMap.dispose();
+    for (const sprite of this.coronas) sprite.material.dispose();
     this.guideMat.dispose();
     this.roadTexture.dispose();
     for (const material of this.shredderMaterials) material.dispose();

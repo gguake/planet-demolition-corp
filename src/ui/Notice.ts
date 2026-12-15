@@ -1,12 +1,9 @@
 import {
-  COSMIC_SPEC_STEPS,
   INTRO_NOTICE,
   ENDING_NOTICE,
   MULTIVERSE_ENDING_NOTICE,
   RANK_BY_ID,
-  formatCosmicMult,
   formatCredits,
-  formatScientific,
 } from '../data/index.ts';
 import type { Game } from '../core/Game.ts';
 import type { UiState } from './UiStore.ts';
@@ -46,7 +43,7 @@ export function notice(game: Game, s: UiState, logo: string, seal: string) {
     const manual = el('ol', 'manual');
     for (const [k, v] of [
       ['채굴', '왼쪽 버튼을 누른 채 표면을 깎으십시오.'],
-      ['관측', '오른쪽 드래그로 회전하고 휠로 확대하십시오.'],
+      ['관측', '오른쪽 드래그로 회전하고, 휠 버튼 드래그나 WASD로 이동하며, 휠로 확대하십시오. R을 누르면 원위치합니다. 터치 화면은 빈 공간에서 한 손가락으로 회전하고 두 손가락으로 이동·확대합니다.'],
       ['개조', 'Tab으로 단말기를 열어 장비를 개조하십시오.'],
     ]) {
       const li = el('li');
@@ -66,24 +63,10 @@ export function promotion(game: Game, s: UiState) {
   const p = s.promotion!,
     r = RANK_BY_ID[p.rank],
     n = sheet('면허 ' + p.level + '급 승급', '행성철거공사 인사팀', 'paper');
-  const unlockedSpec = COSMIC_SPEC_STEPS.find((step) => step.unlockLicenseLevel === p.level) ?? null;
   n.append(
     el('h2', '', r.titleKo),
     el('p', '', p.perkKo),
     el('p', '', r.promotionNoticeKo),
-    ...(unlockedSpec
-      ? [
-          metric(
-            '신규 개조 해금',
-            unlockedSpec.nameKo +
-              ' ' +
-              formatCosmicMult(unlockedSpec.scale) +
-              ' (' +
-              formatScientific(unlockedSpec.scale) +
-              ') · 자재과 개조 가능',
-          ),
-        ]
-      : []),
     metric('승급 격려금', formatCredits(p.promotionBonusCredits) + ' Cr'),
     button('통지 확인', () => game.confirmReceipt(), 'primary', 'modal-confirm'),
   );

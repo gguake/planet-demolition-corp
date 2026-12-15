@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { hashInt } from '../core/rng.ts';
-import { getVoxelMaxHp, phaseColorHex } from '../data/index.ts';
+import { getVoxelMaxHp, paintGlow, paintRgb, paintScale, phaseColorHex } from '../data/index.ts';
 import type { MaterialDef, MaterialState } from '../data/index.ts';
 import type { Site } from '../world/Site.ts';
 import { FLAG_EXPOSED, FLAG_FLASH } from '../world/VoxelGrid.ts';
@@ -25,6 +25,8 @@ const batchIndex = {
   higgs: 14,
   clockwork: 15,
   filamentFluid: 16,
+  luminous: 17,
+  mist: 18,
 } as const;
 
 const CRACK_STAGES = 5;
@@ -125,6 +127,8 @@ export class VoxelMesh {
   private color = new THREE.Color();
   private accent = new THREE.Color();
   private elapsed = 0;
+  private glow: THREE.Points<THREE.BufferGeometry, THREE.ShaderMaterial> | null = null;
+  private glowSlot = new Int32Array();
 
   constructor() {
     const normals = this.geometry.getAttribute('normal');
@@ -266,6 +270,10 @@ export class VoxelMesh {
     filamentFluid.opacity = 0.62;
     filamentFluid.depthWrite = false;
     this.materials.push(filamentFluid);
+    this.materials.push(
+      new THREE.MeshBasicMaterial({ vertexColors: true, map: b.plasma.map, toneMapped: false }),
+      new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.3, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false }),
+    );
     this.uploads = this.materials.map(() => new Set<number>());
 
     this.crackMaterials = this.textures.cracks.map(
@@ -287,6 +295,9 @@ export class VoxelMesh {
     this.unsubscribe?.();
     this.site = site;
     this.group.clear();
+    this.glow?.geometry.dispose();
+    this.glow?.material.dispose();
+    this.glow = null;
     this.batches.forEach((mesh) => mesh.dispose());
     this.crackMeshes.forEach((mesh) => mesh.dispose());
     this.batches = [];
@@ -331,10 +342,38 @@ export class VoxelMesh {
       gridOff();
       hitOff();
     };
-    for (let i = 0; i < capacity; i++) if (!site.grid.isEmpty(i)) this.write(i);
+    this.buildGlow(site);
+    for (const i of site.grid.sortedActive()) this.write(i);
     this.upload();
   }
 
+  /** One additive point per luminous voxel: reads as bloom, costs one draw call. */
+  private buildGlow(site: Site) {
+    const { grid } = site, cells: number[] = [];
+    for (const i of grid.active.subarray(0, grid.activeCount)) if (paintGlow(grid.colorOverride[i]) >= 0.25) cells.push(i);
+    this.glowSlot = new Int32Array(grid.material.length).fill(-1);
+    if (!cells.length) return;
+    const pos = new Float32Array(cells.length * 3), size = new Float32Array(cells.length);
+    cells.forEach((i, n) => { const p = grid.worldOf(i), g = paintGlow(grid.colorOverride[i]); pos.set([p.x, p.y, p.z], n * 3); size[n] = 2.6 + 3.4 * g * g; this.glowSlot[i] = n; });
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('size', new THREE.BufferAttribute(size, 1));
+    geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(cells.length * 3), 3).setUsage(THREE.DynamicDrawUsage));
+    const mat = new THREE.ShaderMaterial({ uniforms: { strength: { value: 0.16 }, scale: { value: 1 } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false,
+      vertexShader: `attribute float size; attribute vec3 color; uniform float scale; varying vec3 c; void main(){ c=color; vec4 m=modelViewMatrix*vec4(position,1.); gl_Position=projectionMatrix*m; gl_PointSize=min(220.,size*scale/-m.z); }`,
+      fragmentShader: `uniform float strength; varying vec3 c; void main(){ float d=2.*length(gl_PointCoord-.5); float a=max(0.,1.-d); gl_FragColor=vec4(c*a*a*strength,1.); }` });
+    this.glow = new THREE.Points(geo, mat);
+    this.glow.frustumCulled = false; this.glow.renderOrder = 1;
+    this.glow.onBeforeRender = (gpu, _s, cam) => { mat.uniforms.scale.value = gpu.domElement.height * 0.5 * (cam as THREE.PerspectiveCamera).projectionMatrix.elements[5]; };
+    this.group.add(this.glow);
+  }
+  private writeGlow(i: number, color: THREE.Color | null, k = 1) {
+    const n = this.glowSlot[i];
+    if (n === undefined || n < 0 || !this.glow) return;
+    const a = this.glow.geometry.getAttribute('color') as THREE.BufferAttribute;
+    a.setXYZ(n, (color?.r ?? 0) * k, (color?.g ?? 0) * k, (color?.b ?? 0) * k);
+    a.needsUpdate = true;
+  }
   private makeBatch(geometry: THREE.BufferGeometry, material: THREE.Material | THREE.Material[], capacity: number) {
     const mesh = new THREE.InstancedMesh(geometry, material, capacity);
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -454,13 +493,21 @@ export class VoxelMesh {
       flags = grid.flags[i];
     const phase = grid.phaseOf(i);
     let next = -1;
-    if (m && phase && flags & FLAG_EXPOSED) next = batchFor(m, phase);
+    const paint = grid.colorOverride[i], painted = paint && paint !== 0xf4fbff + 1, glowK = paintGlow(paint), frozenFluid = phase === 'solid' && m?.state !== 'solid';
+    if (m && phase && flags & FLAG_EXPOSED) {
+      next = batchFor(m, phase);
+      if (painted && !frozenFluid && m.id !== 'event_horizon') {
+        if (glowK >= 0.45) next = batchIndex.luminous;
+        else if (phase !== 'solid' && glowK > 0) next = batchIndex.mist;
+      }
+    }
 
     const old = this.batch[i];
     if (old !== next && old >= 0) this.remove(i, old);
     if (next < 0 || !m || !phase) {
       this.removeCrack(i);
       this.trembles.delete(i);
+      this.writeGlow(i, null);
       return;
     }
     const mesh = old === next ? this.batches[next] : this.ensureSlot(this.batches, next);
@@ -468,7 +515,7 @@ export class VoxelMesh {
       this.batch[i] = next;
       this.slot[i] = mesh.count++;
       this.owners[next].push(i);
-      this.composeMatrix(i, batchScale(next), false);
+      this.composeMatrix(i, batchScale(next) * paintScale(grid.colorOverride[i]), false);
       mesh.setMatrixAt(this.slot[i], this.matrix);
     }
 
@@ -476,14 +523,15 @@ export class VoxelMesh {
     const ice = phase === 'solid' && m.state !== 'solid';
     if (ice) {
       this.color.set(palette?.frozenColorHex ?? m.frozenColorHex ?? '#a8d8ef');
-      if (m.state === 'plasma' || (m.freezingPointK ?? 1) < 1)
-        this.color.lerp(this.accent.set(palette?.colorHex ?? m.colorHex), 0.36);
+      if (painted || m.state === 'plasma' || (m.freezingPointK ?? 1) < 1)
+        this.color.lerp(painted ? this.accent.setHex(paintRgb(paint)) : this.accent.set(palette?.colorHex ?? m.colorHex), painted ? 0.62 : 0.36);
       if (flags & FLAG_FLASH) this.color.lerp(this.accent.set(0xc9f9ff), 0.12);
-    } else if (phase !== m.state) this.color.set(phaseColorHex(m, phase, palette));
-    else if (grid.colorOverride[i] && grid.colorOverride[i] !== 0xf4fbff + 1)
-      this.color.setHex(grid.colorOverride[i] - 1);
+    } else if (phase !== m.state && !(painted && glowK)) this.color.set(phaseColorHex(m, phase, palette));
+    else if (painted) this.color.setHex(paintRgb(paint));
     else this.color.set(palette?.colorHex ?? m.colorHex);
 
+    if (painted && glowK && !frozenFluid) this.writeGlow(i, this.color, glowK); else this.writeGlow(i, this.color, frozenFluid ? 0.25 * glowK : 0);
+    if (next === batchIndex.luminous) this.color.multiplyScalar(0.62 + 0.5 * glowK);
     if (next === batchIndex.plasma && !grid.colorOverride[i])
       this.color.lerp(
         this.accent.set(palette?.emissiveHex ?? m.emissiveHex ?? m.colorHex),
@@ -540,7 +588,7 @@ export class VoxelMesh {
   private applyTrembleTransform(i: number) {
     const b = this.batch[i];
     if (b >= 0) {
-      this.composeMatrix(i, batchScale(b), false);
+      this.composeMatrix(i, batchScale(b) * paintScale(this.site!.grid.colorOverride[i]), false);
       this.batches[b].setMatrixAt(this.slot[i], this.matrix);
       this.touch(b, this.slot[i]);
     }

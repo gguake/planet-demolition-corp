@@ -106,13 +106,14 @@ export class Renderer {
     this.effects.setSite(site);
     this.voxels.setSite(site);
     this.setEntities([]);
-    if (site) this.rig.reset(site.grid.size, site.template.tier);
+    this.scene.backgroundIntensity = !site || site.template.tier < 5 ? 1 : [0.6, 0.42, 0.34, 0.26, 0.26, 0.2][site.template.tier - 5];
+    if (site) this.rig.reset(site.grid.size, site.template.tier, site.template.structure.kind === 'star_system');
   }
 
   /** The entity system supplies read-only poses and model keys after each simulation step. */
   setEntities(entities: readonly RenderEntity[]) {
     this.effects.steam(entities);
-    this.entities.sync(entities, this.rig.camera, this.site?.radius ?? 1, this.site?.elapsedSec ?? 0);
+    this.entities.sync(entities, this.rig.camera, this.site?.detailRadius ?? 1, this.site?.elapsedSec ?? 0);
   }
   pick(clientX: number, clientY: number): PickResult | null {
     if (!this.site) return null;
@@ -196,7 +197,8 @@ export class Renderer {
     const dt = Math.min(0.1, dtReal);
     this.voxels.update(dt, this.reducedMotion);
     this.effects.hover(hit, this.rig.camera);
-    this.effects.update(dt, this.rig.camera, this.reducedMotion);
+    this.stars.position.copy(this.rig.camera.position);
+    this.effects.update(dt, this.rig.camera, this.reducedMotion, this.rig.target);
     if (!this.reducedMotion) this.stars.material.uniforms.time.value += dt;
     const camera = this.rig.camera,
       roll = this.effects.shakeAngle;
