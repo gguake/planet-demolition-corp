@@ -8,6 +8,7 @@ import { UI_TEXT, ACHIEVEMENT_BY_ID, formatCredits, formatHp, formatScientific, 
 import { HOVER_MINE_TOOLS } from '../tools/ToolSystem.ts';
 import { UiStore, siteKey, type UiState } from './UiStore.ts';
 import { makeHud } from './Hud.ts';
+import { makeRemainingLegend } from './RemainingLegend.ts';
 import { makeToolbar } from './Toolbar.ts';
 import { makeMarket, makeShop, type ShopOwner } from './Shop.ts';
 import { moleculeThumb } from './media.ts';
@@ -64,6 +65,7 @@ export function mountUi(
     game.openModal(name === 'guide' ? (store.getState().unclaimedAchievementsCount ? 'medals' : 'compendium') : name === 'exit' ? 'abandon' : name);
   });
   const toolbar = makeToolbar(game),
+    legend = makeRemainingLegend(),
     popup = makeEventPopup(game),
     speech = speechBubbles(game, renderer),
     toasts = makeToasts(game);
@@ -117,7 +119,10 @@ export function mountUi(
   overlay.setAttribute('aria-modal', 'true');
   overlay.tabIndex = -1;
   const field = el('div', 'field');
-  field.append(hudStack, fieldDock, toolbar.root, drawer, popup.root);
+  const leftStack = el('div', 'field-left');
+  leftStack.append(popup.root, legend.root);
+  hudStack.append(leftStack, fieldDock);
+  field.append(hudStack, toolbar.root, drawer);
   root.replaceChildren(speech.root, field, overlay, toasts.root);
   const tooltip = mountTooltip(root);
   let panel: { root: HTMLElement; update: (s: UiState) => void } | null = null,
@@ -133,17 +138,16 @@ export function mountUi(
     store.refresh();
   }
   const isGuideKind = (k: string) => k === 'compendium' || k === 'medals' || k === 'guide';
-  function placePopup(s: UiState, tab: Tab | null) {
-    const narrow = window.innerWidth <= 780;
-    if (narrow && tab && s.site && s.popup) {
-      if (popup.root.parentElement !== drawer) drawer.insertBefore(popup.root, pane);
-    } else if (popup.root.parentElement !== field) {
-      field.append(popup.root);
+  function placeFieldPanels(s: UiState, tab: Tab | null) {
+    const target = window.innerWidth <= 780 && tab && s.site ? drawer : leftStack;
+    if (popup.root.parentElement !== target) {
+      target.insertBefore(popup.root, target === drawer ? pane : null);
+      target.insertBefore(legend.root, target === drawer ? pane : null);
     }
   }
   const onResize = () => {
     const s = store.getState();
-    placePopup(s, isTab(s.overlay) ? s.overlay : null);
+    placeFieldPanels(s, isTab(s.overlay) ? s.overlay : null);
   };
   window.addEventListener('resize', onResize);
   let receiptModifiers: NonNullable<UiState['site']>['modifiers'] = [];
@@ -155,6 +159,7 @@ export function mountUi(
     readout(terminalCredits, s.credits, formatCredits(s.credits) + ' Cr');
     toolbar.update(s);
     popup.update(s);
+    legend.update(s);
     const tab = isTab(s.overlay) ? s.overlay : null;
     if (s.phase !== 'board' || !tab) {
       if (drawer.parentElement !== field) field.append(drawer);
@@ -208,7 +213,7 @@ export function mountUi(
       tabRefs.forEach((b, i) => stateButton(b, Object.keys(tabs)[i] === tab));
     }
     panel?.update(s);
-    placePopup(s, tab);
+    placeFieldPanels(s, tab);
     banner.hidden = s.relocatingEntityId === null;
     if (!banner.hidden) put(banner, s.relocatingKind === 'cryo_tower' ? UI_TEXT.cryoRelocatePrompt : UI_TEXT.seismicRelocatePrompt);
     const sample = s.site?.hover;

@@ -10,6 +10,7 @@ import {
   getToolUsageCost,
   getVoxelMaxHp, phaseColorHex,
   speciesStackKey,
+  MATERIALS,
   TOOLS,
   UI_TEXT,
 } from '../data/index.ts';
@@ -29,12 +30,17 @@ export function bodyEstimate(template: CelestialBodyTemplate) {
 }
 export function uiSnapshot(
   game: Game,
-  composition = game.site?.meta.compositionByMaterial ?? {},
   upgradeVersion = 0,
 ) {
   const { state, site: s, tools } = game,
     level = game.licenseLevel,
     rank = getLicenseLevelDef(level).rank;
+  // Grid counters include silent clears during restore and settlement, and in-place replacements.
+  const composition: Partial<Record<MaterialId, number>> = {};
+  if (s) for (const { id } of MATERIALS) {
+    const count = s.grid.countMaterial(id);
+    if (count) composition[id] = count;
+  }
   const i = game.pick?.index ?? -1,
     m = i >= 0 ? s?.grid.materialDef(i) : undefined,
     alien = s && game.pick?.entityId !== undefined ? game.entities?.get(game.pick.entityId) : undefined;
@@ -268,40 +274,16 @@ export class UiStore {
   private state: UiState;
   private elapsed = 0;
   private upgradeVersion = 0;
-  private counts: Partial<Record<MaterialId, number>> = {};
   private listeners = new Set<Listener>();
   private off: Array<() => void> = [];
   constructor(game: Game) {
     this.game = game;
-    const syncSite = () => {
-      if (!game.site) {
-        this.counts = {};
-        return;
-      }
-      const next: Partial<Record<MaterialId, number>> = {};
-      const g = game.site.grid;
-      for (let idx = 0; idx < g.material.length; idx++) {
-        const id = g.materialDef(idx)?.id;
-        if (id) next[id] = (next[id] ?? 0) + 1;
-      }
-      this.counts = next;
-    };
-    syncSite();
-    this.state = uiSnapshot(game, this.counts);
+    this.state = uiSnapshot(game);
     this.off.push(
-      game.bus.on('phase:changed', () => {
-        syncSite();
-        this.refresh();
-      }),
+      game.bus.on('phase:changed', () => this.refresh()),
       game.bus.on('upgrade:bought', () => {
         this.upgradeVersion++;
         this.refresh();
-      }),
-      game.bus.on('voxel:placed', ({ material }) => {
-        this.counts[material] = (this.counts[material] ?? 0) + 1;
-      }),
-      game.bus.on('voxel:destroyed', ({ material }) => {
-        this.counts[material] = Math.max(0, (this.counts[material] ?? 0) - 1);
       }),
     );
     for (const e of [
@@ -323,7 +305,7 @@ export class UiStore {
   }
   refresh() {
     const previous = this.state;
-    this.state = uiSnapshot(this.game, this.counts, this.upgradeVersion);
+    this.state = uiSnapshot(this.game, this.upgradeVersion);
     for (const listener of this.listeners) listener(this.state, previous);
   }
   tick(dt: number) {

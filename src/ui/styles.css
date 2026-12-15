@@ -214,6 +214,7 @@ kbd {
 .hud-stack {
   position: absolute;
   top: 10px;
+  bottom: 101px;
   left: 12px;
   right: 12px;
   display: flex;
@@ -740,10 +741,80 @@ kbd {
 .metric[data-phase='plasma'] strong {
   color: #ffbd8c;
 }
+.field-left {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+/* Keep hover details from moving the event choices when the columns fit side by side. */
+@media (min-width: 1140px) {
+  .hud-stack {
+    display: grid;
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .hud-stack > .resource-bar { justify-self: center; }
+  .top-stack, .field-left { grid-area: 3 / 1; }
+  .top-stack { place-self: start center; }
+  .field-left { width: 265px; }
+  .field-dock { grid-row: 4; }
+}
+.remaining-legend {
+  display: flex;
+  flex-direction: column;
+  width: min(214px, 46vw);
+  max-height: 32dvh;
+  min-height: 32px;
+  margin-top: auto;
+  border-radius: 8px;
+  overflow: hidden;
+  pointer-events: auto;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.remaining-summary,
+.remaining-legend li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 9px;
+}
+.remaining-summary {
+  flex: none;
+  min-height: 30px;
+  border: none;
+  font-size: inherit;
+  font-weight: 700;
+}
+.remaining-summary strong {
+  margin-left: auto;
+  color: var(--mint);
+}
+.remaining-summary::after { content: '▾'; color: var(--muted); }
+.remaining-summary[aria-expanded='false']::after { content: '▸'; }
+.remaining-legend ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.remaining-legend li { border-top: 1px solid var(--line); }
+.remaining-legend li:hover { background: #ffffff0d; }
+.remaining-legend li:focus-visible { outline: 2px solid var(--cyan); outline-offset: -2px; }
+.remaining-legend i { flex: none; }
+.remaining-legend b { margin-left: auto; white-space: nowrap; }
+.drawer > .remaining-legend {
+  flex: none;
+  width: auto;
+  margin: 4px 9px;
+  max-height: 20dvh;
+}
 .field-dock {
-  position: absolute;
-  bottom: 101px;
-  left: 14px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1110,15 +1181,12 @@ kbd {
 }
 .popup {
   pointer-events: auto;
-  position: absolute;
-  left: 12px;
-  top: 118px;
   width: min(265px, 24vw);
   padding: 14px;
   display: grid;
   gap: 8px;
   border-left: 3px solid var(--yellow);
-  max-height: calc(100% - 235px);
+  min-height: 0;
   overflow: auto;
 }
 .popup .eyebrow {
@@ -1285,15 +1353,16 @@ body[data-reduced-motion='true'] *::after {
   .account {
     grid-row: 2;
   }
-  .drawer,
-  .popup {
+  .drawer {
     top: 110px;
   }
   .drawer[data-open='true'] {
     display: flex;
     flex-direction: column;
     max-height: calc(100dvh - 190px);
+    overflow-y: auto;
   }
+  .field .drawer:has(> .remaining-legend:not([hidden])) .drawer-pane { min-height: 80px; }
   .drawer[data-open='true'] .drawer-pane {
     flex: 1;
     min-height: 0;
@@ -1346,11 +1415,9 @@ body[data-reduced-motion='true'] *::after {
     grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
   }
   .popup {
-    width: 220px;
+    width: min(220px, 48vw);
   }
   .field-dock {
-    bottom: 132px;
-    left: 6px;
     gap: 6px;
   }
   .field-hint {
@@ -1502,7 +1569,7 @@ body[data-reduced-motion='true'] *::after {
   .tool { width: max(50px, 9.8%); height: 52px; }
   .toolbar { max-width: 98vw; }
   .drawer-pane { max-height: calc(100dvh - 325px); }
-  .field-dock { bottom: 126px; left: 8px; }
+  .hud-stack { bottom: 126px; }
 }
 
 .credit-label.critical { color: #ffae33; font-weight: 800; font-size: 18px; }
@@ -1546,7 +1613,7 @@ body[data-reduced-motion='true'] *::after {
 
 @media (max-width: 440px) {
   .rack { flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; }
-  .field-dock { bottom: 78px; }
+  .hud-stack { bottom: 78px; }
 }
 
 .ui-tooltip.glass {
@@ -1864,5 +1931,5 @@ body[data-reduced-motion='true'] *::after {
   .resource-bar { gap: 3px; padding: 3px 5px; }
   .res-icon { width: 15px; height: 15px; }
   .res-qty { font-size: 10px; }
-  .drawer, .popup { top: 140px; }
+  .drawer { top: 140px; }
 }
