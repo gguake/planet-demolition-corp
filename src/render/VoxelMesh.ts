@@ -566,11 +566,11 @@ export class VoxelMesh {
 
     if (!reducedMotion && dt > 0) {
       const { bundles } = this.textures;
-      bundles.plasma.map.offset.set(this.elapsed * 0.035, this.elapsed * 0.025);
-      bundles.molten.map.offset.set(this.elapsed * 0.018, this.elapsed * -0.015);
-      bundles.air.map.offset.set(this.elapsed * 0.018, -this.elapsed * 0.028);
+      bundles.plasma.map.offset.set((this.elapsed * 0.035) % 1, (this.elapsed * 0.025) % 1);
+      bundles.molten.map.offset.set((this.elapsed * 0.018) % 1, (this.elapsed * -0.015) % 1);
+      bundles.air.map.offset.set((this.elapsed * 0.018) % 1, (-this.elapsed * 0.028) % 1);
       bundles.denseGas.map.offset.x = (this.elapsed * 0.04) % 1;
-      bundles.fluid.map.offset.set(this.elapsed * 0.045, this.elapsed * 0.025);
+      bundles.fluid.map.offset.set((this.elapsed * 0.045) % 1, (this.elapsed * 0.025) % 1);
       if (bundles.fluid.bumpMap) bundles.fluid.bumpMap.offset.copy(bundles.fluid.map.offset);
       if (bundles.denseGas.bumpMap) bundles.denseGas.bumpMap.offset.copy(bundles.denseGas.map.offset);
     }

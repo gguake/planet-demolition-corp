@@ -59,12 +59,13 @@ function drawTilePoint(
   x: number,
   y: number,
   draw: (px: number, py: number) => void,
+  margin = 32,
 ) {
   for (const ox of [-SIZE, 0, SIZE]) {
     for (const oy of [-SIZE, 0, SIZE]) {
       const px = x + ox;
       const py = y + oy;
-      if (px < -32 || px > SIZE + 32 || py < -32 || py > SIZE + 32) continue;
+      if (px < -margin || px > SIZE + margin || py < -margin || py > SIZE + margin) continue;
       draw(px, py);
     }
   }
@@ -476,19 +477,23 @@ function buildFluid(rng: () => number): MaterialTexBundle {
 function buildAir(rng: () => number): MaterialTexBundle {
   const [c, ctx] = makeCanvas();
   ctx.clearRect(0, 0, SIZE, SIZE);
+  ctx.fillStyle = 'rgba(255,255,255,0.22)';
+  ctx.fillRect(0, 0, SIZE, SIZE);
   for (let i = 0; i < 18; i++) {
-    const x = 16 + rng() * (SIZE - 32);
-    const y = 16 + rng() * (SIZE - 32);
+    const x = rng() * SIZE;
+    const y = rng() * SIZE;
     const r = 18 + rng() * 24;
-    const g = ctx.createRadialGradient(x, y, 2, x, y, r);
-    g.addColorStop(0, 'rgba(255,255,255,0.92)');
-    g.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
+    drawTilePoint(ctx, x, y, (px, py) => {
+      const g = ctx.createRadialGradient(px, py, 2, px, py, r);
+      g.addColorStop(0, 'rgba(255,255,255,0.92)');
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(px, py, r, 0, Math.PI * 2);
+      ctx.fill();
+    }, 44);
   }
-  return { map: toTex(c, true) };
+  return { map: toTex(c, true, true) };
 }
 
 function buildExotic(rng: () => number): MaterialTexBundle {
