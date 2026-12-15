@@ -860,14 +860,20 @@ function fmtNum(n: number): string {
   return Number(n.toPrecision(3)).toString();
 }
 
+function synergyStatLabel(syn: ToolSynergyDef): string {
+  if (syn.stat === 'costMult' && TOOL_BY_ID[syn.targetTool].costKind === 'per_unit') return '설치비';
+  return SYNERGY_STAT_KO[syn.stat]?.label ?? '수치';
+}
+
 function synergyStepSummary(syn: ToolSynergyDef): string {
   const meta = SYNERGY_STAT_KO[syn.stat];
+  const label = synergyStatLabel(syn);
   if (syn.mode === 'inherit_power') return '위력 직접 계승';
   if (syn.mode === 'inherit_carry') return '관통 칸 직접 계승';
-  if (syn.mode === 'mul_pct') return `단계당 ${meta?.label ?? '위력'} +${fmtNum(syn.perLevel * 100)}%`;
-  if (syn.mode === 'mul_factor') return `단계당 ${meta?.label ?? '수치'} ×${syn.perLevel}`;
-  if (meta?.isPctPoint) return `단계당 ${meta.label} +${fmtNum(syn.perLevel * 100)}%p`;
-  return `단계당 ${meta?.label ?? '수치'} +${fmtNum(syn.perLevel)}${meta?.unit ?? ''}`;
+  if (syn.mode === 'mul_pct') return `단계당 ${label} +${fmtNum(syn.perLevel * 100)}%`;
+  if (syn.mode === 'mul_factor') return `단계당 ${label} -${fmtNum((1 - syn.perLevel) * 100)}%`;
+  if (meta?.isPctPoint) return `단계당 ${label} +${fmtNum(syn.perLevel * 100)}%p`;
+  return `단계당 ${label} +${fmtNum(syn.perLevel)}${meta?.unit ?? ''}`;
 }
 
 /** 타격형 장비(곡괭이·로봇)의 최종 1타 위력과 관통 칸 수를 TOOL_SYNERGIES 기준으로 계산 */
@@ -891,6 +897,7 @@ export function getToolSynergiesFor(toolId: ToolId, levels: UpgradeLevels, cosmi
   return TOOL_SYNERGIES.filter((s) => s.targetTool === toolId).map((def) => {
     const sourceLevel = levelOf(levels, def.sourceUpgradeId);
     const meta = SYNERGY_STAT_KO[def.stat];
+    const label = synergyStatLabel(def);
     let bonusTextKo: string;
     if (def.mode === 'inherit_power') {
       const srcPower = (getToolStat(def.sourceTool, 'power', levels) ?? 1) * cosmicScale;
@@ -903,14 +910,14 @@ export function getToolSynergiesFor(toolId: ToolId, levels: UpgradeLevels, cosmi
     } else if (sourceLevel <= 0) {
       bonusTextKo = `${def.labelKo} (미개조): ${synergyStepSummary(def)}`;
     } else if (def.mode === 'mul_pct') {
-      bonusTextKo = `${def.labelKo} (Lv.${sourceLevel}): ${meta?.label ?? '위력'} +${fmtNum(def.perLevel * sourceLevel * 100)}%`;
+      bonusTextKo = `${def.labelKo} (Lv.${sourceLevel}): ${label} +${fmtNum(def.perLevel * sourceLevel * 100)}%`;
     } else if (def.mode === 'mul_factor') {
       const pct = (1 - Math.pow(def.perLevel, sourceLevel)) * 100;
-      bonusTextKo = `${def.labelKo} (Lv.${sourceLevel}): ${meta?.label ?? '수치'} -${fmtNum(pct)}%`;
+      bonusTextKo = `${def.labelKo} (Lv.${sourceLevel}): ${label} -${fmtNum(pct)}%`;
     } else if (meta?.isPctPoint) {
-      bonusTextKo = `${def.labelKo} (Lv.${sourceLevel}): ${meta.label} +${fmtNum(def.perLevel * sourceLevel * 100)}%p`;
+      bonusTextKo = `${def.labelKo} (Lv.${sourceLevel}): ${label} +${fmtNum(def.perLevel * sourceLevel * 100)}%p`;
     } else {
-      bonusTextKo = `${def.labelKo} (Lv.${sourceLevel}): ${meta?.label ?? '수치'} +${fmtNum(def.perLevel * sourceLevel)}${meta?.unit ?? ''}`;
+      bonusTextKo = `${def.labelKo} (Lv.${sourceLevel}): ${label} +${fmtNum(def.perLevel * sourceLevel)}${meta?.unit ?? ''}`;
     }
     return { def, sourceLevel, bonusTextKo };
   });
@@ -923,8 +930,8 @@ export function getOutgoingSynergiesFor(toolId: ToolId, levels: UpgradeLevels): 
     const up = TOOL_BY_ID[toolId].upgrades.find((u) => u.id === syn.sourceUpgradeId);
     const lv = levelOf(levels, syn.sourceUpgradeId);
     const targetName = TOOL_BY_ID[syn.targetTool].nameKo;
-    const meta = SYNERGY_STAT_KO[syn.stat];
-    const key = syn.sourceUpgradeId + ':' + syn.mode + ':' + (meta?.label ?? syn.stat) + ':' + syn.perLevel;
+    const label = synergyStatLabel(syn);
+    const key = syn.sourceUpgradeId + ':' + syn.mode + ':' + label + ':' + syn.perLevel;
     const existing = byUpgrade.get(key);
     if (existing) {
       existing.targets.add(targetName);
