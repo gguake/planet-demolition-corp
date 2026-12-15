@@ -1,3 +1,13 @@
+import { CosmicEcology, factor, has } from './CosmicEntity.ts';
+import { evolvedYield } from './Evolved.ts';
+import { BIO_TOO_BIG } from '../data/aliens.ts';
+import type { AuraEmitter } from '../world/Thermal.ts';
+import { isCosmicDevice } from '../data/cosmicTools.ts';
+import { focusDevice, runCosmicDevice } from '../tools/actions/cosmic.ts';
+import { deviceProgress } from './Device.ts';
+import { canHarm } from './harm.ts';
+import type { HarmCause } from './harm.ts';
+import { bioSoft } from '../data/bio.ts';
 import {
   getToolUsageCost, resolveAlienComfortTemp, MIN_TEMPERATURE_K, MAX_ALIENS_PER_SITE, GLOBAL_BASE_STATS, getToolStat,
   MAX_SPEECH_BUBBLES,
@@ -12,7 +22,7 @@ import {
 } from '../data/index.ts';
 import type { AlienSpecies, CoolingSource, MaterialState, UpgradeLevels } from '../data/index.ts';
 import type { EntityKind, GameEvents } from '../core/EventBus.ts';
-import { baySlots, GameState } from '../core/GameState.ts';
+import { bayKey, baySlots, GameState } from '../core/GameState.ts';
 import type { SavedEntity } from '../core/GameState.ts';
 import { mulberry32 } from '../core/rng.ts';
 import type { Vec3 } from '../core/rng.ts';
@@ -39,6 +49,7 @@ export interface EntityBase extends SurfacePose {
 }
 export type Entity = Alien | Robot | Device | Charge;
 export class EntitySystem {
+  readonly ecology: CosmicEcology | null;
   readonly site: Site;
   readonly state: GameState;
   readonly rng: () => number;
@@ -52,7 +63,9 @@ export class EntitySystem {
     this.site = site;
     this.state = state;
     this.rng = mulberry32(site.seed ^ 0xdecaf);
-    site.localYield = i => this.localYield(site.grid.worldOf(i));
+    this.ecology = site.template.tier >= 6 ? new CosmicEcology(this, !skipNativeSpawn) : null;
+    site.localYield = i => this.ecology ? evolvedYield(this.ecology,site.grid.worldOf(i),site.grid.materialDef(i)?.category === 'exotic') :
+      this.localYield(site.grid.worldOf(i));
     site.disturb = pos => {
       if (site.disasterStage() !== 1) return;
       for (const a of this.actors.values()) {
@@ -61,6 +74,15 @@ export class EntitySystem {
         a.fleeFrom = { ...pos };
         a.fleeTarget = -1;
       }
+    };
+    site.brittleAt = i => {
+      let frost = 0;
+      for (const a of this.ecology?.workers ?? []) if (distance(site.grid.worldOf(i),a.pos) <= 7)
+        frost = Math.max(frost,.1*factor(a,'frost_mite'));
+      for (const e of this.actors.values())
+        if (e.kind === 'heat_death_executor' && distance(site.grid.worldOf(i), e.pos) <= requireToolStat(e.kind, 'auraRadius', this.levels))
+          return frost + requireToolStat(e.kind, 'brittlePct', this.levels);
+      return frost;
     };
     site.auditDamage = i => this.auditAt(site.grid.worldOf(i));
     if (!skipNativeSpawn && site.species)
@@ -98,16 +120,19 @@ export class EntitySystem {
     return factor;
   }
   // The leech catalog supplies its bonus chance but has no local range.
+  get bioEfficiency() {
+    return requireToolStat('abduction_beam', 'efficiencyMult', this.levels) * this.site.buffs.policyStats.alienEffMult;
+  }
   private static readonly leechYieldRadius = 4;
   private localYield(pos: Vec3) {
     let duplicate = 0, bonus = 0;
     for (const a of this.aliens()) {
       if (a.origin !== 'deployed' || a.swellUntil) continue;
       const quantum = behavior(a, 'quantum'), leech = behavior(a, 'leech');
-      if (quantum && distance(pos, a.pos) <= quantum.blinkRadius) duplicate += quantum.duplicateOreChance * workFactor(a);
-      if (leech && distance(pos, a.pos) <= EntitySystem.leechYieldRadius) bonus += leech.bonusExoticChance * workFactor(a);
+      if (quantum && distance(pos, a.pos) <= quantum.blinkRadius) duplicate += quantum.duplicateOreChance * workFactor(a) * bioSoft(this.bioEfficiency, .5);
+      if (leech && distance(pos, a.pos) <= EntitySystem.leechYieldRadius) bonus += leech.bonusExoticChance * workFactor(a) * this.bioEfficiency;
     }
-    const units = duplicate > 0 && this.rng() < Math.min(1, duplicate) ? 2 : 1;
+    const units = duplicate > 0 && this.rng() < Math.min(.15, duplicate) ? 2 : 1;
     return { credits: units * (1 + bonus), units };
   }
   chronoSpeed(pos: Vec3) {
@@ -125,8 +150,13 @@ export class EntitySystem {
     for (const a of this.aliens()) {
       const b = behavior(a, 'clerk');
       if (!b || a.origin !== 'deployed' || a.swellUntil) continue;
-      xp = Math.min(b.maxXpBonus, xp + b.xpBonusPerUnit * workFactor(a));
-      reward = Math.min(b.maxRewardBonus, reward + b.rewardBonusPerUnit * workFactor(a));
+      xp = Math.min(b.maxXpBonus, xp + b.xpBonusPerUnit * workFactor(a) * bioSoft(this.bioEfficiency, .5));
+      reward = Math.min(b.maxRewardBonus, reward + b.rewardBonusPerUnit * workFactor(a) * bioSoft(this.bioEfficiency, .5));
+    }
+    for (const a of this.ecology?.workers ?? []) {
+      const f = factor(a,'bureaucrat_crab')*bioSoft(this.bioEfficiency,.5);
+      xp = Math.min(.2,xp+.04*f);
+      reward = Math.min(.15,reward+.03*f);
     }
     return { xp, reward };
   }
@@ -162,7 +192,7 @@ export class EntitySystem {
     if (!this.actors.delete(e.id)) return;
     if (e.kind === 'alien' && e.origin === 'native' && reason === 'killed') {
       const hoarder = behavior(e, 'hoarder');
-      if (hoarder) this.bounty(hoarder.killBounty);
+      if (hoarder && !e.bred) this.bounty(hoarder.killBounty);
     }
     if (e.kind === 'alien' && e.origin === 'deployed' && behavior(e, 'clerk'))
       this.site.hasDeployedCrab = this.clerkBonuses().xp > 0;
@@ -223,8 +253,8 @@ export class EntitySystem {
     const g = this.site.grid;
     if (g.isEmpty(p.index) || p.deviceId !== undefined) return false;
     const gas = g.isUnfrozenGas(p.index) || p.isUnfrozenGas;
-    if (gas && !isCoolingDevice(e.kind)) return false;
-    e.supportIndex = gas ? -1 : p.index;
+    if (gas && !isCoolingDevice(e.kind) && !isCosmicDevice(e.kind)) return false;
+    e.supportIndex = gas && !isCosmicDevice(e.kind) ? -1 : p.index;
     e.up = { ...p.normal };
     e.pos = gas ? { ...p.point } : offset(g.worldOf(p.index), e.up, e.kind === 'dyson_cooler' ? 0.5 + DYSON_HOVER_HEIGHT : 0.5);
     e.lastPlacedAt = this.site.elapsedSec;
@@ -232,20 +262,21 @@ export class EntitySystem {
     e.stepProgress = 0;
     return true;
   }
-  relocateDevice(id: number, p: PickResult) {
+  relocateDevice(id: number, p: PickResult, ctx?: ToolContext) {
     const e = this.get(id);
-    if (!e || !isDevice(e) || (e.kind !== 'seismic_thumper' && e.kind !== 'cryo_tower') || !this.anchor(e, p)) return false;
+    if (!e || !isDevice(e) || (!isCosmicDevice(e.kind) && e.kind !== 'seismic_thumper' && e.kind !== 'cryo_tower') || !this.anchor(e, p)) return false;
     const t = this.site.elapsedSec;
     // Equal timestamps (including pre-upgrade saves) rotate in placement order.
     this.actors.delete(id);
     this.actors.set(id, e);
+    if (e.progress && ctx) focusDevice(ctx, e);
     if (e.kind === 'seismic_thumper') {
       const interval = requireToolStat(e.kind, 'pulseIntervalSec', this.levels);
       e.nextPulse = Math.max(e.nextPulse ?? t + interval, t + Math.min(0.6, interval * 0.5));
     } else this.refreshAuras();
     this.site.bus.emit('device:relocated', {
       id, kind: e.kind, pos: { ...e.pos }, up: { ...e.up },
-      radius: requireToolStat(e.kind, e.kind === 'cryo_tower' ? 'auraRadius' : 'aoeRadius', this.levels),
+      radius: requireToolStat(e.kind, isCoolingDevice(e.kind) ? 'auraRadius' : e.kind === 'quasar_rig' ? 'shaftRadius' : 'aoeRadius', this.levels),
     });
     return true;
   }
@@ -253,6 +284,7 @@ export class EntitySystem {
     if (this.count(kind) >= requireToolStat(deviceTool(kind), 'maxUnits', this.levels)) return null;
     const e: Device = { ...this.base(p.index, p.point), kind, lastPlacedAt: this.site.elapsedSec };
     if (!this.anchor(e, p)) return null;
+    if (isCosmicDevice(kind)) e.progress = deviceProgress(!this.count(kind));
     const interval = getToolStat(deviceTool(kind), 'pulseIntervalSec', this.levels);
     if (interval) e.nextPulse = this.site.elapsedSec + interval;
     this.add(e);
@@ -272,7 +304,7 @@ export class EntitySystem {
       chainDepth: 0,
     });
   }
-  spawnAlien(species: AlienSpecies, origin: Alien['origin'], pos: Vec3) {
+  spawnAlien(species: AlienSpecies, origin: Alien['origin'], pos: Vec3, bred = false) {
     if (this.count('alien') >= MAX_ALIENS_PER_SITE) return null;
     const cap = GLOBAL_BASE_STATS.bayCapacity + this.site.buffs.policyStats.deployedCapAdd;
     if (origin === 'deployed' && this.aliens().filter(a => a.origin === 'deployed').length >= cap) return null;
@@ -282,11 +314,11 @@ export class EntitySystem {
     if (i < 0) return null;
     const traits = traitsOf(species),
       baseSize = Math.max(...traits.map((t) => t.stats.sizeVoxels)),
-      maxHp = Math.max(...traits.map((t) => t.stats.hp));
+      maxHp = Math.max(...traits.map((t) => t.stats.hp)) * (origin === 'deployed' ? this.bioEfficiency : 1);
     const e: Alien = {
       ...this.base(i, pos),
       kind: 'alien',
-      species,
+      species, bred,
       origin,
       traits,
       ...resolveAlienComfortTemp(traits, this.site.initialTempK, origin, MIN_TEMPERATURE_K),
@@ -319,7 +351,8 @@ export class EntitySystem {
     };
     const eff = origin === 'deployed' ? requireToolStat('abduction_beam', 'efficiencyMult', this.levels) * this.site.buffs.policyStats.alienEffMult : 1;
     const divider = behavior(e, 'divider');
-    if (divider) e.next.divider = this.site.elapsedSec + divider.mitosisIntervalSec / eff;
+    if (divider) e.next.divider = this.site.elapsedSec + divider.mitosisIntervalSec / bioSoft(eff, .5);
+    if (e.origin === 'deployed' && behavior(e, 'exploder')) e.next.exploder = this.site.elapsedSec + 18;
     const thumper = behavior(e, 'thumper');
     if (thumper) e.next.thumper = this.site.elapsedSec + thumper.thumpIntervalSec;
     for (const trait of traits)
@@ -338,16 +371,22 @@ export class EntitySystem {
     this.site.bus.emit('bay:changed', { used: this.state.bayUsed, capacity: this.state.bayCapacity });
   }
   get freeBerths() {
-    const reserved = this.aliens().reduce((sum, e) => sum + (e.origin === 'deployed' ? baySlots(e.species) : 0), 0);
-    return this.state.bayCapacity - this.state.bayUsed - reserved;
+    const reserved = this.aliens().reduce((sum, e) => sum + (e.origin === 'deployed' && !e.bred ? baySlots(e.species) : 0), 0);
+    return this.state.bayCapacity - this.state.bayUsed - reserved - (this.ecology?.reserved ?? 0);
   }
   abduct(p: Vec3, r: number) {
     let changed = false;
     for (const a of this.aliensInSphere(p, r)) {
+      if (a.bred) {
+        this.remove(a, 'abducted');
+        this.site.bus.emit('toast', { textKo: '출생신고 누락(분열 증식 개체)으로 수용소 인수가 거부되었습니다.', tone: 'bad' });
+        changed = true;
+        continue;
+      }
       if (
         a.swellUntil ||
         (a.origin === 'native' && baySlots(a.species) > this.freeBerths) ||
-        !this.state.addToBay(a.species)
+        !this.state.addToBay(a.origin === 'native' ? { ...a.species, originTier: this.site.template.tier } : a.species)
       )
         continue;
       this.say(a, a.traits[0].speech.abducted);
@@ -365,6 +404,17 @@ export class EntitySystem {
   deploy(key: string | null, pos: Vec3) {
     const stack = this.state.bayStack(key);
     if (!stack) return false;
+    if (this.ecology) {
+      if (!this.ecology.deploy(stack,pos)) return false;
+      if (--stack.count === 0) delete this.state.bay[bayKey(stack)];
+      this.refreshAuras();
+      this.bayChanged();
+      return true;
+    }
+    if (stack.form !== 'base') {
+      this.site.bus.emit('toast',{ textKo: BIO_TOO_BIG, tone: 'bad' });
+      return false;
+    }
     const names = traitsOf({ ...stack, fullNameKo: '' }).map((t) => t.epithetKo);
     const id = this.spawnAlien({ ...stack, fullNameKo: stack.nameKo + ' (' + names.join('·') + ')' }, 'deployed', pos);
     if (id === null) return false;
@@ -374,10 +424,16 @@ export class EntitySystem {
   }
   coolingSources(levels: UpgradeLevels = this.levels, ambient = this.site.ambientTempK) {
     const result: CoolingSource[] = [];
+    if (this.ecology) for (const a of this.ecology.workers) {
+      const f = factor(a,'entropy_eater');
+      if (f) result.push({ coolingKps:60*this.ecology.efficiency*f, floorTempK:.008 });
+    }
     const { policyStats, prestigeStats } = this.site.buffs;
     for (const e of this.actors.values()) {
       if (isDevice(e) && isCoolingDevice(e.kind)) {
         const source = deviceCooling(e, levels);
+        if (e.progress && this.site.elapsedSec < e.progress.focusUntil) source.coolingKps *= 2;
+        if (this.ecology) source.coolingKps *= this.ecology.deviceSpeed(e);
         source.floorTempK *= policyStats.freezeFloorMult;
         result.push(source);
       }
@@ -406,11 +462,15 @@ export class EntitySystem {
     return result;
   }
   auraEmitters(levels: UpgradeLevels = this.levels) {
-    const out = this.all()
+    const out: AuraEmitter[] = this.all()
       .filter((e): e is Device => isCoolingDevice(e.kind))
       .map((e) => deviceAura(e, levels));
     const floorMult = this.site.buffs.policyStats.freezeFloorMult;
     for (const emitter of out) emitter.floorTempK *= floorMult;
+    if (this.ecology) for (const a of this.ecology.workers) if (has(a,'frost_mite')) out.push({
+      pos: a.pos, radius: 7*bioSoft(this.ecology.efficiency,.6)*Math.sqrt(factor(a,'frost_mite')),
+      factor: 0, floorTempK: 1e-10, special: has(a,'entropy_eater'),
+    });
     for (const a of this.aliens()) {
       if (a.swellUntil) continue;
       const frost = behavior(a, 'frost_aura');
@@ -419,7 +479,7 @@ export class EntitySystem {
       const eff = deployed ? workFactor(a) * requireToolStat('abduction_beam', 'efficiencyMult', levels) * this.site.buffs.policyStats.alienEffMult : 1;
       out.push({
         pos: { ...a.pos },
-        radius: frost.auraRadius * eff,
+        radius: frost.auraRadius * bioSoft(eff, .6),
         floorTempK: frost.floorTempK * (deployed ? floorMult : 1),
         factor: deployed ? frost.deployedAuraTempFactor : frost.auraTempFactor,
       });
@@ -429,9 +489,10 @@ export class EntitySystem {
   refreshAuras() {
     this.site.thermal.setEmitters(this.auraEmitters());
   }
-  hit(e: Entity, power: number, depth = 0, triggerBombs = true, minAlienFrac = 0) {
+  hit(e: Entity, power: number, depth = 0, triggerBombs = true, minAlienFrac = 0, cause: HarmCause = { by: 'player', toolId: 'pickaxe' }) {
+    if (!canHarm(e, cause)) return;
     if (e.kind === 'alien') {
-      if (ignite(this, e, Math.min(MAX_CHAIN_DEPTH, depth + 1))) return;
+      if (ignite(this, e, Math.min(MAX_CHAIN_DEPTH, depth + 1), cause)) return;
       const dmg = Math.max(power, e.maxHp * minAlienFrac);
       e.hp -= dmg;
       e.hurtAt = this.site.elapsedSec;
@@ -474,7 +535,7 @@ export class EntitySystem {
       this.site.bus.emit('chain:record', { depth });
     }
   }
-  shockwave(center: Vec3, radius: number, power: number, depth: number, kind: GameEvents['explosion']['kind']) {
+  shockwave(center: Vec3, radius: number, power: number, depth: number, kind: GameEvents['explosion']['kind'], cause: HarmCause = { by: 'player', toolId: 'bomb' }) {
     if (kind === 'boomer') this.site.disturb(center);
     this.recordChain(depth);
     const minAlienFrac = kind === 'cryo' ? 0.65 : 1;
@@ -482,12 +543,13 @@ export class EntitySystem {
       const reach = e.kind === 'alien' ? radius + 0.85 : radius;
       if (distance(center, e.pos) <= reach) {
         if (e.kind === 'robot') e.stunnedUntil = this.site.elapsedSec + ROBOT_STUN_SEC;
-        else this.hit(e, power, depth, true, minAlienFrac);
+        else this.hit(e, power, depth, true, minAlienFrac, cause);
       }
     }
     this.site.bus.emit('explosion', { ...center, radius, kind, chainDepth: depth });
   }
   update(_context: ToolContext, dt: number) {
+    this.ecology?.update(dt);
     for (const e of this.all()) {
       if (!this.actors.has(e.id)) continue;
       e.moving = false;
@@ -510,6 +572,7 @@ export class EntitySystem {
         if (e.kind === 'robot') updateRobot(this, e, dt, settled);
         else updateAlien(this, e, dt, settled);
       } else if (isDevice(e)) {
+        if (e.progress) { runCosmicDevice(_context, e, dt); continue; }
         // Freezing a shell around a stationary emitter must not move its own dome.
         if (!this.site.grid.isSolidSupport(e.supportIndex) && (e.supportIndex !== -1 || !isCoolingDevice(e.kind)))
           settle(this.site, e, Infinity, e.kind === 'dyson_cooler' ? DYSON_HOVER_HEIGHT : 0);
@@ -522,7 +585,7 @@ export class EntitySystem {
       if (a.origin !== 'deployed' || a.swellUntil) continue;
       const hoarder = behavior(a, 'hoarder');
       if (hoarder) {
-        bonusSum += hoarder.creditBonusPerUnit * workFactor(a);
+        bonusSum += hoarder.creditBonusPerUnit * workFactor(a) * this.bioEfficiency;
         bonusCap = Math.max(bonusCap, hoarder.maxCreditBonus);
       }
     }
@@ -530,8 +593,9 @@ export class EntitySystem {
     this.refreshAuras();
   }
   recallAll() {
+    this.ecology?.recall();
     for (const e of this.all()) {
-      if (e.kind === 'alien' && e.origin === 'deployed' && !e.swellUntil) this.state.addToBay(e.species);
+      if (e.kind === 'alien' && e.origin === 'deployed' && !e.bred && !e.swellUntil) this.state.addToBay(e.species);
       this.remove(e, 'recalled');
     }
     this.bayChanged();
@@ -542,7 +606,7 @@ export class EntitySystem {
       if (e.kind === 'robot') {
         out.push({ kind: 'robot', pos: { ...e.pos }, supportIndex: e.supportIndex, stunnedUntil: e.stunnedUntil });
       } else if (isDevice(e)) {
-        out.push({ kind: e.kind, pos: { ...e.pos }, up: { ...e.up }, supportIndex: e.supportIndex, lastPlacedAt: e.lastPlacedAt, nextPulse: e.nextPulse });
+        out.push({ kind: e.kind, progress: e.progress ? { ...e.progress } : undefined, pos: { ...e.pos }, up: { ...e.up }, supportIndex: e.supportIndex, lastPlacedAt: e.lastPlacedAt, nextPulse: e.nextPulse });
       } else if (e.kind === 'bomb' || e.kind === 'cryo_bomb') {
         out.push({
           kind: e.kind,
@@ -554,7 +618,7 @@ export class EntitySystem {
       } else if (e.kind === 'alien') {
         out.push({
           kind: 'alien',
-          species: e.species,
+          species: e.species, bred: e.bred,
           origin: e.origin,
           pos: { ...e.pos },
           supportIndex: e.supportIndex,
@@ -594,12 +658,12 @@ export class EntitySystem {
     for (const raw of saved) {
       if (!isDevice(raw)) continue;
       const idx = support(raw);
-      const e: Device = { ...this.base(idx, raw.pos), kind: raw.kind, lastPlacedAt: raw.lastPlacedAt ?? 0, nextPulse: raw.nextPulse };
+      const e: Device = { ...this.base(idx, raw.pos), kind: raw.kind, lastPlacedAt: raw.lastPlacedAt ?? 0, nextPulse: raw.nextPulse, progress: isCosmicDevice(raw.kind) ? raw.progress ?? deviceProgress(!this.count(raw.kind)) : undefined };
       const hover = raw.kind === 'dyson_cooler' ? DYSON_HOVER_HEIGHT : 0;
       if (migrate) { reLand(e, hover); continue; }
-      if (raw.up && (idx >= 0 || isCoolingDevice(raw.kind))) e.up = { ...raw.up };
+      if (raw.up && (idx >= 0 || e.progress || isCoolingDevice(raw.kind))) e.up = { ...raw.up };
       else if (idx >= 0) land(this.site, e, idx, hover);
-      else if (!isCoolingDevice(raw.kind)) settle(this.site, e, Infinity, hover);
+      else if (!e.progress && !isCoolingDevice(raw.kind)) settle(this.site, e, Infinity, hover);
       this.add(e);
     }
     this.site.thermal.setEmitters(this.auraEmitters(), history);
@@ -644,7 +708,7 @@ export class EntitySystem {
           thermalState: raw.thermalState ?? 'ok', thermalStressSec: raw.thermalStressSec ?? 0,
           ...this.base(idx, raw.pos),
           kind: 'alien',
-          species: raw.species,
+          species: raw.species, bred: !!raw.bred,
           origin: raw.origin,
           traits,
           scale: raw.scale || baseSize,
@@ -676,7 +740,8 @@ export class EntitySystem {
         const eff = raw.origin === 'deployed' ? requireToolStat('abduction_beam', 'efficiencyMult', this.levels) * this.site.buffs.policyStats.alienEffMult : 1;
         if (e.acclMinK >= e.acclMaxK) Object.assign(e, comfort);
         const divider = behavior(e, 'divider');
-        if (divider) e.next.divider = this.site.elapsedSec + divider.mitosisIntervalSec / eff;
+        if (divider) e.next.divider = this.site.elapsedSec + divider.mitosisIntervalSec / bioSoft(eff, .5);
+        if (e.origin === 'deployed' && behavior(e, 'exploder')) e.next.exploder = this.site.elapsedSec + 18;
         const miner = behavior(e, 'miner');
         if (miner) e.next.miner = this.site.elapsedSec + miner.swingIntervalSec;
         const eater = behavior(e, 'rock_eater');
@@ -686,7 +751,7 @@ export class EntitySystem {
         Object.assign(e.next, raw.next);
         for (const trait of traits)
           if (!this.state.seenAlienTraits.includes(trait.id)) this.state.seenAlienTraits.push(trait.id);
-        if (raw.origin === 'deployed' && !raw.swellUntil) {
+        if (raw.origin === 'deployed' && !raw.bred && !raw.swellUntil) {
           const key = speciesStackKey(raw.species.primary, raw.species.secondary);
           const stack = this.state.bay[key];
           if (stack && stack.count > 0 && --stack.count === 0) delete this.state.bay[key];

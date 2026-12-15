@@ -57,6 +57,22 @@ export function hqIcon(cls = 'hq-icon'): HTMLElement {
 }
 
 const STAT_ICON_MAP: Record<ToolStatKey, string> = {
+  spinupMaxPct: 'upg_power',
+  detonations: 'upg_power',
+  chargeSec: 'upg_power',
+  perfectBonusPct: 'upg_power',
+  carryShell: 'upg_power',
+  droneCount: 'upg_power',
+  shaftRadius: 'upg_power',
+  advance: 'upg_power',
+  pressureMaxPct: 'upg_power',
+  brittlePct: 'upg_power',
+  tetherPower: 'upg_power',
+  tetherRange: 'upg_power',
+  deployCapAdd: 'upg_power',
+  autoTethers: 'upg_power',
+  aftershockPct: 'upg_power',
+  unfrozenBonus: 'upg_power',
   power: 'upg_power',
   powerMult: 'upg_power',
   swingsPerSec: 'upg_speed',

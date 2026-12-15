@@ -140,6 +140,8 @@ export function makeBoard(game: Game, s: UiState, logo: string, initialTier = 0,
   const head = root.firstElementChild!;
   head.prepend(picture(logo, 'badge'));
   root.append(chip('면허 ' + s.license.level + '급 · ' + RANK_BY_ID[s.license.rank].titleKo));
+  if (s.license.level === 9) root.append(el('p', '', '면허 10급 도달 시 특1종 형식승인 사업이 개시됩니다. 원하는 두 계열의 구형 장비 개조를 미리 완수해 두십시오.'));
+  if (s.license.level === 10) root.append(button('승급 심사 보류 · 특1종 중장비 1종 형식승인 필요', () => game.openModal('shop')));
   let tier = initialTier;
   const filters = el('nav', 'chips'),
     cards = el('div', 'offer-grid'),
@@ -153,7 +155,7 @@ export function makeBoard(game: Game, s: UiState, logo: string, initialTier = 0,
   function show() {
     filters.replaceChildren();
     cards.replaceChildren();
-    for (const n of [0, ...COSMIC_TIERS.filter(t => t.unlockLicenseLevel <= s.license.level).map((t) => t.tier)]) {
+    for (const n of [0, ...COSMIC_TIERS.filter(t => t.unlockLicenseLevel <= s.license.level && (t.tier >= 6) === (s.license.level >= 11)).map((t) => t.tier)]) {
       const def = COSMIC_TIERS[n - 1];
       const b = button(
         n ? 'T' + n + ' ' + def.nameKo : '전체',
@@ -170,7 +172,7 @@ export function makeBoard(game: Game, s: UiState, logo: string, initialTier = 0,
     const mult = getGlobalStat('contractRewardMult', s.upgradeLevels);
     s.board.forEach((o, index) => {
       const t = instantiateTemplate(CELESTIAL_BODY_BY_ID[o.templateId], o.seed);
-      if (tier && tier !== t.tier) return;
+      if (!game.canAccept(t.id) || tier && tier !== t.tier) return;
       const card = hook(el('article', 'offer'), 'offer');
       card.dataset.index = String(index);
       card.dataset.template = t.id;
@@ -189,7 +191,9 @@ export function makeBoard(game: Game, s: UiState, logo: string, initialTier = 0,
         chip(formatTemp(t.initialTempK)),
         chip(est.freezeStagesK.length ? '유체 ' + est.freezeStagesK.length + '단계' : '고체 지형'),
       );
-      if (t.alienChance) risks.append(chip('생물 흔적 ' + Math.round(100 * t.alienChance) + '%'));
+      if (t.tier >= 6) risks.append(chip(COSMIC_TIERS[t.tier-1].voxelScaleShortKo),
+        chip('약 '+est.voxelCount.toLocaleString('ko-KR')+'칸'),chip('신고대상 거대존재 1체'));
+      else if (t.alienChance) risks.append(chip('생물 흔적 ' + Math.round(100 * t.alienChance) + '%'));
       const modifiers = o.modifiers ?? [];
       const effects = combineModifierEffects(modifiers);
       const hpChip = chip('규모 ' + formatHp(est.totalHp * effects.hpMult));

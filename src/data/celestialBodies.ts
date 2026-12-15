@@ -208,6 +208,7 @@ export interface GalaxyComponentDef {
 export interface GalaxyStructure {
   kind: 'galaxy';
   shape: CosmicShapeId;
+  shapeSize: number;
   morphology: 'spiral' | 'ring' | 'elliptical';
   /** 원반/타원체의 최대 반지름 (c 대비 비율) */
   radiusFrac: number;
@@ -233,6 +234,7 @@ export interface GalaxyStructure {
 export interface ClusterStructure {
   kind: 'cluster';
   shape: CosmicShapeId;
+  shapeSize: number;
   nodeCount: number;
   nodeRadiusRange: [number, number];
   spreadRadiusVoxels: number;
@@ -247,6 +249,7 @@ export interface ClusterStructure {
 export interface FilamentStructure {
   kind: 'filament';
   shape: CosmicShapeId;
+  shapeSize: number;
   strands: number;
   strandRadiusVoxels: number;
   junctionRadiusVoxels: number;
@@ -259,6 +262,7 @@ export interface FilamentStructure {
 export interface ShellAnomalyStructure {
   kind: 'shell_anomaly';
   shape: CosmicShapeId;
+  shapeSize: number;
   style: 'wormhole' | 'vacuum_bubble' | 'string_knot' | 'brane_pair' | 'archive_cube';
   outerRadiusFrac: number;
   shellThicknessVoxels: number;
@@ -284,6 +288,7 @@ export interface CelestialBodyTemplate {
   spectralCode: string;
   archetype: BodyArchetype;
   gridSize: number;
+  latticeScale?: number;
   initialTempK: number;
   ambientTempK: number;
   baseRewardCredits: number;
@@ -320,6 +325,7 @@ export interface CosmicTierInfo {
   nameEn: string;
   unlockLicenseLevel: number;
   /** 복셀 한 칸이 나타내는 실제 크기 (도감용 허풍) */
+  voxelScaleShortKo: string;
   voxelScaleKo: string;
   descKo: string;
   accentHex: string;
@@ -331,7 +337,8 @@ export const COSMIC_TIERS: readonly CosmicTierInfo[] = [
     nameKo: '소행성대',
     nameEn: 'Asteroid Belt',
     unlockLicenseLevel: 1,
-    voxelScaleKo: '복셀 1칸 ≈ 50 m',
+    voxelScaleShortKo: '1칸 = 약 20 m',
+    voxelScaleKo: '소행성 표토와 암괴 단위. 곡괭이 자루 하나로도 체감이 됩니다.',
     descKo: '태양계가 짓다 만 행성의 건축 폐기물 적치장. 신입 철거원의 수습 현장이다.',
     accentHex: '#b9b3a8',
   },
@@ -340,7 +347,8 @@ export const COSMIC_TIERS: readonly CosmicTierInfo[] = [
     nameKo: '암석 행성',
     nameEn: 'Terrestrial Planets',
     unlockLicenseLevel: 3,
-    voxelScaleKo: '복셀 1칸 ≈ 600 km',
+    voxelScaleShortKo: '1칸 = 약 500 km',
+    voxelScaleKo: '대륙 판과 맨틀 구획 단위. 지진계 바늘이 꺾이기 시작하는 체급입니다.',
     descKo: '지각, 맨틀, 핵을 갖춘 정식 행성. 일부는 주민이 딸려 있으나 철거 범위에 포함된다.',
     accentHex: '#4fb6e8',
   },
@@ -349,7 +357,8 @@ export const COSMIC_TIERS: readonly CosmicTierInfo[] = [
     nameKo: '거대 가스/얼음 행성',
     nameEn: 'Gas & Ice Giants',
     unlockLicenseLevel: 5,
-    voxelScaleKo: '복셀 1칸 ≈ 6,000 km',
+    voxelScaleShortKo: '1칸 = 약 3,000 km',
+    voxelScaleKo: '초고압 가스대와 행성 폭풍 단위. 기상청이 예보를 포기한 구역입니다.',
     descKo: '표면이 없다. 얼리기 전에는 팔 것도 없다. 냉각 설비 없이 입찰하지 말 것.',
     accentHex: '#f2c48d',
   },
@@ -358,7 +367,8 @@ export const COSMIC_TIERS: readonly CosmicTierInfo[] = [
     nameKo: '단일 항성계',
     nameEn: 'Single-Star Systems',
     unlockLicenseLevel: 7,
-    voxelScaleKo: '복셀 1칸 ≈ 5만 km',
+    voxelScaleShortKo: '1칸 = 약 0.01 AU',
+    voxelScaleKo: '항성 광구와 공전 궤도 구획 단위. 거리 표기가 천문단위로 넘어갑니다.',
     descKo: '별 하나와 딸린 행성, 그리고 준공 여부가 불분명한 시설물 일체를 인수한다. 소등 책임은 시공사에 있다.',
     accentHex: '#ffd76a',
   },
@@ -367,7 +377,8 @@ export const COSMIC_TIERS: readonly CosmicTierInfo[] = [
     nameKo: '문명 항성계',
     nameEn: 'Inhabited Star Systems',
     unlockLicenseLevel: 9,
-    voxelScaleKo: '복셀 1칸 ≈ 0.02 AU (천체 크기는 과장)',
+    voxelScaleShortKo: '1칸 = 약 0.02 AU',
+    voxelScaleKo: '복합 항성계와 거주 행성권 단위. 여기까지가 구형 장비의 법정 내구연한입니다.',
     descKo: '별이 둘이거나, 주민이 있거나, 별에 무허가 증축을 해 둔 현장이다. 대개 셋 다 해당한다.',
     accentHex: '#ff9ec7',
   },
@@ -376,25 +387,30 @@ export const COSMIC_TIERS: readonly CosmicTierInfo[] = [
     nameKo: '은하',
     nameEn: 'Galaxies',
     unlockLicenseLevel: 11,
-    voxelScaleKo: '복셀 1칸 ≈ 3,000 광년',
+    voxelScaleShortKo: '1칸 = 항성계 1개',
+    voxelScaleKo: '지난달에 통째로 철거하던 항성계가 이제 블록 1칸입니다. 나머지 1,999억 개는 별지로 갈음합니다.',
     descKo: '별 수천억 개와 그 한가운데의 초대질량 블랙홀. 초공간 우회도로 본선 구간이다.',
     accentHex: '#9d8cff',
   },
   {
     tier: 7, nameKo: '은하단', nameEn: 'Galaxy Clusters', unlockLicenseLevel: 13,
-    voxelScaleKo: '복셀 1칸 ≈ 10만 광년', descKo: '은하 수천 개와 그 사이를 채운 뜨거운 가스까지 일괄 수거한다. 개별 은하에는 별도 송달하지 않는다.', accentHex: '#ec9db8',
+    voxelScaleShortKo: '1칸 = 왜소은하 1개',
+    voxelScaleKo: '은하 하나가 이제 도면 위의 점입니다. 은하단 재개발 조합이 묶음 단위로 발주합니다.', descKo: '은하 수천 개와 그 사이를 채운 뜨거운 가스까지 일괄 수거한다. 개별 은하에는 별도 송달하지 않는다.', accentHex: '#ec9db8',
   },
   {
     tier: 8, nameKo: '우주 필라멘트', nameEn: 'Cosmic Filaments', unlockLicenseLevel: 15,
-    voxelScaleKo: '복셀 1칸 ≈ 1천만 광년', descKo: '우주 거대 구조의 교차점과 인접 공동을 하나의 필지로 묶어 철거한다. 측량 말뚝은 광년 단위로 박는다.', accentHex: '#9fcbb9',
+    voxelScaleShortKo: '1칸 = 은하단 1개',
+    voxelScaleKo: '은하단 전체가 실밥 한 올로 분류됩니다. 필라멘트 매듭은 일괄 정리 대상입니다.', descKo: '우주 거대 구조의 교차점과 인접 공동을 하나의 필지로 묶어 철거한다. 측량 말뚝은 광년 단위로 박는다.', accentHex: '#9fcbb9',
   },
   {
     tier: 9, nameKo: '시공간 이상체', nameEn: 'Spacetime Anomalies', unlockLicenseLevel: 17,
-    voxelScaleKo: '복셀 1칸 ≈ 위상 경계 한 겹', descKo: '안팎과 전후가 뒤바뀐 구역. 준공 검사는 양면과 과거 시점까지 일괄 진행한다.', accentHex: '#c693df',
+    voxelScaleShortKo: '1칸 = 인과 지평 1개',
+    voxelScaleKo: '인접한 칸끼리도 원인과 결과가 닿지 않습니다. 하자 보수 청구는 인과율 밖에서 기각됩니다.', descKo: '안팎과 전후가 뒤바뀐 구역. 준공 검사는 양면과 과거 시점까지 일괄 진행한다.', accentHex: '#c693df',
   },
   {
     tier: 10, nameKo: '다중우주', nameEn: 'Multiverse', unlockLicenseLevel: 19,
-    voxelScaleKo: '복셀 1칸 ≈ 분기 우주 한 권', descKo: '분기된 우주와 그 결재 원본을 함께 회수한다. 평행 본사의 이의 제기는 관할 외로 각하한다.', accentHex: '#f0d698',
+    voxelScaleShortKo: '1칸 = 관측 가능 우주 1개',
+    voxelScaleKo: '한 칸이 이전 법인 시절 귀사가 알던 우주 전부입니다. 다중우주 대장에서 일괄 말소합니다.', descKo: '분기된 우주와 그 결재 원본을 함께 회수한다. 평행 본사의 이의 제기는 관할 외로 각하한다.', accentHex: '#f0d698',
   },
 ] as const;
 
@@ -1591,7 +1607,7 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
     budget: { durability: 78697.90625, price: 104914, voxels: 945 },
     resourceScale: 1,
     hpScale: 1385489631117.09,
-    valueScale: 71.332132800203,
+    valueScale: 114.13141248032,
     siteCostMult: 2200,
     reheatRate: 0.02,
     targetClearSec: 178,
@@ -1607,24 +1623,24 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
     nameEn: 'Spiral Galaxy',
     spectralCode: 'SBbc',
     archetype: 'galaxy_spiral',
-    gridSize: 59,
+    gridSize: 125, latticeScale: 2.1,
     initialTempK: 80,
     ambientTempK: 80,
-    baseRewardCredits: 20000000,
-    licenseXp: 1600,
+    baseRewardCredits: 6075000000,
+    licenseXp: 3200,
     unlockLicenseLevel: 11,
     alienChance: 0.5,
-    allowedAlienTraits: ['entropy_eater', 'predator', 'breeder', 'void_leech'],
+    allowedAlienTraits: ['lithovore', 'entropy_eater', 'predator', 'breeder', 'void_leech'],
     alienCount: [4, 8],
     hasCitiesChance: 0,
     hasRingsChance: 0,
     compositionSummaryKo:
-      '늙은 별이 뭉친 중앙 팽대부, 성단과 분홍빛 성운이 늘어선 나선팔 2개, 팔 사이의 먼지 띠, 은하를 붙들고 있는 암흑 물질 필라멘트, 그리고 중심의 초대질량 블랙홀. 성단 48 K → 성운 가스 10 K → 암흑 물질·사건의 지평선 0.01 K 순으로 언다. 마지막 단계에는 호킹 동결 허가가 필요하다.',
+      '늙은 별이 뭉친 중앙 팽대부, 성단과 분홍빛 성운이 늘어선 나선팔 2개, 팔 사이의 먼지 띠, 은하를 붙들고 있는 암흑 물질 필라멘트, 그리고 중심의 초대질량 블랙홀. 성단 48 K → 성운 가스 10 K → 암흑 물질·사건의 지평선 0.01 K 순으로 언다. 미동결 상태로도 철거할 수 있다.',
     demolitionOrderReasonKo:
       '초공간 우회도로 본선(왕복 8차로)이 원반면을 관통함. 나선팔의 회전은 "진행 방향 역주행"으로 단속됨.',
     blurbKo: '별 2,000억 개짜리 바람개비. 한 바퀴 도는 데 2억 년이 넘게 걸린다.',
     structure: {
-      kind: 'galaxy', shape: 'spiral',
+      kind: 'galaxy', shapeSize: 59, shape: 'spiral',
       morphology: 'spiral',
       radiusFrac: 0.95,
       diskThicknessVoxels: 3,
@@ -1685,12 +1701,12 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
         },
       ],
     },
-    resourceScale: 0.523060234207005,
-    hpScale: 45341890062303.9,
-    valueScale: 208.511738159704,
-    siteCostMult: 16000,
+    resourceScale: 0.448380226432,
+    hpScale: 6.25324387026e+14,
+    valueScale: 4295.336334957,
+    siteCostMult: 550000,
     reheatRate: 0.03,
-    targetClearSec: 170,
+    targetClearSec: 240,
   },
   {
     id: 'ring_galaxy',
@@ -1701,14 +1717,14 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
     nameEn: 'Ring Galaxy',
     spectralCode: '(RG) Hoag-type',
     archetype: 'galaxy_ring',
-    gridSize: 59,
+    gridSize: 127, latticeScale: 2.15,
     initialTempK: 80,
     ambientTempK: 80,
-    baseRewardCredits: 20000000,
-    licenseXp: 1600,
+    baseRewardCredits: 6075000000,
+    licenseXp: 3200,
     unlockLicenseLevel: 11,
     alienChance: 0.5,
-    allowedAlienTraits: ['entropy_eater', 'frost_mite', 'breeder', 'boomer', 'quantum_slime'],
+    allowedAlienTraits: ['sonic_burrower', 'entropy_eater', 'frost_mite', 'breeder', 'boomer', 'quantum_slime'],
     alienCount: [4, 8],
     hasCitiesChance: 0,
     hasRingsChance: 0,
@@ -1718,7 +1734,7 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
       '회전교차로로 준공되었으나 진출입로가 없음. 구조 변경 허가 없이 6억 년간 공회전한 사실이 적발됨.',
     blurbKo: '가운데가 뚫린 은하. 누가 뚫었는지는 아무도 모른다.',
     structure: {
-      kind: 'galaxy', shape: 'hoag_ring',
+      kind: 'galaxy', shapeSize: 59, shape: 'hoag_ring',
       morphology: 'ring',
       radiusFrac: 0.92,
       diskThicknessVoxels: 3,
@@ -1761,12 +1777,12 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
         },
       ],
     },
-    resourceScale: 0.460113541208298,
-    hpScale: 40246745609522.4,
-    valueScale: 199.919756424177,
-    siteCostMult: 16000,
+    resourceScale: 0.439576541265,
+    hpScale: 5.45354398556e+14,
+    valueScale: 3768.235978356,
+    siteCostMult: 550000,
     reheatRate: 0.03,
-    targetClearSec: 163,
+    targetClearSec: 240,
   },
   {
     id: 'elliptical_galaxy',
@@ -1777,11 +1793,11 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
     nameEn: 'Elliptical Galaxy',
     spectralCode: 'E4 (cD)',
     archetype: 'galaxy_elliptical',
-    gridSize: 59,
+    gridSize: 99, latticeScale: 1.65,
     initialTempK: 80,
     ambientTempK: 80,
-    baseRewardCredits: 25000000,
-    licenseXp: 1600,
+    baseRewardCredits: 6075000000,
+    licenseXp: 3200,
     unlockLicenseLevel: 11,
     alienChance: 0.5,
     allowedAlienTraits: ['entropy_eater', 'predator', 'boomer', 'void_leech'],
@@ -1794,7 +1810,7 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
       '주변 은하 수십 개를 무단 흡수 합병한 결과 필지 경계가 불명확해짐. 지적 재조사 대신 일괄 말소 결정.',
     blurbKo: '은하들의 은하. 이웃을 잡아먹고 커졌으며 지금은 소화 중이다.',
     structure: {
-      kind: 'galaxy', shape: 'elliptical',
+      kind: 'galaxy', shapeSize: 59, shape: 'elliptical',
       morphology: 'elliptical',
       radiusFrac: 0.9,
       diskThicknessVoxels: 0,
@@ -1839,12 +1855,12 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
         },
       ],
     },
-    resourceScale: 0.289462168646124,
-    hpScale: 68447232376755,
-    valueScale: 125.718807478349,
-    siteCostMult: 16000,
+    resourceScale: 0.466309162975,
+    hpScale: 7.71295467868e+14,
+    valueScale: 4525.132310595,
+    siteCostMult: 550000,
     reheatRate: 0.03,
-    targetClearSec: 186,
+    targetClearSec: 240,
   },
 
   // ════════════════════════ 추가 천체 카탈로그 (7종) ════════════════════════
@@ -2368,7 +2384,7 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
     budget: { durability: 73595.8125, price: 105786, voxels: 932 },
     resourceScale: 1,
     hpScale: 15067050639328.2,
-    valueScale: 161.611977884531,
+    valueScale: 258.57916461525,
     siteCostMult: 2200,
     reheatRate: 0.022,
     targetClearSec: 186,
@@ -2382,11 +2398,11 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
     nameEn: 'Active Quasar Ring Galaxy',
     spectralCode: 'QSO-42',
     archetype: 'galaxy_ring',
-    gridSize: 59,
+    gridSize: 119, latticeScale: 2,
     initialTempK: 140,
     ambientTempK: 140,
-    baseRewardCredits: 28000000,
-    licenseXp: 1600,
+    baseRewardCredits: 6075000000,
+    licenseXp: 3200,
     unlockLicenseLevel: 11,
     alienChance: 0.55,
     allowedAlienTraits: ['entropy_eater', 'thermovore', 'metallic_gleaner', 'boomer', 'void_leech'],
@@ -2399,7 +2415,7 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
       '상대론적 제트 광량이 은하 옥외광고 조도 상한치의 40억 배를 초과해 강제 소등 조치됨.',
     blurbKo: '우주에서 가장 눈부신 민폐 은하. 이웃 은하단까지 눈뽕을 쏘아 대는 상대론적 제트와 강착 원반부터 얼려 끄는 것이 현장 매뉴얼 1항이다.',
     structure: {
-      kind: 'galaxy', shape: 'quasar',
+      kind: 'galaxy', shapeSize: 59, shape: 'quasar',
       morphology: 'ring',
       radiusFrac: 0.92,
       diskThicknessVoxels: 3,
@@ -2451,12 +2467,12 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
         },
       ],
     },
-    resourceScale: 0.376280956187732,
-    hpScale: 34639105443372.5,
-    valueScale: 119.726498205996,
-    siteCostMult: 16000,
+    resourceScale: 0.425531914894,
+    hpScale: 1.92671099643e+14,
+    valueScale: 2277.067431555,
+    siteCostMult: 550000,
     reheatRate: 0.032,
-    targetClearSec: 186,
+    targetClearSec: 240,
   },
 
   {
@@ -2530,7 +2546,7 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
     baseRewardCredits: 3000000, licenseXp: 1100,
     budget: { durability: 317966.8125, price: 393910, voxels: 1032 },
     resourceScale: 1,
-    hpScale: 2211812159987.61, valueScale: 180.01076613841, siteCostMult: 2200, targetClearSec: 175,
+    hpScale: 2211812159987.61, valueScale: 156.60936654042, siteCostMult: 2200, targetClearSec: 175,
     alienChance: 1, allowedAlienTraits: ['intelligent', 'chrono_turtle', 'quantum_slime', 'metallic_gleaner'], alienCount: [1, 3],
     hasCitiesChance: 1, hasRingsChance: 0,
     compositionSummaryKo: '핵파스타 지각과 뉴트로늄으로 이루어진 펄서를 관측 기지와 금속질 잔해대가 공전한다.', demolitionOrderReasonKo: '밀리초 펄스 주기가 인접 항로 신호등의 점멸 주기와 겹쳐 추돌 위험이 제기됨.',
@@ -2557,7 +2573,7 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
     baseRewardCredits: 3500000, licenseXp: 1100,
     budget: { durability: 105000, price: 150000, voxels: 1200 },
     resourceScale: 1,
-    hpScale: 1.6e13, valueScale: 200, siteCostMult: 2200, targetClearSec: 178,
+    hpScale: 1.6e13, valueScale: 580, siteCostMult: 2200, targetClearSec: 178,
     alienChance: 1, allowedAlienTraits: ['intelligent', 'bureaucrat_crab', 'thermovore', 'metallic_gleaner', 'chrono_turtle'],
     alienCount: [7, 11], hasCitiesChance: 1, hasRingsChance: 0,
     compositionSummaryKo: '황색 주성과 청백색 동반성 사이로 플라스마가 흐른다. 그 바깥을 해양 도시가 들어선 행성과 적색 왜성이 돈다.',
@@ -2613,17 +2629,17 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
   {
     id: 'local_group', tier: 7, unlockLicenseLevel: 13, archetype: 'cluster',
     nameKo: '국부 은하군', nameEn: 'Local Group', spectralCode: 'LG',
-    realMassKg: 4e+42, realRadiusKm: 50000000000000000000, gridSize: 59,
+    realMassKg: 4e+42, realRadiusKm: 50000000000000000000, gridSize: 125, latticeScale: 2.1,
     initialTempK: 70, ambientTempK: 70, reheatRate: 0.008,
-    baseRewardCredits: 50000000, licenseXp: 2250,
-    resourceScale: 0.443373493976,
-    hpScale: 6.87946382616e+13, valueScale: 274.111096153, siteCostMult: 38000, targetClearSec: 175,
+    baseRewardCredits: 48600000000, licenseXp: 5400,
+    resourceScale: 0.630362458414,
+    hpScale: 3.58635292295e+15, valueScale: 38298.6378193, siteCostMult: 4400000, targetClearSec: 230,
     alienChance: 0.36, allowedAlienTraits: ['bureaucrat_crab', 'void_leech', 'entropy_eater', 'breeder'], alienCount: [1, 3],
     hasCitiesChance: 0, hasRingsChance: 0,
     compositionSummaryKo: '은하 핵들을 잇는 은하단 내 플라스마 다리 사이에 다이슨 집광판 잔해가 남아 있다.', demolitionOrderReasonKo: '인접 은하군 지적도 통폐합에 따라 기존 경계석과 은하를 일괄 회수함.',
     blurbKo: '이웃 은하들이 계약서 한 장에 묶여 올라왔다. 안드로메다와의 합병 일정은 본 공사가 앞당겼다.',
     structure: {
-      kind: 'cluster', shape: 'local_group', nodeCount: 4, nodeRadiusRange: [3.7, 4.6], spreadRadiusVoxels: 8,
+      kind: 'cluster', shapeSize: 59, shape: 'local_group', nodeCount: 4, nodeRadiusRange: [3.7, 4.6], spreadRadiusVoxels: 8,
       haloMaterial: 'icm_plasma', haloCoverage: 0.35, bridgeMaterial: 'icm_plasma', bridgeCount: 2,
       coreLayers: region('은하 핵', 'carbon_diamond_core', 'dyson_panel'), outerLayers: region('성단 외피', 'star_cluster', 'icm_plasma'),
     },
@@ -2631,17 +2647,17 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
   {
     id: 'virgo_cluster', tier: 7, unlockLicenseLevel: 13, archetype: 'cluster',
     nameKo: '처녀자리 은하단', nameEn: 'Virgo Cluster', spectralCode: 'VIR',
-    realMassKg: 2e+45, realRadiusKm: 70000000000000000000, gridSize: 59,
+    realMassKg: 2e+45, realRadiusKm: 70000000000000000000, gridSize: 121, latticeScale: 2.05,
     initialTempK: 120, ambientTempK: 120, reheatRate: 0.008,
-    baseRewardCredits: 50000000, licenseXp: 2250,
-    resourceScale: 0.26690647482,
-    hpScale: 9.61228173816e+13, valueScale: 170.722201256, siteCostMult: 38000, targetClearSec: 175,
+    baseRewardCredits: 48600000000, licenseXp: 5400,
+    resourceScale: 0.608639296683,
+    hpScale: 4.12189260821e+15, valueScale: 33547.9498475, siteCostMult: 4400000, targetClearSec: 230,
     alienChance: 0.36, allowedAlienTraits: ['void_leech', 'bureaucrat_crab', 'thermovore', 'predator'], alienCount: [1, 3],
     hasCitiesChance: 0, hasRingsChance: 0,
     compositionSummaryKo: '중심 거대 은하를 둘러싼 나선은하와 왜소은하 사이로 뜨거운 은하단 가스가 퍼져 있다.', demolitionOrderReasonKo: '은하단 공동 난방 배관의 관리 주체가 불명확해 안전 점검 대신 일괄 폐쇄함.',
     blurbKo: '은하 본체보다 은하 사이의 가스가 훨씬 뜨거운 곳. 냉각 설비 없이 들어가면 장부만 탄다.',
     structure: {
-      kind: 'cluster', shape: 'virgo', nodeCount: 6, nodeRadiusRange: [2.7, 3.5], spreadRadiusVoxels: 11.2,
+      kind: 'cluster', shapeSize: 59, shape: 'virgo', nodeCount: 6, nodeRadiusRange: [2.7, 3.5], spreadRadiusVoxels: 11.2,
       haloMaterial: 'icm_plasma', haloCoverage: 0.18, bridgeMaterial: 'dyson_panel', bridgeCount: 5,
       coreLayers: region('은하 핵', 'carbon_diamond_core', 'dyson_panel'), outerLayers: region('성단 외피', 'star_cluster', 'icm_plasma'),
     },
@@ -2649,17 +2665,17 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
   {
     id: 'bullet_cluster', tier: 7, unlockLicenseLevel: 14, archetype: 'cluster',
     nameKo: '총알 은하단', nameEn: 'Bullet Cluster', spectralCode: 'BUL',
-    realMassKg: 3e+45, realRadiusKm: 80000000000000000000, gridSize: 59,
+    realMassKg: 3e+45, realRadiusKm: 80000000000000000000, gridSize: 131, latticeScale: 2.2,
     initialTempK: 190, ambientTempK: 190, reheatRate: 0.008,
-    baseRewardCredits: 55000000, licenseXp: 2250,
-    resourceScale: 0.671606401897,
-    hpScale: 2.34542235465e+14, valueScale: 308.81302374, siteCostMult: 38000, targetClearSec: 175,
+    baseRewardCredits: 48600000000, licenseXp: 5400,
+    resourceScale: 0.588347451856,
+    hpScale: 3.76321830429e+15, valueScale: 25907.30071222, siteCostMult: 4400000, targetClearSec: 230,
     alienChance: 0.36, allowedAlienTraits: ['boomer', 'void_leech', 'quantum_slime', 'predator'], alienCount: [1, 3],
     hasCitiesChance: 0, hasRingsChance: 0,
     compositionSummaryKo: '두 은하단이 정면충돌하며 떨어져 나온 플라스마 다리와 탄소 다이아몬드 핵이 사방으로 뒤엉켜 있다.', demolitionOrderReasonKo: '대형 은하단 추돌 사고 현장의 통행 재개를 위해 잔해를 긴급 견인·철거함.',
     blurbKo: '은하와 가스가 제각각 흩어진 대형 사고 현장. 양측 과실 비율은 아직 합의되지 않았다.',
     structure: {
-      kind: 'cluster', shape: 'bullet', nodeCount: 5, nodeRadiusRange: [3.8, 4.8], spreadRadiusVoxels: 9,
+      kind: 'cluster', shapeSize: 59, shape: 'bullet', nodeCount: 5, nodeRadiusRange: [3.8, 4.8], spreadRadiusVoxels: 9,
       haloMaterial: 'icm_plasma', haloCoverage: 0.35, bridgeMaterial: 'carbon_diamond_core', bridgeCount: 4,
       coreLayers: region('은하 핵', 'carbon_diamond_core', 'dyson_panel'), outerLayers: region('성단 외피', 'star_cluster', 'icm_plasma'),
     },
@@ -2667,17 +2683,17 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
   {
     id: 'laniakea_filament', tier: 8, unlockLicenseLevel: 15, archetype: 'filament',
     nameKo: '라니아케아 필라멘트', nameEn: 'Laniakea Filament', spectralCode: 'LAN',
-    realMassKg: 2e+47, realRadiusKm: 2.4e+21, gridSize: 59,
+    realMassKg: 2e+47, realRadiusKm: 2.4e+21, gridSize: 149, latticeScale: 2.5,
     initialTempK: 25, ambientTempK: 25, reheatRate: 0.008,
-    baseRewardCredits: 95000000, licenseXp: 3050,
-    resourceScale: 0.556719022688,
-    hpScale: 8.6235670438e+14, valueScale: 301.194367917, siteCostMult: 72000, targetClearSec: 175,
+    baseRewardCredits: 405000000000, licenseXp: 6710,
+    resourceScale: 0.87206172618,
+    hpScale: 2.39246040029e+16, valueScale: 71897.3045046, siteCostMult: 36000000, targetClearSec: 220,
     alienChance: 0.36, allowedAlienTraits: ['quantum_slime', 'void_leech', 'entropy_eater'], alienCount: [1, 3],
     hasCitiesChance: 0, hasRingsChance: 0,
     compositionSummaryKo: '여러 갈래의 우주 그물 가닥이 음질량 광석 교차점으로 모이며, 둘레에 액시온 안개가 드리워져 있다.', demolitionOrderReasonKo: '서로 다른 관할 구역의 은하 배수로가 한 지점에 무단 합류한 사실이 적발됨.',
     blurbKo: '수십만 은하의 흐름이 모이는 거대 갈림길. 하와이어로 "헤아릴 수 없는 하늘"이지만 면적은 이미 측량했다.',
     structure: {
-      kind: 'filament', shape: 'laniakea', strands: 3, strandRadiusVoxels: 2.3, junctionRadiusVoxels: 4.3,
+      kind: 'filament', shapeSize: 59, shape: 'laniakea', strands: 3, strandRadiusVoxels: 2.3, junctionRadiusVoxels: 4.3,
       coreLayers: region('교차점', 'exotic_negative_matter', 'carbon_diamond_core'), sheathLayers: region('가닥 외피', 'cosmic_web_strand', 'axion_mist'),
       dustMaterial: 'axion_mist', dustCoverage: 0.22,
     },
@@ -2685,17 +2701,17 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
   {
     id: 'great_attractor', tier: 8, unlockLicenseLevel: 15, archetype: 'filament',
     nameKo: '거대 인력체', nameEn: 'Great Attractor', spectralCode: 'GA',
-    realMassKg: 9e+46, realRadiusKm: 1e+21, gridSize: 59,
+    realMassKg: 9e+46, realRadiusKm: 1e+21, gridSize: 139, latticeScale: 2.35,
     initialTempK: 40, ambientTempK: 40, reheatRate: 0.008,
-    baseRewardCredits: 95000000, licenseXp: 3050,
-    resourceScale: 0.74853286385,
-    hpScale: 6.66119239646e+15, valueScale: 454.714013576, siteCostMult: 72000, targetClearSec: 175,
+    baseRewardCredits: 405000000000, licenseXp: 6710,
+    resourceScale: 0.873982826058,
+    hpScale: 3.10335169742e+16, valueScale: 79326.85951395, siteCostMult: 36000000, targetClearSec: 220,
     alienChance: 0.36, allowedAlienTraits: ['void_leech', 'chrono_turtle', 'quantum_slime'], alienCount: [1, 3],
     hasCitiesChance: 0, hasRingsChance: 0,
     compositionSummaryKo: '방사형 우주 그물 가닥이 굵은 음질량 교차 매듭으로 모이고, 액시온 안개가 주변 은하를 끌어당긴다.', demolitionOrderReasonKo: '지정 궤도에 주차된 은하들을 무단 견인해 민원이 폭주한 주범으로 지목됨.',
     blurbKo: '먼 은하의 진로까지 슬그머니 꺾어 놓는 중력 매듭. 과태료 고지서마저 끌려 들어가 회수가 안 된다.',
     structure: {
-      kind: 'filament', shape: 'attractor', strands: 4, strandRadiusVoxels: 2.6, junctionRadiusVoxels: 5.2,
+      kind: 'filament', shapeSize: 59, shape: 'attractor', strands: 4, strandRadiusVoxels: 2.6, junctionRadiusVoxels: 5.2,
       coreLayers: region('교차점', 'exotic_negative_matter', 'carbon_diamond_core'), sheathLayers: region('가닥 외피', 'cosmic_web_strand', 'axion_mist'),
       dustMaterial: 'axion_mist', dustCoverage: 0.3,
     },
@@ -2703,34 +2719,34 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
   {
     id: 'bootes_void_shell', tier: 8, unlockLicenseLevel: 16, archetype: 'shell_anomaly',
     nameKo: '목동자리 공동 외피', nameEn: 'Boötes Void Shell', spectralCode: 'BVS',
-    realMassKg: 1e+46, realRadiusKm: 1.5e+21, gridSize: 59,
+    realMassKg: 1e+46, realRadiusKm: 1.5e+21, gridSize: 133, latticeScale: 2.25,
     initialTempK: 16, ambientTempK: 16, reheatRate: 0.008,
-    baseRewardCredits: 104500000, licenseXp: 3050,
-    resourceScale: 0.702437731849,
-    hpScale: 1.02484332787e+16, valueScale: 407.41611599, siteCostMult: 72000, targetClearSec: 175,
+    baseRewardCredits: 405000000000, licenseXp: 6710,
+    resourceScale: 0.902046308756,
+    hpScale: 3.89912571854e+16, valueScale: 88441.57897695, siteCostMult: 36000000, targetClearSec: 220,
     alienChance: 0.36, allowedAlienTraits: ['void_leech', 'frost_mite', 'quantum_slime'], alienCount: [1, 3],
     hasCitiesChance: 0, hasRingsChance: 0,
     compositionSummaryKo: '텅 빈 초거대 공동을 우주 그물 가닥과 액시온 안개 경계면이 둘러싸고, 중심에 음질량 봉인이 떠 있다.', demolitionOrderReasonKo: '공동의 공실 면적 신고서에서 외벽 두께가 고의로 누락된 사실이 확인됨.',
     blurbKo: '속이 너무 비어 현수막을 걸 못자리조차 없는 현장. 그래도 껍데기만은 묵직하게 정산된다.',
     structure: {
-      kind: 'shell_anomaly', shape: 'void_shell', style: 'vacuum_bubble', outerRadiusFrac: 0.74, shellThicknessVoxels: 1.7, coreRadiusFrac: 0.14,
+      kind: 'shell_anomaly', shapeSize: 59, shape: 'void_shell', style: 'vacuum_bubble', outerRadiusFrac: 0.74, shellThicknessVoxels: 1.7, coreRadiusFrac: 0.14,
       shellLayers: region('경계면', 'cosmic_web_strand', 'axion_mist'), coreLayers: region('중심 봉인', 'exotic_negative_matter'),
     },
   },
   {
     id: 'wormhole_throat', tier: 9, unlockLicenseLevel: 17, archetype: 'shell_anomaly',
     nameKo: '웜홀 목', nameEn: 'Wormhole Throat', spectralCode: 'WH',
-    realMassKg: 1e+44, realRadiusKm: 5000000000000000000, gridSize: 61,
+    realMassKg: 1e+44, realRadiusKm: 5000000000000000000, gridSize: 117, latticeScale: 1.9,
     initialTempK: 18, ambientTempK: 18, reheatRate: 0.008,
-    baseRewardCredits: 150000000, licenseXp: 4000,
-    resourceScale: 0.373514431239,
-    hpScale: 4.10171802656e+15, valueScale: 291.467840222, siteCostMult: 125000, targetClearSec: 180,
+    baseRewardCredits: 3037500000000, licenseXp: 10400,
+    resourceScale: 1.32102610567,
+    hpScale: 2.44791849411e+17, valueScale: 197555.5789695, siteCostMult: 270000000, targetClearSec: 210,
     alienChance: 0.36, allowedAlienTraits: ['chrono_turtle', 'quantum_slime', 'bureaucrat_crab'], alienCount: [1, 3],
     hasCitiesChance: 0, hasRingsChance: 0,
     compositionSummaryKo: '위상 결함과 배경복사 화석각으로 엮인 양쪽 통로 입구 안쪽에 힉스 응축액 고리가 겹겹이 둘러쳐져 있다.', demolitionOrderReasonKo: '초공간 본선 요금소를 무단 우회하는 미인가 지름길로 판정되어 폐쇄 명령이 내려짐.',
     blurbKo: '입구 너머 출구가 눈앞에 비치는 단축 통로. 통행료 미납 구간은 원칙대로 메워 버린다.',
     structure: {
-      kind: 'shell_anomaly', shape: 'wormhole', style: 'wormhole', outerRadiusFrac: 0.73, shellThicknessVoxels: 2.1, coreRadiusFrac: 0.19,
+      kind: 'shell_anomaly', shapeSize: 61, shape: 'wormhole', style: 'wormhole', outerRadiusFrac: 0.73, shellThicknessVoxels: 2.1, coreRadiusFrac: 0.19,
       shellLayers: region('경계면', 'topological_defect', 'cmb_fossil_crust'), coreLayers: region('중심 봉인', 'higgs_condensate'),
       throatMaterial: 'higgs_condensate', portalRingCount: 3,
     },
@@ -2738,34 +2754,34 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
   {
     id: 'false_vacuum_bubble', tier: 9, unlockLicenseLevel: 17, archetype: 'shell_anomaly',
     nameKo: '거짓 진공 거품', nameEn: 'False Vacuum Bubble', spectralCode: 'FV',
-    realMassKg: 1e+48, realRadiusKm: 1e+22, gridSize: 61,
+    realMassKg: 1e+48, realRadiusKm: 1e+22, gridSize: 119, latticeScale: 1.95,
     initialTempK: 20, ambientTempK: 20, reheatRate: 0.008,
-    baseRewardCredits: 150000000, licenseXp: 4000,
-    resourceScale: 0.441539086845,
-    hpScale: 6.80000311497e+15, valueScale: 254.961934493, siteCostMult: 125000, targetClearSec: 180,
+    baseRewardCredits: 3037500000000, licenseXp: 10400,
+    resourceScale: 1.27659108736,
+    hpScale: 2.10098746411e+17, valueScale: 173963.8548796, siteCostMult: 270000000, targetClearSec: 210,
     alienChance: 0.36, allowedAlienTraits: ['quantum_slime', 'boomer', 'chrono_turtle'], alienCount: [1, 3],
     hasCitiesChance: 0, hasRingsChance: 0,
     compositionSummaryKo: '구형 배경복사 화석각과 위상 결함 경계가 초기 우주의 흔적을 감싸고, 중심에 힉스 응축액이 고여 있다.', demolitionOrderReasonKo: '거품의 광속 팽창 예정선이 인접 우주의 재개발 제한 구역과 정면으로 겹침.',
     blurbKo: '검수하는 동안에도 필지 면적이 바뀔 수 있는 불안정한 거품. 터지기 전에 견적서부터 찍는 게 상책이다.',
     structure: {
-      kind: 'shell_anomaly', shape: 'false_vacuum', style: 'vacuum_bubble', outerRadiusFrac: 0.79, shellThicknessVoxels: 1.8, coreRadiusFrac: 0.24,
+      kind: 'shell_anomaly', shapeSize: 61, shape: 'false_vacuum', style: 'vacuum_bubble', outerRadiusFrac: 0.79, shellThicknessVoxels: 1.8, coreRadiusFrac: 0.24,
       shellLayers: region('경계면', 'cmb_fossil_crust', 'topological_defect'), coreLayers: region('중심 봉인', 'higgs_condensate'),
     },
   },
   {
     id: 'cosmic_string_knot', tier: 9, unlockLicenseLevel: 18, archetype: 'shell_anomaly',
     nameKo: '우주끈 매듭', nameEn: 'Cosmic String Knot', spectralCode: 'CSK',
-    realMassKg: 8e+45, realRadiusKm: 60000000000000000000, gridSize: 61,
+    realMassKg: 8e+45, realRadiusKm: 60000000000000000000, gridSize: 165, latticeScale: 2.7,
     initialTempK: 9, ambientTempK: 9, reheatRate: 0.008,
-    baseRewardCredits: 165000000, licenseXp: 4000,
-    resourceScale: 0.960967741935,
-    hpScale: 9.34249325347e+15, valueScale: 676.375819781, siteCostMult: 125000, targetClearSec: 180,
+    baseRewardCredits: 3037500000000, licenseXp: 10400,
+    resourceScale: 1.30867475737,
+    hpScale: 1.99512524399e+17, valueScale: 165923.2708227, siteCostMult: 270000000, targetClearSec: 210,
     alienChance: 0.36, allowedAlienTraits: ['chrono_turtle', 'quantum_slime', 'void_leech'], alienCount: [1, 3],
     hasCitiesChance: 0, hasRingsChance: 0,
     compositionSummaryKo: '세 번 꼬인 위상 결함과 힉스 응축액 매듭 속에 배경복사 화석각이 끼어 있다.', demolitionOrderReasonKo: '우주 탄생 직후 방치된 무단 가설 전선으로 신고되어 원상 복구 명령이 발부됨.',
     blurbKo: '끈을 잘라 내도 매듭의 위상 이력이 남는다. 시공 책임을 물을 초기 우주 업체는 이미 해산했다.',
     structure: {
-      kind: 'shell_anomaly', shape: 'string_knot', style: 'string_knot', outerRadiusFrac: 0.79, shellThicknessVoxels: 2.3, coreRadiusFrac: 0.17,
+      kind: 'shell_anomaly', shapeSize: 61, shape: 'string_knot', style: 'string_knot', outerRadiusFrac: 0.79, shellThicknessVoxels: 2.3, coreRadiusFrac: 0.17,
       shellLayers: region('경계면', 'topological_defect', 'higgs_condensate'), coreLayers: region('중심 봉인', 'topological_defect'),
       throatMaterial: 'cmb_fossil_crust', portalRingCount: 2,
     },
@@ -2773,34 +2789,34 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
   {
     id: 'baby_universe', tier: 10, unlockLicenseLevel: 19, archetype: 'shell_anomaly',
     nameKo: '아기 우주', nameEn: 'Baby Universe', spectralCode: 'BB',
-    realMassKg: 1e+50, realRadiusKm: 1e+23, gridSize: 61,
+    realMassKg: 1e+50, realRadiusKm: 1e+23, gridSize: 111, latticeScale: 1.8,
     initialTempK: 8, ambientTempK: 8, reheatRate: 0.008,
-    baseRewardCredits: 250000000, licenseXp: 5200,
-    resourceScale: 0.3422476562197,
-    hpScale: 1.68456289457171e+18, valueScale: 312.143360108159, siteCostMult: 210000, targetClearSec: 190,
+    baseRewardCredits: 2.43e+13, licenseXp: 15600,
+    resourceScale: 2.0047935068,
+    hpScale: 8.96524622302e+18, valueScale: 881825.836725, siteCostMult: 2200000000, targetClearSec: 200,
     alienChance: 0.36, allowedAlienTraits: ['chrono_turtle', 'breeder', 'quantum_slime'], alienCount: [1, 3],
     hasCitiesChance: 0, hasRingsChance: 0,
     compositionSummaryKo: '얇은 시간자 격자 막과 배경복사 화석각이 아직 식지 않은 원시 특이점을 조심스럽게 감싸고 있다. 극저온 동결 후 해체해야 안전하다.', demolitionOrderReasonKo: '분기 우주의 출생 신고 기한이 모우주 표준시 기준으로 경과해 미등록 우주 정리 대상에 오름.',
     blurbKo: '시간이 막 흐르기 시작한 신생 현장. 빅뱅 축하 화환 대신 철거 공고문이 먼저 도착했다.',
     structure: {
-      kind: 'shell_anomaly', shape: 'baby_universe', style: 'vacuum_bubble', outerRadiusFrac: 0.78, shellThicknessVoxels: 2, coreRadiusFrac: 0.25,
+      kind: 'shell_anomaly', shapeSize: 61, shape: 'baby_universe', style: 'vacuum_bubble', outerRadiusFrac: 0.78, shellThicknessVoxels: 2, coreRadiusFrac: 0.25,
       shellLayers: region('경계면', 'chronon_lattice', 'cmb_fossil_crust'), coreLayers: region('중심 봉인', 'primordial_singularity'),
     },
   },
   {
     id: 'brane_collision', tier: 10, unlockLicenseLevel: 19, archetype: 'shell_anomaly',
     nameKo: '막우주 충돌면', nameEn: 'Brane Collision', spectralCode: 'BR',
-    realMassKg: 2e+52, realRadiusKm: 3e+23, gridSize: 61,
+    realMassKg: 2e+52, realRadiusKm: 3e+23, gridSize: 129, latticeScale: 2.09,
     initialTempK: 14, ambientTempK: 14, reheatRate: 0.008,
-    baseRewardCredits: 250000000, licenseXp: 5200,
-    resourceScale: 0.318338641189,
-    hpScale: 1.21454915945e+18, valueScale: 242.59519034, siteCostMult: 210000, targetClearSec: 190,
+    baseRewardCredits: 2.43e+13, licenseXp: 15600,
+    resourceScale: 1.85156463585,
+    hpScale: 7.12708845964e+18, valueScale: 665721.058842, siteCostMult: 2200000000, targetClearSec: 200,
     alienChance: 0.36, allowedAlienTraits: ['quantum_slime', 'chrono_turtle', 'void_leech'], alienCount: [1, 3],
     hasCitiesChance: 0, hasRingsChance: 0,
     compositionSummaryKo: '평행한 두 시간자 격자 막 사이의 틈으로 힉스 응축액과 원시 특이점 파편이 배어 나온다.', demolitionOrderReasonKo: '평행 우주 간 법정 이격 거리 기준 위반에 따른 강제 분리 공사.',
     blurbKo: '서로 다른 우주의 단면 두 장이 맞닿아 스파크를 튄다. 양쪽 본사 모두 상대방 과실이라 주장 중이다.',
     structure: {
-      kind: 'shell_anomaly', shape: 'brane_collision', style: 'brane_pair', outerRadiusFrac: 0.81, shellThicknessVoxels: 2.6, coreRadiusFrac: 0.2,
+      kind: 'shell_anomaly', shapeSize: 61, shape: 'brane_collision', style: 'brane_pair', outerRadiusFrac: 0.81, shellThicknessVoxels: 2.6, coreRadiusFrac: 0.2,
       shellLayers: region('경계면', 'chronon_lattice', 'topological_defect'), coreLayers: region('중심 봉인', 'primordial_singularity'),
       throatMaterial: 'higgs_condensate', portalRingCount: 2,
     },
@@ -2808,17 +2824,17 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
   {
     id: 'bureaucratic_archive_universe', tier: 10, unlockLicenseLevel: 20, archetype: 'shell_anomaly',
     nameKo: '결재 기록 우주', nameEn: 'Bureaucratic Archive Universe', spectralCode: 'ARC',
-    realMassKg: 7e+53, realRadiusKm: 4e+23, gridSize: 61,
+    realMassKg: 7e+53, realRadiusKm: 4e+23, gridSize: 153, latticeScale: 2.5,
     initialTempK: 4, ambientTempK: 4, reheatRate: 0.008,
-    baseRewardCredits: 275000000, licenseXp: 5200,
-    resourceScale: 0.179312418562218,
-    hpScale: 3.45492363208068e+17, valueScale: 143.926223664586, siteCostMult: 210000, targetClearSec: 190,
+    baseRewardCredits: 2.43e+13, licenseXp: 15600,
+    resourceScale: 1.90978305362,
+    hpScale: 3.37327857378e+18, valueScale: 499646.882556, siteCostMult: 2200000000, targetClearSec: 200,
     alienChance: 0.7, allowedAlienTraits: ['bureaucrat_crab', 'chrono_turtle', 'intelligent'], alienCount: [1, 3],
     hasCitiesChance: 0, hasRingsChance: 0,
     compositionSummaryKo: '결재 서류층과 시간자 격자로 쌓은 입방 서고 한가운데에 원시 특이점과 최초 결재 원본이 봉인되어 있다.', demolitionOrderReasonKo: '철거 완료 확인서의 법정 보존 기간이 만료되어, 확인서를 보관하던 우주 자체를 일괄 폐기함.',
     blurbKo: '우주 철거 대장의 마지막 권이자 현장 그 자체. 이것마저 치우고 나면 서류철도, 서류철을 넣을 우주도 남지 않는다.',
     structure: {
-      kind: 'shell_anomaly', shape: 'archive', style: 'archive_cube', outerRadiusFrac: 0.56, shellThicknessVoxels: 1.8, coreRadiusFrac: 0.24,
+      kind: 'shell_anomaly', shapeSize: 61, shape: 'archive', style: 'archive_cube', outerRadiusFrac: 0.56, shellThicknessVoxels: 1.8, coreRadiusFrac: 0.24,
       shellLayers: region('경계면', 'bureaucratic_paperwork', 'chronon_lattice'), coreLayers: region('중심 봉인', 'primordial_singularity'),
     },
   },
@@ -2836,7 +2852,7 @@ export function getBodiesForTier(tier: CosmicTier): CelestialBodyTemplate[] {
 
 /** 현재 면허 등급으로 수주 가능한 템플릿 */
 export function getAvailableBodies(licenseLevel: number): CelestialBodyTemplate[] {
-  return CELESTIAL_BODIES.filter((b) => b.unlockLicenseLevel <= licenseLevel);
+  return CELESTIAL_BODIES.filter(b => b.unlockLicenseLevel <= licenseLevel && (b.tier >= 6) === (licenseLevel >= 11));
 }
 
 /** 면허 등급으로 열려 있는 최고 우주 등급 */

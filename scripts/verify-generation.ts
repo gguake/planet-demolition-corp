@@ -1,3 +1,4 @@
+import { COSMIC_REFERENCE } from '../src/data/cosmicReference.ts';
 import {
   CELESTIAL_BODIES,
   FEATURE_BY_ID,
@@ -93,6 +94,13 @@ for (const base of CELESTIAL_BODIES) {
         counts[zone]++;
       }
       assert(counts.every((count, z) => count === meta.zoneInitial[z]), label + ' zone totals');
+    } else if (base.tier >= 6) {
+      assert(grid.sparse && grid.capacity <= 700_000, base.id + ' slots ' + grid.capacity);
+      assert(grid.flags.filter(f => f & FLAG_EXPOSED).length <= 56000, base.id + ' exposure');
+      assert(meta.navAnchors.length === 24 && new Set(meta.navAnchors).size === 24, base.id + ' anchors');
+      const goal = [27000,35000,44000,54000,68000][base.tier - 6];
+      assert(grid.activeCount > 24300 && Math.abs(grid.activeCount / goal - 1) <= .1, base.id + ' occupancy ' + grid.activeCount);
+      if (seed === 0) assert(JSON.stringify(meta.compositionByMaterial) === JSON.stringify(COSMIC_REFERENCE[base.id]), base.id + ' reference');
     } else assert(!grid.sparse, base.id);
     let n = 0,
       hp = 0,
@@ -116,10 +124,10 @@ for (const base of CELESTIAL_BODIES) {
     }
     if (s.kind === 'galaxy' && !horizon) fail(template.id, seed, 'buried event horizon');
     if (s.kind !== 'single' && s.kind !== 'star_system') {
-      const plan = buildBlueprint(s.shape, template.gridSize, seed),
+      const plan = buildBlueprint(s.shape, s.shapeSize, seed, undefined, template.latticeScale),
         at = new Map(Array.from(plan.cells, (c, k) => [c, k] as const));
       for (let i = 0; i < grid.material.length; i++) {
-        const k = at.get(i),
+        const k = at.get(grid.latticeKey(i)),
           m = grid.materialDef(i);
         if (
           (m && (k === undefined || !plan.mixes[plan.mix[k]].some((e) => e.material === m.id))) ||
@@ -132,7 +140,7 @@ for (const base of CELESTIAL_BODIES) {
       for (const b of plan.nodes)
         if (grid.isEmpty(grid.voxelAtWorld(b.center.x, b.center.y, b.center.z)))
           fail(template.id, seed, 'missing node', b.id);
-      if (referenceBlueprint(s.shape, template.gridSize) !== referenceBlueprint(s.shape, template.gridSize))
+      if (referenceBlueprint(s.shape, s.shapeSize, template.latticeScale) !== referenceBlueprint(s.shape, s.shapeSize, template.latticeScale))
         fail('uncached reference');
     }
   }

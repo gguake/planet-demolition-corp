@@ -142,6 +142,9 @@ const fromFrame = (f: Frame, x: number, h: number, z: number) => add(add(add(O, 
 type Style = [rgb: number, shrink?: number, glow?: number, coverage?: number];
 class Canvas {
   readonly N: number;
+  readonly M: number;
+  readonly K: number;
+  readonly half: number;
   readonly c: number;
   readonly salt: number;
   private cov: Float32Array;
@@ -156,21 +159,24 @@ class Canvas {
   glow(at: Vec3, radius: number, rgb: number, strength: number) {
     this.glows.push({ at, radius, rgb, strength });
   }
-  constructor(N: number, salt: number) {
+  constructor(N: number, salt: number, scale: number) {
+    this.K = scale;
+    this.M = latticeSize(N, scale);
+    this.half = (this.M - 1) / 2;
     this.N = N;
     this.c = (N - 1) / 2;
     this.salt = salt;
-    this.far = N > 63 ? new Map() : null;
-    const n = this.far ? 0 : N ** 3;
+    this.far = this.M > 63 ? new Map() : null;
+    const n = this.far ? 0 : this.M ** 3;
     this.cov = new Float32Array(n);
     this.mixOf = new Uint8Array(n);
     this.paint = new Uint32Array(n);
   }
   index(x: number, y: number, z: number) {
-    const i = Math.round(x + this.c),
-      j = Math.round(y + this.c),
-      k = Math.round(z + this.c),
-      N = this.N;
+    const i = Math.round(x * this.K + this.half),
+      j = Math.round(y * this.K + this.half),
+      k = Math.round(z * this.K + this.half),
+      N = this.M;
     return i < 0 || j < 0 || k < 0 || i >= N || j >= N || k >= N ? -1 : i + N * (j + N * k);
   }
   mat(...parts: Array<MaterialId | [MaterialId, number]>) {
@@ -200,15 +206,15 @@ class Canvas {
   }
   /** Lattice cells within r of center: p = world cell, q = offset, d = |q|. */
   each(center: Vec3, r: number, fn: (p: Vec3, q: Vec3, d: number) => void) {
-    const c = this.c,
-      lo = (v: number) => Math.max(-c, Math.ceil(v - r)),
-      hi = (v: number) => Math.min(c, Math.floor(v + r));
+    const c = this.half,
+      lo = (v: number) => Math.max(-c, Math.ceil((v - r) * this.K)),
+      hi = (v: number) => Math.min(c, Math.floor((v + r) * this.K));
     for (let z = lo(center.z); z <= hi(center.z); z++)
       for (let y = lo(center.y); y <= hi(center.y); y++)
         for (let x = lo(center.x); x <= hi(center.x); x++) {
-          const q = V(x - center.x, y - center.y, z - center.z),
+          const p = V(x / this.K, y / this.K, z / this.K), q = sub(p, center),
             d = len(q);
-          if (d <= r) fn(V(x, y, z), q, d);
+          if (d <= r) fn(p, q, d);
         }
   }
   /** Sweep a sphere of varying radius along a polyline. t = path position 0..1, u = off-axis depth 0..1. */
@@ -217,7 +223,7 @@ class Canvas {
     for (let s = 0; s + 1 < path.length; s++) {
       const a = path[s],
         d = sub(path[s + 1], a),
-        n = Math.max(1, Math.ceil(len(d) / 0.5));
+        n = Math.max(1, Math.ceil(len(d) * this.K / 0.5));
       for (let k = 0; k <= n; k++) {
         const t = (s + k / n) / (path.length - 1),
           r = radius(t),
@@ -229,7 +235,7 @@ class Canvas {
           if (!old || u < old[0]) best.set(i, [u, t, p]);
         });
         // sub-voxel strands still claim the nearest cell, so thin curves never break up
-        const c = snap(o),
+        const c = add(O, snap(add(O, o, this.K)), 1 / this.K),
           i = this.index(c.x, c.y, c.z);
         if (i >= 0 && !best.has(i)) best.set(i, [Math.min(1, len(sub(c, o)) / r), t, c]);
       }
@@ -240,12 +246,14 @@ class Canvas {
     }
   }
   bake(): Blueprint {
+    const nodes = this.nodes.map(n => ({ ...n, center: add(O, n.center, this.K), radius: n.radius * this.K }));
+    const glows = this.glows.map(g => ({ ...g, at: add(O, g.at, this.K), radius: g.radius * this.K }));
     if (this.far) {
       const all = [...this.far].sort((a, b) => a[0] - b[0]);
       return {
-        size: this.N, cells: Int32Array.from(all, (e) => e[0]), coverage: Float32Array.from(all, (e) => e[1][0]),
+        size: this.M, cells: Int32Array.from(all, (e) => e[0]), coverage: Float32Array.from(all, (e) => e[1][0]),
         mix: Uint8Array.from(all, (e) => e[1][1]), paint: Uint32Array.from(all, (e) => e[1][2]),
-        mixes: this.mixes, nodes: this.nodes, glows: this.glows,
+        mixes: this.mixes, nodes, glows,
       };
     }
     let n = 0;
@@ -262,7 +270,7 @@ class Canvas {
         mix[n] = this.mixOf[i];
         paint[n++] = this.paint[i];
       }
-    return { size: this.N, cells, coverage, mix, paint, mixes: this.mixes, nodes: this.nodes, glows: this.glows };
+    return { size: this.M, cells, coverage, mix, paint, mixes: this.mixes, nodes, glows };
   }
 }
 function bezier(a: Vec3, b: Vec3, c: Vec3, n = 14) {
@@ -1519,13 +1527,16 @@ const braneCollision: Build = (g) => {
   for (const s of [1, -1]) {
     const heights = new Float32Array(N * N);
     for (let z = -C; z <= C; z++) for (let x = -C; x <= C; x++) heights[x + C + N * (z + C)] = height(x, z, s);
-    for (let z = -g.c; z <= g.c; z++)
-      for (let x = -g.c; x <= g.c; x++) {
+    const extent = Math.floor(g.c * g.K), pad = Math.ceil(4 * g.K);
+    for (let iz = -extent; iz <= extent; iz++)
+      for (let ix = -extent; ix <= extent; ix++) {
+        const x = ix / g.K, z = iz / g.K;
         // The sheet normal is within 6° of world Y. Bound the crossing using its center height.
         const mid = inFrame(f, V(x, s * 10, z));
         const h0 = heights[Math.round(mid.x) + C + N * (Math.round(mid.z) + C)];
-        const centerY = Math.round(s * 10 + (h0 - mid.h) / f.n.y);
-        for (let j = centerY - 4; j <= centerY + 4; j++) {
+        const centerY = Math.round((s * 10 + (h0 - mid.h) / f.n.y) * g.K);
+        for (let jy = centerY - pad; jy <= centerY + pad; jy++) {
+          const j = jy / g.K;
           if (x * x + j * j + z * z > g.c * g.c) continue;
           const p = V(x, j, z),
             l = inFrame(f, p),
@@ -1573,6 +1584,8 @@ const braneCollision: Build = (g) => {
   }
 };
 const archive: Build = (g) => {
+  // Resolve decorative stripes against the nearest physical lattice plane.
+  const onPlane = (v: number, plane: number) => Math.round((v - plane) * g.K + 1e-8) === 0;
   const H = 17,
     I = 8,
     paper = g.mat('bureaucratic_paperwork'),
@@ -1582,7 +1595,7 @@ const archive: Build = (g) => {
   // central stamp: red seal head, gold grip, floating in the inner cube
   g.each(O, 7.6, (p) => {
     const r = Math.hypot(p.x, p.z);
-    if (p.y >= -4 && p.y <= -2 && r < 4.4) g.put(p, prim, p.y === -4 ? 0xff3838 : 0xd8262c, 0, 14);
+    if (p.y >= -4 && p.y <= -2 && r < 4.4) g.put(p, prim, onPlane(p.y, -4) ? 0xff3838 : 0xd8262c, 0, 14);
     else if (p.y > -2 && p.y < 4 && r < 1.7) g.put(p, prim, 0xffc65a, 0, 12);
     else if (p.y >= 4 && Math.hypot(r, p.y - 5) < 2.5) g.put(p, prim, 0xffe9a8, 0, 15);
   });
@@ -1610,7 +1623,7 @@ const archive: Build = (g) => {
     if (depth < 0 || depth > 2) return;
     if ([ax, ay, az].filter((v) => v >= H - 1).length >= 2) {
       // brass edge frame with lamps
-      const lamp = (p.x + p.y + p.z) % 6 === 0;
+      const lamp = onPlane((p.x + p.y + p.z) % 6, 0);
       return g.put(p, paper, depth ? 0x9c7434 : lamp ? 0xfff0b0 : 0xd2a048, 0, lamp ? 13 : 4);
     }
     const u = ay === m || az === m ? p.x : p.z,
@@ -1621,15 +1634,15 @@ const archive: Build = (g) => {
         (ay === m ? 1 : ax === m ? 2 : 3) *
         (p.x * (ax === m ? 1 : 0) + p.y * (ay === m ? 1 : 0) + p.z * (az === m ? 1 : 0) > 0 ? 1 : 7),
       id = hashInt(Math.floor((u + 44) / 8) * 71 + Math.floor((v + 44) / 8) * 977 + side * 13);
-    if (cu === 4 || cv === 4) {
+    if (onPlane(cu, 4) || onPlane(cv, 4)) {
       // concrete mullions, chronon rivets
-      const rivet = cu === 4 && cv === 4;
+      const rivet = onPlane(cu, 4) && onPlane(cv, 4);
       if (depth < 2) g.put(p, rivet ? lattice : paper, rivet ? 0x7cf4e8 : 0x6a5844, 0, rivet ? 13 : 0);
       return;
     }
-    if (id % 5 === 0 || Math.max(Math.abs(u), Math.abs(v)) < 4) return; // open shafts reveal the interior
-    if (depth === 2) return g.put(p, paper, id % 3 ? 0xffb84a : 0xffdf90, 0, 11); // lit corridor wall
-    if (depth === 1 && cv % 2)
+    if (id % 2 === 0 || Math.max(Math.abs(u), Math.abs(v)) < 4) return; // open shafts reveal the interior
+    if (onPlane(depth, 2)) return g.put(p, paper, id % 3 ? 0xffb84a : 0xffdf90, 0, 11); // lit corridor wall
+    if (depth > 0.7 && depth < 1.9 && id % 10 === 1)
       g.put(
         p,
         paper,
@@ -1779,9 +1792,12 @@ const BUILD: Record<CosmicShapeId, Build> = {
   pulsar_field: pulsarField,
   dyson_swarm: dysonSwarm,
 };
+export function latticeSize(size: number, scale = 1) {
+  return scale === 1 ? size : 2 * Math.round(size * scale / 2) + 1;
+}
 /** Seed 0 is the reference build used by estimateBody. */
-export function buildBlueprint(shape: CosmicShapeId, size: number, seed: number, layout?: BinaryLayout): Blueprint {
-  const g = new Canvas(size, hashInt(seed ^ 0x6d2b) & 0xfffff);
+export function buildBlueprint(shape: CosmicShapeId, size: number, seed: number, layout?: BinaryLayout, scale = 1): Blueprint {
+  const g = new Canvas(size, hashInt(seed ^ 0x6d2b) & 0xfffff, scale);
   BUILD[shape](g, mulberry32(seed ^ 0x5bd1e995), layout);
   return g.bake();
 }

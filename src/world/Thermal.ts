@@ -12,6 +12,7 @@ import { FLAG_FLASH, FLAG_FROZEN, FLAG_PHASE_MASK, phaseToFlag, VoxelGrid } from
 import type { Site } from './Site.ts';
 
 export interface AuraEmitter {
+  special?: boolean;
   pos: Vec3;
   radius: number;
   factor: number;
@@ -40,7 +41,7 @@ export function freezeGrid(
     const flash = !mat.requiresFreeze && grid.flashUntil[i] > time;
     if (flash) nextExpiry = Math.min(nextExpiry, grid.flashUntil[i]);
     else grid.flashUntil[i] = 0;
-    const effective = mat.requiresFreeze ? tempK : localTemp?.[i] ?? tempK;
+    const effective = mat.requiresFreeze ? thermal?.effectiveTemp(i) ?? tempK : localTemp?.[i] ?? tempK;
     const prevPhase = initial ? null : (wasFlash && !flash ? null : previous);
     const nextPhase = resolvePhase(mat, history?.get(i) ?? prevPhase, effective, flash);
     const wasGas = previous === 'gas', isGas = nextPhase === 'gas';
@@ -89,13 +90,14 @@ export class Thermal {
 
   effectiveTemp(index: number) {
     const g = this.site.grid;
-    return g.materialDef(index)?.requiresFreeze ? this.site.tempK : this.effectiveTempAtPos(g.worldOf(index));
+    return this.effectiveTempAtPos(g.worldOf(index), !!g.materialDef(index)?.requiresFreeze);
   }
 
-  effectiveTempAtPos(pos: Vec3) {
+  effectiveTempAtPos(pos: Vec3, special = false) {
     const global = this.site.tempK;
     let temp = global;
     for (const e of this.emitters) {
+      if (special && !e.special) continue;
       if (Math.hypot(pos.x - e.pos.x, pos.y - e.pos.y, pos.z - e.pos.z) <= e.radius)
         temp = Math.min(temp, getLocalAuraTemp(global, e.factor, e.floorTempK));
     }
@@ -115,6 +117,7 @@ export class Thermal {
   }
 
   trackLiquid(i: number) {
+    if (this.site.template.tier >= 6) return;
     this.site.damagedLiquids.add(i);
     this.lastMarkedHp.set(i, this.site.grid.hp[i]);
   }
@@ -149,6 +152,7 @@ export class Thermal {
       emitters.length === this.emitters.length &&
       emitters.every((e, i) => {
         const last = this.emitters[i];
+        if (last.special !== e.special) return false;
         return (
           e.radius === last.radius &&
           e.factor === last.factor && e.floorTempK === last.floorTempK &&
@@ -212,13 +216,14 @@ export class Thermal {
       s.bus.emit('credits:changed', { credits: s.account.credits, delta: recovered, reason: 'cool' });
     }
     if (s.tempK !== previous) s.bus.emit('temp:changed', { tempK: s.tempK });
+    const prior = this.emitters;
     if (emitters) this.setEmitters(emitters);
     this.untilPass -= dt;
     const crossed = this.protectedThresholds.some(fp =>
       (previous > fp && s.tempK <= fp) || (previous <= fp && s.tempK > fp) ||
       (previous <= fp * THAW_HYSTERESIS && s.tempK > fp * THAW_HYSTERESIS));
     if (crossed || this.untilPass <= 1e-9 || s.elapsedSec >= this.nextExpiry) {
-      this.freezePass();
+      if (prior === this.emitters) this.freezePass();
       if (this.untilPass <= 1e-9) this.untilPass = 0.2;
     }
     this.regenerate(dt);

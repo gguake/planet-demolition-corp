@@ -1,3 +1,4 @@
+import { COSMIC_REFERENCE } from './cosmicReference.ts';
 import { instantiateTemplate, systemPlan } from './instantiate.ts';
 /**
  * balance.ts — 전역 밸런스 상수, 온도 모델, 보상 공식, 물량 추정기
@@ -60,7 +61,7 @@ export const CMB_TEMP_K = 2.725;
 export const SPEED_BONUS_MULT = 1.2;
 
 /** 계약 사이(정산 화면 → 수주 게시판 → 이동 연출)에 쓰는 시간의 설계 가정(초) */
-export const BETWEEN_CONTRACT_SEC = 14;
+export const BETWEEN_CONTRACT_SEC = 30;
 
 /** 수주 게시판에 동시에 뜨는 계약 수 */
 export const CONTRACT_BOARD_SIZE = 3;
@@ -362,16 +363,11 @@ function meanSystem(template: CelestialBodyTemplate): BodyEstimate {
   return estimate;
 }
 
-function addBlueprint(acc: Map<MaterialId, number>, b: Blueprint) {
-  const totals = b.mixes.map(() => 0);
-  for (let i = 0; i < b.cells.length; i++) totals[b.mix[i]] += b.coverage[i];
-  b.mixes.forEach((m, i) => addMix(acc, m, totals[i]));
-}
 const references = new Map<string, Blueprint>();
-export function referenceBlueprint(shape: CosmicShapeId, size: number): Blueprint {
-  const key = shape + size;
+export function referenceBlueprint(shape: CosmicShapeId, size: number, scale = 1): Blueprint {
+  const key = [shape, size, scale].join(':');
   let b = references.get(key);
-  if (!b) references.set(key, b = buildBlueprint(shape, size, 0));
+  if (!b) references.set(key, b = buildBlueprint(shape, size, 0, undefined, scale));
   return b;
 }
 /**
@@ -431,9 +427,9 @@ export function estimateBody(template: CelestialBodyTemplate, seed?: number): Bo
   } else if (s.kind === 'star_system') {
     for (const [id,n] of systemPlan(s).counts) acc.set(id,n);
   } else if (seed === undefined) {
-    addBlueprint(acc, referenceBlueprint(s.shape, template.gridSize));
+    for (const [id, n] of Object.entries(COSMIC_REFERENCE[template.id])) acc.set(id as MaterialId, n);
   } else {
-    sampleBlueprint(buildBlueprint(s.shape, template.gridSize, seed), mulberry32(seed), (_, id) => {
+    sampleBlueprint(buildBlueprint(s.shape, s.shapeSize, seed, undefined, template.latticeScale), mulberry32(seed), (_, id) => {
       acc.set(id, (acc.get(id) ?? 0) + 1);
     });
   }

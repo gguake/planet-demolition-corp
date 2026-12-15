@@ -1,3 +1,4 @@
+import { acceptsGas } from '../world/damage.ts';
 import { isCoolingDevice } from '../entities/Device.ts';
 import { relocatable } from '../tools/ToolSystem.ts';
 import * as THREE from 'three';
@@ -124,7 +125,7 @@ export class Renderer {
     this.ray.setFromCamera(this.ndc.set(2 * x - 1, 1 - 2 * y), this.rig.camera);
     const tool = this.effects.selectedTool;
     const cooling = isCoolingDevice(tool) || tool === 'cryo_bomb';
-    const voxel = pickVoxel(this.site.grid, this.ray.ray.origin, this.ray.ray.direction, { includeUnfrozenGas: cooling });
+    const voxel = pickVoxel(this.site.grid, this.ray.ray.origin, this.ray.ray.direction, { includeUnfrozenGas: cooling || acceptsGas(this.site, tool) });
     const voxelDist = voxel ? this.ray.ray.origin.distanceTo(this.vec.copy(voxel.point)) : Infinity;
     let limit = voxelDist + 0.35;
     if (voxel?.isUnfrozenGas && relocatable(tool)) {

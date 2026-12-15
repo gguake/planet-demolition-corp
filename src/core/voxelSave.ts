@@ -1,3 +1,4 @@
+import { getVoxelMaxHp } from '../data/balance.ts';
 import type { Site } from '../world/Site.ts';
 import type { SavedSite } from './GameState.ts';
 
@@ -136,4 +137,40 @@ export function restoreCleared(site: Site, saved: SavedSite) {
   }
   const count = Math.floor(Math.max(0, Math.min(0.95, fraction)) * ranked.length);
   return { indices: ranked.slice(0, count).map((e) => e.i), migrate: true };
+}
+
+/** Indices are initial-active ordinals, stable across swap-removal of live slots. */
+export function packHp(site: Site) {
+  const g = site.grid;
+  const bytes = site.initialActive.map(i => {
+    const m = g.materialDef(i);
+    if (!m || g.material[i] !== site.initialMaterial[i]) return 0;
+    const hp = getVoxelMaxHp(m, g.phaseOf(i)!, site.hpScale);
+    return Math.max(1, Math.min(255, Math.ceil(255 * (g.hp[i] / hp) - 1e-12)));
+  });
+  let raw = '';
+  for (let i = 0; i < bytes.length; i += 8192) raw += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(raw);
+}
+export function unpackHp(site: Site, bits: string): [number, number][] {
+  const raw = atob(bits), g = site.grid;
+  if (raw.length !== site.initialActive.length) return [];
+  const damage: [number, number][] = [];
+  site.initialActive.forEach((i, k) => {
+    const v = raw.charCodeAt(k), mat = g.materialDef(i);
+    if (v > 0 && v < 255 && mat && g.material[i] === site.initialMaterial[i])
+      damage.push([i, v / 255 * getVoxelMaxHp(mat, g.phaseOf(i)!, site.hpScale)]);
+  });
+  return damage;
+}
+export function savedProgress(site: SavedSite, fallback: number) {
+  const cleared = site.cleared;
+  const count = Array.isArray(cleared) ? fallback : cleared.n;
+  let removed = 0;
+  if (Array.isArray(cleared)) removed = cleared.length;
+  else for (const byte of atob(cleared.bits)) {
+    for (let v = byte.charCodeAt(0); v; v &= v - 1) removed++;
+  }
+  const added = site.addedVoxelCount ?? site.added?.length ?? 0;
+  return Math.max(0, Math.min(1, (removed + added - (site.added?.length ?? 0)) / Math.max(1, count + added)));
 }

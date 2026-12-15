@@ -1,3 +1,4 @@
+import { effectiveLicenseLevel } from '../core/progression.ts';
 import { EventBus } from '../core/EventBus.ts';
 import { hashInt, mulberry32 } from '../core/rng.ts';
 import type { Vec3 } from '../core/rng.ts';
@@ -12,7 +13,7 @@ import {
   generateNoticeNumber,
   generateTargetName,
   getLicenseLevelDef,
-  getLicenseLevelForXp,
+
   instantiateTemplate, getMaterial,
   getVoxelMaxHp,
 } from '../data/index.ts';
@@ -23,7 +24,7 @@ import { Thermal } from './Thermal.ts';
 import { FLAG_FROZEN } from './VoxelGrid.ts';
 import type { VoxelGrid } from './VoxelGrid.ts';
 
-const protectedMaterials = MATERIALS.filter(m => m.requiresFreeze);
+
 
 export interface SiteAccount {
   credits: number;
@@ -58,6 +59,7 @@ export interface SiteBuffs {
 }
 
 export class Site {
+  zeroYield = new Set<number>();
   readonly modifiers: ContractModifierId[];
   readonly modEffects;
   readonly rng;
@@ -74,8 +76,8 @@ export class Site {
     return this.template.siteCostMult * this.modEffects.costMult * this.buffs.policyStats.consumableCostMult;
   }
   /** Particle, ring and device scale. A system is wide, but its worlds are T3-sized. */
-  get detailSize() { return this.template.structure.kind === 'star_system' ? 47 : this.grid.size; }
-  get detailRadius() { return this.template.structure.kind === 'star_system' ? 22 : this.radius; }
+  get detailSize() { return this.grid.sparse ? 47 : this.grid.size; }
+  get detailRadius() { return this.grid.sparse ? 22 : this.radius; }
   get targetSec() { return this.template.targetClearSec + this.bonusTargetSec; }
   readonly template: CelestialBodyTemplate;
   readonly seed: number;
@@ -171,7 +173,7 @@ export class Site {
     this.thermal = new Thermal(this);
   }
   private get licenseDamageMult() {
-    return getLicenseLevelDef(getLicenseLevelForXp(this.account.licenseXp)).globalDamageMult;
+    return getLicenseLevelDef(effectiveLicenseLevel(this.account)).globalDamageMult;
   }
   private get baseDamageMult() {
     return this.licenseDamageMult * this.buffs.policyStats.damageMult * this.buffs.prestigeStats.damageMult * this.buffs.achievementBuffs.damageMult;
@@ -239,29 +241,15 @@ export class Site {
     if (!deferFreeze) this.thermal.freezePass();
     return true;
   }
+  brittleAt: (index: number) => number = () => 0;
   freezeGuidance() {
-    const galaxy = this.template.structure.kind === 'galaxy';
-    if (!galaxy && this.template.tier < 7) return null;
-    const atInspection = this.progress() >= COMPLETION_THRESHOLD;
-    const possible = protectedMaterials.reduce((n, m) =>
-      this.tempK > m.freezingPointK! ? n + this.grid.countMaterial(m.id) : n, 0);
-    if (!possible || (!atInspection && possible < this.grid.countNonEmpty())) return null;
-    if (galaxy && atInspection && !this.eventHorizonRemaining() && possible < this.grid.countNonEmpty()) return null;
-    let blocked = 0, ultra = false;
-    for (const i of this.grid.fluid.subarray(0, this.grid.fluidCount)) {
-      const m = this.grid.materialDef(i);
-      if (m?.requiresFreeze && !(this.grid.flags[i] & FLAG_FROZEN) && this.tempK > m.freezingPointK!) {
-        blocked++;
-        ultra ||= m.id !== 'event_horizon' && m.id !== 'dark_matter';
-      }
-    }
-    if (!blocked || (!atInspection && blocked < this.grid.countNonEmpty())) return null;
-    return ultra ? 'ultraCryoGuidance' : 'horizonGuidance';
+    return this.template.structure.kind === 'galaxy' && this.progress() >= COMPLETION_THRESHOLD &&
+      this.eventHorizonRemaining() ? 'horizonGuidanceCosmic' : null;
   }
   isComplete() {
     return (
       this.progress() >= COMPLETION_THRESHOLD &&
-      !(this.template.tier >= 7 && this.freezeGuidance()) &&
+
       (!GALAXY_REQUIRES_BLACK_HOLE || this.template.structure.kind !== 'galaxy' || !this.eventHorizonRemaining())
     );
   }
@@ -281,6 +269,11 @@ export class Site {
     const restored: [number, number][] = [];
     for (const [index, id, hp] of added)
       if (this.placeDynamicVoxel(index, id, true)) restored.push([index, hp]);
+    // A transmutation replaces a voxel in place. It does not increase the site size.
+    if (this.template.tier >= 6) {
+      this.destroyedVoxels = this.initialVoxelCount - this.grid.activeCount;
+      this.addedVoxels = 0;
+    }
     this.thermal.freezePass();
     this.restoreDamage([...restored, ...damaged]);
   }

@@ -1,3 +1,4 @@
+import { GATE_TOOLS, getTool } from '../data/index.ts';
 import {
   INTRO_NOTICE,
   ENDING_NOTICE,
@@ -71,4 +72,24 @@ export function promotion(game: Game, s: UiState) {
     button('통지 확인', () => game.confirmReceipt(), 'primary', 'modal-confirm'),
   );
   return n;
+}
+
+export function cosmicNotice(game: Game, refresh: () => void) {
+  if (game.state.pendingGrandfatherChoice) {
+    const root = sheet('장비 규격 전면 개편에 따른 경과 조치 안내', '행성철거공사 자산관리과', 'paper');
+    root.append(el('p', '', '개정된 장비 규격(rev 6)에 따라 폐지·상한 조정된 구형 개조 비용(' + formatCredits(game.state.migrationRefund) + ' Cr 및 소요 자원)을 100% 환급했습니다. 면허 11급 이상 경과 조치로 특1종 중장비 1종을 무상 선택해 즉시 운용하실 수 있습니다.'));
+    for (const id of GATE_TOOLS) {
+      const t = getTool(id);
+      root.append(button(t.nameKo, () => { if (game.chooseGrandfatherTool(id)) refresh(); }, 'primary'), el('p', '', t.descKo));
+    }
+    return root;
+  }
+  const root = sheet('구형 장비 일괄 불용처분 및 소액 천체 취급 중단 고시', '행성철거공사 자산관리과 · 영업기획팀 합동', 'paper');
+  for (const line of ["특1종 중장비 형식승인 완료 및 철거 면허 11급 승급을 축하드립니다.", "금일부로 행성·항성계 이하(1~5등급) 현장은 \"소액 천체 수의계약 취급 중단\" 대상에 편입되어 수주 게시판에서 제외됩니다.", "기존 행성급 구형 장비 13종은 내구연한 만료에 따라 본사 로비 전시관으로 일괄 불용처분되었습니다. 향후 은하권 이상의 현장에서는 특1종 중장비만 운용할 수 있습니다.", "단, 격리 수용소와 생체 잠재력 재평가 기록 및 본사 지원 설비는 그대로 승계됩니다. 신설 법인으로 분사할 경우 구형 장비 신품이 다시 지급됩니다."]) root.append(el('p', '', line));
+  root.append(button('고시 확인 (은하권 착공)', () => {
+    game.state.cosmicTransitionSeen = true;
+    game.save();
+    refresh();
+  }, 'primary'));
+  return root;
 }

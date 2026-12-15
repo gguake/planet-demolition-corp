@@ -1336,3 +1336,54 @@ export function resolveAlienComfortTemp(
     thermalExemptHeat: deployed && (ids.includes('entropy_eater') || ids.includes('thermovore')),
   };
 }
+
+export const BIO_REF_HP: Readonly<Record<number, number>> = {
+  6: 1.85e16, 7: 5.7e17, 8: 1.8e19, 9: 5.6e20, 10: 1.8e22,
+};
+export const EVOLVED = {
+  intelligent: { nameKo: "항성계 철거 하도급 문명", tag: 'pickaxe',
+    evolvedUtilityKo: "노드에 정착해 1.2초마다 반경 2칸을 채굴하며 30초마다 정착지가 늘어납니다 (최대 4곳)." },
+  entropy_eater: { nameKo: "배경복사 탐식체", tag: 'cooling',
+    evolvedUtilityKo: "현장 전역 온도를 초당 60 K씩 낮추며 8 mK까지 냉각합니다." },
+  predator: { nameKo: "은하 최상위 포식자", tag: 'bio',
+    evolvedUtilityKo: "야생 광역종을 사냥해 3마리마다 고가 결정을 남기고, 거대존재의 동의율을 초당 +2 올립니다." },
+  lithovore: { nameKo: "성간 암반 탐식체", tag: 'drill',
+    evolvedUtilityKo: "관통 30%로 반경 1.5칸을 파먹으며 부순 블록 매각가를 +25% 정련합니다 (배설물 없음)." },
+  breeder: { nameKo: "은하간 증식 군락", tag: 'pickaxe',
+    evolvedUtilityKo: "14초마다 분열해 최대 12체까지 불어나며, 동반 형질의 현장 효율을 머릿수로 증폭합니다." },
+  boomer: { nameKo: "초신성 전구체", tag: 'bomb',
+    evolvedUtilityKo: "18초마다 반경 6칸을 강타 폭발하며 자폭으로 소멸하지 않습니다." },
+  thermovore: { nameKo: "항성 외피 용해자", tag: 'cooling',
+    evolvedUtilityKo: "얼지 않은 플라스마의 미동결 감쇠를 무시하고 수입 배율 80%로 직접 회수합니다." },
+  metallic_gleaner: { nameKo: "중원소 감정 군체", tag: 'pickaxe',
+    evolvedUtilityKo: "반경 10칸 이내 파괴 블록의 매각가를 체당 +15% (합계 최대 +60%) 인상합니다." },
+  frost_mite: { nameKo: "보이드 서리 군체", tag: 'cooling',
+    evolvedUtilityKo: "반경 7칸에 국소 동결 지대를 형성하고 취성 피해를 +10%p 높입니다." },
+  sonic_burrower: { nameKo: "중력파 천공충", tag: 'drill',
+    evolvedUtilityKo: "4초마다 반경 5칸에 중력파 충격을 가해 거대존재를 0.6초간 기절시킵니다." },
+  void_leech: { nameKo: "진공 에너지 거머리", tag: 'drill',
+    evolvedUtilityKo: "암흑 물질·특이 재질을 관통 45%로 집중 공략하며 특수 자원 회수량을 +12% 늘립니다." },
+  quantum_slime: { nameKo: "중첩 상태 군체", tag: 'bomb',
+    evolvedUtilityKo: "주변에서 파괴된 블록의 8%를 중복 정산하며 두 좌표에 동시에 존재합니다." },
+  chrono_turtle: { nameKo: "세계선 거북", tag: 'pickaxe',
+    evolvedUtilityKo: "반경 10칸 내 설치 장비 속도를 ×1.3 가속하고 목표 시간을 초당 +0.05초 연장합니다." },
+  bureaucrat_crab: { nameKo: "은하 연방 감리관", tag: 'bio',
+    evolvedUtilityKo: "면허 경험치 +4%, 계약 보상 +3% 가산 및 불리한 현장 특약 벌칙을 25% 경감합니다." },
+} as const satisfies Record<AlienTraitId, { nameKo: string; tag: string; evolvedUtilityKo: string }>;
+
+export const EVOLVED_PAIRS = [
+  { a: 'lithovore', b: 'boomer', nameKo: "행성핵 파쇄 포식 결합", effectKo: "암반을 씹은 횟수에 비례해 폭발 반경이 최대 +3칸 확장됩니다." },
+  { a: 'predator', b: 'breeder', nameKo: "포식 분열 연쇄 결합", effectKo: "사냥에 성공하는 즉시 체세포 분열을 1회 추가 실행합니다." },
+  { a: 'entropy_eater', b: 'frost_mite', nameKo: "절대영도 국소 압류 결합", effectKo: "국소 동결 오라가 암흑 물질·사건의 지평선 등 동결 필수 재질에도 적용됩니다." },
+  { a: 'chrono_turtle', b: 'intelligent', nameKo: "시간축 하도급 단축 결합", effectKo: "하도급 문명의 신규 정착 주기가 30초에서 18초로 단축됩니다." },
+  { a: 'quantum_slime', b: 'metallic_gleaner', nameKo: "이중 장부 감정 결합", effectKo: "중첩 정산으로 추가 지급되는 블록에도 중원소 매각가 보너스가 그대로 적용됩니다." },
+  { a: 'void_leech', b: 'sonic_burrower', nameKo: "공명 진공 착취 결합", effectKo: "중력파 충격 범위 안의 특이 재질에 장갑 관통 +15%p가 가산됩니다." },
+ ] as const;
+export function evolvedPair(a: AlienTraitId, b: AlienTraitId | null) {
+  return EVOLVED_PAIRS.find(p => p.a === a && p.b === b || p.b === a && p.a === b);
+}
+export function evolvedName(a: AlienTraitId, b: AlienTraitId | null) {
+  return evolvedPair(a, b)?.nameKo ?? EVOLVED[a].nameKo + (b ? ' · ' + EVOLVED[b].nameKo : '');
+}
+export const BIO_TOO_SMALL = '체급 미달 · 은하급 현장에서는 육안 식별이 불가능합니다. 광역 적응 허가를 먼저 신청하십시오.';
+export const BIO_TOO_BIG = '체급 초과 · 행성급 현장 면적보다 개체가 큽니다.';

@@ -1,3 +1,4 @@
+import { COSMIC_COSTS, buildTagSynergies } from './cosmicTools.ts';
 /**
  * upgrades.ts — 업그레이드 가격표, 전역 업그레이드, 면허 승급 특전
  *
@@ -43,9 +44,12 @@ export interface UpgradeCostCurve {
   baseCredits: number;
   creditGrowth: number;
   resource?: ResourceCostCurve;
+  cosmic?: { fromLevel: number; creditMult: number; unlockLicenseLevel: number };
 }
 
 export const UPGRADE_COSTS: Readonly<Record<string, UpgradeCostCurve>> = {
+  ...COSMIC_COSTS,
+  beam_genome: { baseCredits: 6000, creditGrowth: 1.42, resource: { category: 'civilization', fromLevel: 4, base: 3, growth: 1.12 } },
   seismic_power: { baseCredits: 4200, creditGrowth: 1.82, resource: { category: 'metal', fromLevel: 1, base: 12, growth: 1.32 } },
   seismic_aoe_radius: { baseCredits: 8400, creditGrowth: 3.5, resource: { category: 'metal', fromLevel: 1, base: 16, growth: 1.35 } },
   seismic_pulse_interval_sec: { baseCredits: 12600, creditGrowth: 3.3, resource: { category: 'metal', fromLevel: 1, base: 20, growth: 1.32 } },
@@ -58,23 +62,6 @@ export const UPGRADE_COSTS: Readonly<Record<string, UpgradeCostCurve>> = {
   nanite_credit_share_pct: { baseCredits: 1520000, creditGrowth: 2.6, resource: { category: 'civilization', fromLevel: 1, base: 24, growth: 1.35 } },
   nanite_max_units: { baseCredits: 1900000, creditGrowth: 3.3, resource: { category: 'civilization', fromLevel: 1, base: 28, growth: 1.45 } },
   nanite_cost_mult: { baseCredits: 2280000, creditGrowth: 2.5, resource: { category: 'civilization', fromLevel: 1, base: 32, growth: 1.32 } },
-  entropy_cooling_kps: { baseCredits: 12000000, creditGrowth: 1.85, resource: { category: 'ice', fromLevel: 1, base: 12, growth: 1.32 } },
-  entropy_aura_radius: { baseCredits: 24000000, creditGrowth: 2.5, resource: { category: 'ice', fromLevel: 1, base: 16, growth: 1.35 } },
-  entropy_aura_temp_factor: { baseCredits: 36000000, creditGrowth: 2.4, resource: { category: 'ice', fromLevel: 1, base: 20, growth: 1.4 } },
-  entropy_floor_temp_k: { baseCredits: 48000000, creditGrowth: 2.4, resource: { category: 'ice', fromLevel: 1, base: 24, growth: 1.4 } },
-  entropy_max_units: { baseCredits: 60000000, creditGrowth: 3.2, resource: { category: 'ice', fromLevel: 1, base: 28, growth: 1.45 } },
-  entropy_cost_mult: { baseCredits: 72000000, creditGrowth: 2.4, resource: { category: 'ice', fromLevel: 1, base: 32, growth: 1.4 } },
-  dimensional_power: { baseCredits: 85000000, creditGrowth: 1.82, resource: { category: 'exotic', fromLevel: 1, base: 12, growth: 1.32 } },
-  dimensional_slice_thickness: { baseCredits: 170000000, creditGrowth: 3.2, resource: { category: 'exotic', fromLevel: 1, base: 16, growth: 1.45 } },
-  dimensional_armor_pierce_pct: { baseCredits: 255000000, creditGrowth: 2.5, resource: { category: 'exotic', fromLevel: 1, base: 20, growth: 1.35 } },
-  dimensional_cooldown_sec: { baseCredits: 340000000, creditGrowth: 2.45, resource: { category: 'exotic', fromLevel: 1, base: 24, growth: 1.32 } },
-  dimensional_yield_mult: { baseCredits: 425000000, creditGrowth: 2.4, resource: { category: 'exotic', fromLevel: 1, base: 28, growth: 1.4 } },
-  reality_power: { baseCredits: 320000000, creditGrowth: 1.82, resource: { category: 'exotic', fromLevel: 1, base: 12, growth: 1.32 } },
-  reality_aoe_radius: { baseCredits: 640000000, creditGrowth: 2.65, resource: { category: 'exotic', fromLevel: 1, base: 16, growth: 1.35 } },
-  reality_ticks_per_sec: { baseCredits: 960000000, creditGrowth: 2.65, resource: { category: 'exotic', fromLevel: 1, base: 20, growth: 1.35 } },
-  reality_armor_pierce_pct: { baseCredits: 1280000000, creditGrowth: 2.55, resource: { category: 'exotic', fromLevel: 1, base: 24, growth: 1.35 } },
-  reality_cost_per_tick: { baseCredits: 1600000000, creditGrowth: 2.5, resource: { category: 'exotic', fromLevel: 1, base: 28, growth: 1.32 } },
-  reality_yield_mult: { baseCredits: 1920000000, creditGrowth: 2.4, resource: { category: 'exotic', fromLevel: 1, base: 32, growth: 1.4 } },
   cryo_helium: { baseCredits: 12000, creditGrowth: 1, resource: { category: 'ice', fromLevel: 0, base: 20, growth: 1 } },
   // ── 곡괭이 ──
   pickaxe_power: {
@@ -199,49 +186,49 @@ export const UPGRADE_COSTS: Readonly<Record<string, UpgradeCostCurve>> = {
 
   // ── 궤도 레이저 ──
   laser_power: {
-    baseCredits: 9000,
-    creditGrowth: 1.58,
+    baseCredits: 120000,
+    creditGrowth: 1.62,
     resource: { category: 'volatile', fromLevel: 3, base: 25, growth: 1.1 },
   },
   laser_pierce: {
-    baseCredits: 20000,
-    creditGrowth: 3.0,
+    baseCredits: 200000,
+    creditGrowth: 2.6,
     resource: { category: 'silicate', fromLevel: 1, base: 60, growth: 1.35 },
   },
   laser_width: {
-    baseCredits: 150000,
-    creditGrowth: 5.2,
+    baseCredits: 400000,
+    creditGrowth: 3.6,
     resource: { category: 'volatile', fromLevel: 0, base: 120, growth: 1.7 },
   },
-  laser_efficiency: { baseCredits: 15000, creditGrowth: 2.7 },
+  laser_efficiency: { baseCredits: 150000, creditGrowth: 2.5 },
 
   // ── 중력 파쇄기 ──
   crusher_power: {
-    baseCredits: 60000,
-    creditGrowth: 1.55,
+    baseCredits: 9000,
+    creditGrowth: 1.62,
     resource: { category: 'plasma', fromLevel: 3, base: 40, growth: 1.1 },
   },
   crusher_radius: {
-    baseCredits: 200000,
-    creditGrowth: 3.4,
+    baseCredits: 30000,
+    creditGrowth: 3.2,
     resource: { category: 'plasma', fromLevel: 1, base: 80, growth: 1.35 },
   },
-  crusher_cooldown: { baseCredits: 150000, creditGrowth: 2.85 },
+  crusher_cooldown: { baseCredits: 22000, creditGrowth: 2.7 },
   crusher_pierce: {
-    baseCredits: 250000,
-    creditGrowth: 3.1,
+    baseCredits: 35000,
+    creditGrowth: 2.9,
     resource: { category: 'plasma', fromLevel: 1, base: 120, growth: 1.35 },
   },
 
   // ── 다이슨 사이펀 ──
   dyson_rate: {
-    baseCredits: 80000,
+    baseCredits: 50000,
     creditGrowth: 2.2,
     resource: { category: 'ice', fromLevel: 2, base: 80, growth: 1.25 },
   },
   dyson_capacity: {
-    baseCredits: 600000,
-    creditGrowth: 10.0,
+    baseCredits: 400000,
+    creditGrowth: 8,
     resource: { category: 'plasma', fromLevel: 0, base: 150, growth: 1.9 },
   },
   // 필수 관문이므로 자원을 요구하지 않고, 면허 11급 승급 축하금(1,200만)으로 넉넉히 살 수 있게 한다.
@@ -320,7 +307,7 @@ export const GLOBAL_UPGRADES: readonly GlobalUpgradeDef[] = [
     maxLevel: 16,
     unlockLicenseLevel: 1,
     effects: [{ stat: 'resourceYieldMult', mode: 'add', perLevel: 0.15 }],
-    cost: {
+    cost: { cosmic: { fromLevel: 8, creditMult: 150, unlockLicenseLevel: 11 },
       baseCredits: 150,
       creditGrowth: 4.5,
       resource: { category: 'silicate', fromLevel: 0, base: 30, growth: 1.5 },
@@ -337,7 +324,7 @@ export const GLOBAL_UPGRADES: readonly GlobalUpgradeDef[] = [
     maxLevel: 24,
     unlockLicenseLevel: 1,
     effects: [{ stat: 'voxelCreditMult', mode: 'add', perLevel: 0.1 }],
-    cost: {
+    cost: { cosmic: { fromLevel: 12, creditMult: 150, unlockLicenseLevel: 11 },
       baseCredits: 100,
       creditGrowth: 3.4,
       resource: { category: 'silicate', fromLevel: 1, base: 40, growth: 1.3 },
@@ -354,7 +341,7 @@ export const GLOBAL_UPGRADES: readonly GlobalUpgradeDef[] = [
     maxLevel: 12,
     unlockLicenseLevel: 3,
     effects: [{ stat: 'bayCapacity', mode: 'add', perLevel: 3 }],
-    cost: {
+    cost: { cosmic: { fromLevel: 7, creditMult: 150, unlockLicenseLevel: 11 },
       baseCredits: 2000,
       creditGrowth: 4,
       resource: { category: 'ice', fromLevel: 0, base: 30, growth: 1.5 },
@@ -374,7 +361,7 @@ export const GLOBAL_UPGRADES: readonly GlobalUpgradeDef[] = [
       { stat: 'contractRewardMult', mode: 'add', perLevel: 0.08 },
       { stat: 'consumableCostMult', mode: 'mul', perLevel: 0.97 },
     ],
-    cost: { baseCredits: 500, creditGrowth: 3.6 },
+    cost: { cosmic: { fromLevel: 10, creditMult: 150, unlockLicenseLevel: 11 }, baseCredits: 500, creditGrowth: 3.6 },
   },
 ] as const;
 
@@ -447,7 +434,7 @@ export const LICENSE_LEVELS: readonly LicenseLevelDef[] = [
     unlocksTier: 3,
     promotionBonusCredits: 12000,
     globalDamageMult: 1.22,
-    perkKo: '거대 행성 수주 자격. 궤도 채굴 레이저 위성 1기 배정.',
+    perkKo: '거대 행성 수주 자격. 중력 파쇄기 운용 자격.',
   },
   {
     level: 6,
@@ -456,7 +443,7 @@ export const LICENSE_LEVELS: readonly LicenseLevelDef[] = [
     unlocksTier: null,
     promotionBonusCredits: 40000,
     globalDamageMult: 1.28,
-    perkKo: '팀장 수당 지급 개시. 전 장비 피해 누적 +28%.',
+    perkKo: '다이슨 냉각 사이펀 설치 인가. 전 장비 피해 누적 +28%.',
   },
   {
     level: 7,
@@ -465,7 +452,7 @@ export const LICENSE_LEVELS: readonly LicenseLevelDef[] = [
     unlocksTier: 4,
     promotionBonusCredits: 150000,
     globalDamageMult: 1.35,
-    perkKo: '단일 항성계 수주 자격. 다이슨 냉각 사이펀 설치 인가.',
+    perkKo: '단일 항성계 수주 자격. 궤도 채굴 레이저 위성 1기 배정.',
   },
   {
     level: 8,
@@ -474,7 +461,7 @@ export const LICENSE_LEVELS: readonly LicenseLevelDef[] = [
     unlocksTier: null,
     promotionBonusCredits: 400000,
     globalDamageMult: 1.42,
-    perkKo: '나노봇 군집과 중력 파쇄기 운용 자격. 청색 초거성 수주 가능.',
+    perkKo: '나노봇 군집 운용 및 호킹 동결 인가. 청색 초거성 수주 가능.',
   },
   {
     level: 9,
@@ -499,57 +486,57 @@ export const LICENSE_LEVELS: readonly LicenseLevelDef[] = [
     xpRequired: 36300,
     rank: 'president',
     unlocksTier: 6,
-    promotionBonusCredits: 12000000,
+    promotionBonusCredits: 4500000000,
     globalDamageMult: 1.7,
-    perkKo: '은하 철거 자격. 호킹 동결 인가 신청 가능.',
+    perkKo: '은하 철거 자격. 특1종 중장비 운용 개시.',
   },
   {
     level: 12,
     xpRequired: 44800,
     rank: 'president',
     unlocksTier: null,
-    promotionBonusCredits: 0,
+    promotionBonusCredits: 4500000000,
     globalDamageMult: 1.8,
     perkKo: '초공간 도로공사 사장 취임. 더 철거할 것이 남아 있다면 그것은 사장님의 결재 사항이다.',
   },
   {
     level: 13, xpRequired: 60900, rank: 'chairman', unlocksTier: 7,
-    promotionBonusCredits: 30000000, globalDamageMult: 1.9,
-    perkKo: '은하단 철거권 및 엔트로피 역전기 설치 인가. 은하 사이 가스도 과세 대상에 포함.',
+    promotionBonusCredits: 36000000000, globalDamageMult: 1.9,
+    perkKo: '은하단 철거권. 은하 사이 가스도 과세 대상에 포함.',
   },
   {
     level: 14, xpRequired: 77000, rank: 'chairman', unlocksTier: null,
-    promotionBonusCredits: 60000000, globalDamageMult: 2,
+    promotionBonusCredits: 36000000000, globalDamageMult: 2,
     perkKo: '충돌 은하단 정리 권한 배정. 추돌 사고 과실 판정은 철거 뒤로 미룬다.',
   },
   {
     level: 15, xpRequired: 98000, rank: 'architect', unlocksTier: 8,
-    promotionBonusCredits: 90000000, globalDamageMult: 2.1,
-    perkKo: '우주 필라멘트 수주 자격 및 차원 절단기 사용 인가.',
+    promotionBonusCredits: 300000000000, globalDamageMult: 2.1,
+    perkKo: '우주 필라멘트 수주 자격.',
   },
   {
     level: 16, xpRequired: 118300, rank: 'architect', unlocksTier: null,
-    promotionBonusCredits: 120000000, globalDamageMult: 2.2,
+    promotionBonusCredits: 300000000000, globalDamageMult: 2.2,
     perkKo: '초거대 공동 외벽을 독립 필지로 수주 가능. 빈 공간의 공실 서류는 생략한다.',
   },
   {
     level: 17, xpRequired: 148400, rank: 'architect', unlocksTier: 9,
-    promotionBonusCredits: 150000000, globalDamageMult: 2.3,
+    promotionBonusCredits: 2250000000000, globalDamageMult: 2.3,
     perkKo: '시공간 이상체 수주 자격 및 경계면 개방 허가. 안팎 구분은 현장 재량.',
   },
   {
     level: 18, xpRequired: 177800, rank: 'architect', unlocksTier: null,
-    promotionBonusCredits: 180000000, globalDamageMult: 2.4,
+    promotionBonusCredits: 2250000000000, globalDamageMult: 2.4,
     perkKo: '우주끈 매듭 봉인 해제 권한 배정. 초기 우주 하자 보수 청구는 기각됨.',
   },
   {
     level: 19, xpRequired: 221200, rank: 'multiverse_ceo', unlocksTier: 10,
-    promotionBonusCredits: 210000000, globalDamageMult: 2.5,
-    perkKo: '다중우주 수주권 및 현실 분쇄기 배정. 평행 본사의 항의 공문은 자동 반려.',
+    promotionBonusCredits: 18000000000000, globalDamageMult: 2.5,
+    perkKo: '다중우주 수주권. 평행 본사의 항의 공문은 자동 반려.',
   },
   {
     level: 20, xpRequired: 325000, rank: 'multiverse_ceo', unlocksTier: null,
-    promotionBonusCredits: 240000000, globalDamageMult: 2.6,
+    promotionBonusCredits: 18000000000000, globalDamageMult: 2.6,
     perkKo: '기록 우주 폐기 및 최종 결재권 위임. 이제 남은 서류는 전부 귀하의 서명란으로 온다.',
   },
 ] as const;
@@ -645,6 +632,7 @@ function applyLevel(base: number, mode: 'add' | 'mul', perLevel: number, level: 
 
 /** 크레딧을 보기 좋은 유효숫자 2자리로 반올림 (1,234 → 1,200) */
 function round2(n: number): number {
+  if (!Number.isFinite(n) || n >= 1e307) return 1e307;
   if (n < 100) return Math.round(n);
   const mag = Math.pow(10, Math.floor(Math.log10(n)) - 1);
   return Math.round(n / mag) * mag;
@@ -659,14 +647,17 @@ export interface UpgradeCost {
 export function getUpgradeCost(id: string, currentLevel: number): UpgradeCost | null {
   const entry = UPGRADE_BY_ID[id];
   if (!entry) throw new Error(`[upgrades] 알 수 없는 업그레이드: ${id}`);
-  if (currentLevel >= entry.maxLevel) return null;
-  const c = entry.cost;
-  const credits = round2(c.baseCredits * Math.pow(c.creditGrowth, currentLevel));
+  if (currentLevel >= Math.min(9999, entry.maxLevel)) return null;
+  return curveCost(entry.cost, currentLevel);
+}
+export function curveCost(c: UpgradeCostCurve, currentLevel: number): UpgradeCost {
+  const factor = c.cosmic && currentLevel >= c.cosmic.fromLevel ? c.cosmic.creditMult : 1;
+  const credits = round2(c.baseCredits * Math.pow(c.creditGrowth, currentLevel) * factor);
   let resource: UpgradeCost['resource'] = null;
   if (c.resource && currentLevel >= c.resource.fromLevel) {
     resource = {
       category: c.resource.category,
-      amount: Math.ceil(c.resource.base * Math.pow(c.resource.growth, currentLevel - c.resource.fromLevel)),
+      amount: Math.min(1e307, Math.ceil(c.resource.base * Math.pow(c.resource.growth, currentLevel - c.resource.fromLevel))),
     };
   }
   return { credits, resource };
@@ -681,6 +672,7 @@ export function getUpgradeCost(id: string, currentLevel: number): UpgradeCost | 
  * - mode 'inherit_carry': 대상 장비가 원본 장비의 현재 `carryVoxels` 스탯을 그대로 물려받는다.
  */
 export interface ToolSynergyDef {
+  cap?: number;
   sourceTool: ToolId;
   sourceUpgradeId: string;
   targetTool: ToolId;
@@ -691,35 +683,44 @@ export interface ToolSynergyDef {
 }
 
 export const TOOL_SYNERGIES: readonly ToolSynergyDef[] = [
+  ...buildTagSynergies(),
+  { sourceTool: 'pickaxe', sourceUpgradeId: 'pickaxe_carry', targetTool: 'nanite_swarm', stat: 'aoeRadius', mode: 'add', perLevel: .05, labelKo: '공용 규격 부품 연동' },
+  { sourceTool: 'drill', sourceUpgradeId: 'drill_power', targetTool: 'orbital_laser', stat: 'power', mode: 'mul_pct', perLevel: .008, labelKo: '공용 규격 부품 연동' },
+  { sourceTool: 'drill', sourceUpgradeId: 'drill_depth', targetTool: 'orbital_laser', stat: 'pierceDepth', mode: 'add', perLevel: .4, labelKo: '공용 규격 부품 연동' },
+  { sourceTool: 'seismic_thumper', sourceUpgradeId: 'seismic_aoe_radius', targetTool: 'orbital_laser', stat: 'beamRadius', mode: 'add', perLevel: .08, labelKo: '공용 규격 부품 연동' },
+  { sourceTool: 'seismic_thumper', sourceUpgradeId: 'seismic_cost_mult', targetTool: 'orbital_laser', stat: 'costMult', mode: 'mul_factor', perLevel: .985, labelKo: '공용 규격 부품 연동' },
+  { sourceTool: 'bomb', sourceUpgradeId: 'bomb_chain', targetTool: 'singularity_crusher', stat: 'armorPiercePct', mode: 'add', perLevel: .004, labelKo: '공용 규격 부품 연동' },
+  { sourceTool: 'singularity_crusher', sourceUpgradeId: 'crusher_power', targetTool: 'hyperspace_bypass', stat: 'power', mode: 'mul_pct', perLevel: .015, labelKo: '공용 규격 부품 연동' },
+  { sourceTool: 'singularity_crusher', sourceUpgradeId: 'crusher_cooldown', targetTool: 'hyperspace_bypass', stat: 'cooldownSec', mode: 'mul_factor', perLevel: .985, labelKo: '공용 규격 부품 연동' },
+  { sourceTool: 'singularity_crusher', sourceUpgradeId: 'crusher_pierce', targetTool: 'hyperspace_bypass', stat: 'yieldMult', mode: 'add', perLevel: .008, labelKo: '공용 규격 부품 연동' },
+  { sourceTool: 'cryo_tower', sourceUpgradeId: 'cryo_rate', targetTool: 'dyson_cooler', stat: 'coolingKps', mode: 'mul_pct', perLevel: .02, labelKo: '공용 규격 부품 연동' },
+  { sourceTool: 'cryo_tower', sourceUpgradeId: 'cryo_range', targetTool: 'dyson_cooler', stat: 'auraRadius', mode: 'add', perLevel: .15, labelKo: '공용 규격 부품 연동' },
+  { sourceTool: 'cryo_tower', sourceUpgradeId: 'cryo_discount', targetTool: 'dyson_cooler', stat: 'costMult', mode: 'mul_factor', perLevel: .985, labelKo: '공용 규격 부품 연동' },
+  { sourceTool: 'cryo_tower', sourceUpgradeId: 'cryo_rate', targetTool: 'cryo_bomb', stat: 'freezeDurationSec', mode: 'add', perLevel: .5, labelKo: '공용 규격 부품 연동' },
   // 곡괭이 → 외계인 노예 로봇 (위력·관통 직접 계승 + 타격 간격·이동 속도 부분 승계)
   { sourceTool: 'pickaxe', sourceUpgradeId: 'pickaxe_power', targetTool: 'slave_robot', stat: 'powerMult', mode: 'inherit_power', perLevel: 1, labelKo: '곡괭이 날 재연마 연동' },
   { sourceTool: 'pickaxe', sourceUpgradeId: 'pickaxe_carry', targetTool: 'slave_robot', stat: 'carryVoxels', mode: 'inherit_carry', perLevel: 1, labelKo: '곡괭이 관성 전달 연동' },
   { sourceTool: 'pickaxe', sourceUpgradeId: 'pickaxe_speed', targetTool: 'slave_robot', stat: 'swingIntervalSec', mode: 'mul_factor', perLevel: 0.997, labelKo: '곡괭이 손목 보호대 연동' },
   { sourceTool: 'pickaxe', sourceUpgradeId: 'pickaxe_speed', targetTool: 'slave_robot', stat: 'moveSpeed', mode: 'add', perLevel: 0.04, labelKo: '곡괭이 손목 보호대 연동' },
   // 노예 로봇 → 나노봇 군집 (위력·작동 주기·선별 수당·설치비 부분 승계)
-  { sourceTool: 'slave_robot', sourceUpgradeId: 'robot_overclock', targetTool: 'nanite_swarm', stat: 'power', mode: 'mul_pct', perLevel: 0.006, labelKo: '로봇 동기 부여 회로 연동' },
-  { sourceTool: 'slave_robot', sourceUpgradeId: 'robot_swing', targetTool: 'nanite_swarm', stat: 'pulseIntervalSec', mode: 'mul_factor', perLevel: 0.996, labelKo: '로봇 관절 윤활유 연동' },
+  { sourceTool: 'slave_robot', sourceUpgradeId: 'robot_overclock', targetTool: 'nanite_swarm', stat: 'power', mode: 'mul_pct', perLevel: 0.02, labelKo: '로봇 동기 부여 회로 연동' },
+  { sourceTool: 'slave_robot', sourceUpgradeId: 'robot_swing', targetTool: 'nanite_swarm', stat: 'pulseIntervalSec', mode: 'mul_factor', perLevel: 0.99, labelKo: '로봇 관절 윤활유 연동' },
   { sourceTool: 'slave_robot', sourceUpgradeId: 'robot_move', targetTool: 'nanite_swarm', stat: 'creditSharePct', mode: 'add', perLevel: 0.005, labelKo: '로봇 무한궤도 교체 연동' },
   { sourceTool: 'slave_robot', sourceUpgradeId: 'robot_discount', targetTool: 'nanite_swarm', stat: 'costMult', mode: 'mul_factor', perLevel: 0.985, labelKo: '로봇 파견 수수료 인하 연동' },
-  // 드릴 → 지진파 타격기 · 차원 절단기 (궤도 레이저 제외, 위력·반경·기절·두께·회수·주기/대기 승계)
-  { sourceTool: 'drill', sourceUpgradeId: 'drill_power', targetTool: 'seismic_thumper', stat: 'power', mode: 'mul_pct', perLevel: 0.0025, labelKo: '드릴 초경 비트 연동' },
-  { sourceTool: 'drill', sourceUpgradeId: 'drill_radius', targetTool: 'seismic_thumper', stat: 'aoeRadius', mode: 'add', perLevel: 0.01, labelKo: '드릴 광폭 헤드 연동' },
+  // 드릴 → 지진파 타격기 · 궤도 채굴 레이저 (위력·반경·깊이·기절·주기/요금 승계)
+  { sourceTool: 'drill', sourceUpgradeId: 'drill_power', targetTool: 'seismic_thumper', stat: 'power', mode: 'mul_pct', perLevel: 0.008, labelKo: '드릴 초경 비트 연동' },
+  { sourceTool: 'drill', sourceUpgradeId: 'drill_radius', targetTool: 'seismic_thumper', stat: 'aoeRadius', mode: 'add', perLevel: 0.06, labelKo: '드릴 광폭 헤드 연동' },
   { sourceTool: 'drill', sourceUpgradeId: 'drill_depth', targetTool: 'seismic_thumper', stat: 'stunSec', mode: 'add', perLevel: 0.05, labelKo: '드릴 연장 로드 연동' },
-  { sourceTool: 'drill', sourceUpgradeId: 'drill_cooldown', targetTool: 'seismic_thumper', stat: 'pulseIntervalSec', mode: 'mul_factor', perLevel: 0.999, labelKo: '드릴 고회전 모터 연동' },
-  { sourceTool: 'drill', sourceUpgradeId: 'drill_power', targetTool: 'dimensional_slicer', stat: 'power', mode: 'mul_pct', perLevel: 0.0025, labelKo: '드릴 초경 비트 연동' },
-  { sourceTool: 'drill', sourceUpgradeId: 'drill_depth', targetTool: 'dimensional_slicer', stat: 'sliceThickness', mode: 'add', perLevel: 0.03, labelKo: '드릴 연장 로드 연동' },
-  { sourceTool: 'drill', sourceUpgradeId: 'drill_depth', targetTool: 'dimensional_slicer', stat: 'yieldMult', mode: 'add', perLevel: 0.0015, labelKo: '드릴 연장 로드 연동' },
-  { sourceTool: 'drill', sourceUpgradeId: 'drill_cooldown', targetTool: 'dimensional_slicer', stat: 'cooldownSec', mode: 'mul_factor', perLevel: 0.997, labelKo: '드릴 고회전 모터 연동' },
+  { sourceTool: 'drill', sourceUpgradeId: 'drill_cooldown', targetTool: 'seismic_thumper', stat: 'pulseIntervalSec', mode: 'mul_factor', perLevel: 0.992, labelKo: '드릴 고회전 모터 연동' },
   // 산업용 폭탄 → 극저온 폭탄 · 중력 파쇄기 · 초공간 우회도로 (위력·반경·동결·연쇄·사용료 승계)
   { sourceTool: 'bomb', sourceUpgradeId: 'bomb_power', targetTool: 'cryo_bomb', stat: 'power', mode: 'mul_pct', perLevel: 0.0025, labelKo: '폭탄 고성능 장약 연동' },
   { sourceTool: 'bomb', sourceUpgradeId: 'bomb_radius', targetTool: 'cryo_bomb', stat: 'aoeRadius', mode: 'add', perLevel: 0.015, labelKo: '폭탄 성형 작약 연동' },
   { sourceTool: 'bomb', sourceUpgradeId: 'bomb_max_armed', targetTool: 'cryo_bomb', stat: 'freezeDurationSec', mode: 'add', perLevel: 1, labelKo: '폭탄 다연발 기폭기 연동' },
   { sourceTool: 'bomb', sourceUpgradeId: 'bomb_chain', targetTool: 'cryo_bomb', stat: 'chainBonusPct', mode: 'add', perLevel: 0.01, labelKo: '폭탄 유폭 배선 연동' },
   { sourceTool: 'bomb', sourceUpgradeId: 'bomb_discount', targetTool: 'cryo_bomb', stat: 'costMult', mode: 'mul_factor', perLevel: 0.985, labelKo: '폭탄 대량 구매 연동' },
-  { sourceTool: 'bomb', sourceUpgradeId: 'bomb_power', targetTool: 'singularity_crusher', stat: 'power', mode: 'mul_pct', perLevel: 0.0025, labelKo: '폭탄 고성능 장약 연동' },
-  { sourceTool: 'bomb', sourceUpgradeId: 'bomb_radius', targetTool: 'singularity_crusher', stat: 'aoeRadius', mode: 'add', perLevel: 0.015, labelKo: '폭탄 성형 작약 연동' },
+  { sourceTool: 'bomb', sourceUpgradeId: 'bomb_power', targetTool: 'singularity_crusher', stat: 'power', mode: 'mul_pct', perLevel: 0.008, labelKo: '폭탄 고성능 장약 연동' },
+  { sourceTool: 'bomb', sourceUpgradeId: 'bomb_radius', targetTool: 'singularity_crusher', stat: 'aoeRadius', mode: 'add', perLevel: 0.06, labelKo: '폭탄 성형 작약 연동' },
   { sourceTool: 'bomb', sourceUpgradeId: 'bomb_discount', targetTool: 'singularity_crusher', stat: 'costMult', mode: 'mul_factor', perLevel: 0.985, labelKo: '폭탄 대량 구매 연동' },
-  { sourceTool: 'bomb', sourceUpgradeId: 'bomb_power', targetTool: 'hyperspace_bypass', stat: 'power', mode: 'mul_pct', perLevel: 0.0025, labelKo: '폭탄 고성능 장약 연동' },
   { sourceTool: 'bomb', sourceUpgradeId: 'bomb_discount', targetTool: 'hyperspace_bypass', stat: 'costMult', mode: 'mul_factor', perLevel: 0.985, labelKo: '폭탄 대량 구매 연동' },
 ] as const;
 
@@ -794,7 +795,7 @@ export function getToolSynergiesFor(
     const sourceTool = TOOL_BY_ID[def.sourceTool];
     const sourceNameKo = sourceTool.nameKo;
     const upgradeNameKo = sourceTool.upgrades.find((u) => u.id === def.sourceUpgradeId)?.nameKo ?? def.labelKo;
-    const sourceLevel = levelOf(levels, def.sourceUpgradeId);
+    const sourceLevel = Math.min(def.cap ?? Infinity, levelOf(levels, def.sourceUpgradeId));
     const meta = SYNERGY_STAT_KO[def.stat];
     const label = synergyStatLabel(def);
     const active = def.mode === 'inherit_power' || def.mode === 'inherit_carry' || sourceLevel > 0;
@@ -829,22 +830,50 @@ export function getToolSynergiesFor(
 }
 
 /** 장비의 현재 수치. 그 장비에 없는 스탯이면 undefined */
+const statLinks = new Map<ToolId, Map<ToolStatKey, ToolSynergyDef[]>>();
+for (const def of TOOL_SYNERGIES) {
+  if (def.mode === 'inherit_power' || def.mode === 'inherit_carry') continue;
+  const links = statLinks.get(def.targetTool) ?? new Map<ToolStatKey, ToolSynergyDef[]>();
+  statLinks.set(def.targetTool, links);
+  const group = links.get(def.stat) ?? [];
+  group.push(def);
+  links.set(def.stat, group);
+}
 export function getToolStat(toolId: ToolId, stat: ToolStatKey, levels: UpgradeLevels): number | undefined {
   const tool = TOOL_BY_ID[toolId];
   const base = tool.baseStats[stat];
   if (base === undefined) return undefined;
   let value = base;
   for (const up of tool.upgrades) {
-    if (up.stat === stat) value = applyLevel(value, up.mode, up.perLevel, levelOf(levels, up.id));
+    if (up.stat !== stat || up.id === 'beam_genome') continue;
+    const lv = levelOf(levels, up.id);
+    const early = Math.min(lv, up.late ? up.late.fromLevel - 1 : lv);
+    value = applyLevel(value, up.mode, up.perLevel, early);
+    if (up.late) value = applyLevel(value, up.mode, up.late.perLevel, lv - early);
   }
-  for (const syn of TOOL_SYNERGIES) {
-    if (syn.targetTool !== toolId || syn.stat !== stat || syn.mode === 'inherit_power' || syn.mode === 'inherit_carry')
-      continue;
-    const lv = levelOf(levels, syn.sourceUpgradeId);
+  if (stat === 'efficiencyMult') {
+    if (toolId === 'cosmic_menagerie') return getToolStat('abduction_beam', stat, levels);
+    value *= 1 + .06 * levelOf(levels, 'beam_genome');
+  }
+  if (toolId === 'nova_lance' && stat === 'depth') value += 4 * levelOf(levels, 'lance_reach');
+  if (toolId === 'quasar_rig' && stat === 'advance') value += levelOf(levels, 'rig_reach');
+  if (toolId === 'cosmic_menagerie' && stat === 'tetherRange') value += levelOf(levels, 'beam_radius');
+  let additive = 0;
+  for (const syn of statLinks.get(toolId)?.get(stat) ?? []) {
+    const lv = Math.min(syn.cap ?? Infinity, levelOf(levels, syn.sourceUpgradeId));
     if (lv <= 0) continue;
-    if (syn.mode === 'mul_pct') value *= 1 + syn.perLevel * lv;
+    if (tool.era === 'cosmic' && syn.mode === 'mul_pct') additive += syn.perLevel * lv;
+    else if (syn.mode === 'mul_pct') value *= 1 + syn.perLevel * lv;
     else if (syn.mode === 'mul_factor') value *= Math.pow(syn.perLevel, lv);
     else value += syn.perLevel * lv;
+  }
+  if (tool.era === 'cosmic') {
+    value *= 1 + (stat === 'tetherPower' ? Math.min(.25, additive) : additive);
+    if (stat === 'tetherPower') value *= 1 + .04 * levelOf(levels, 'beam_cooldown');
+    if (stat === 'armorPiercePct') value = Math.min(.18, value);
+    if (stat === 'aftershockPct') value = Math.min(1.2, value);
+    if (stat === 'swingsPerSec') value = Math.min(base / .45, value);
+    if (stat === 'pulseIntervalSec' || stat === 'chargeSec') value = Math.max(base * .45, value);
   }
   if (stat === 'yieldMult') value = Math.min(1, value);
   return value;

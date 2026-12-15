@@ -90,6 +90,8 @@ function crackTint(m: MaterialDef, phase: MaterialState): number {
 
 export class VoxelMesh {
   readonly group = new THREE.Group();
+  private box = new THREE.BoxGeometry(1, 1, 1);
+  private crackBox = new THREE.BoxGeometry(1.018, 1.018, 1.018);
   private geometry = new RoundedBoxGeometry(1, 1, 1, 1, 0.055);
   private crackGeometry = new RoundedBoxGeometry(1.018, 1.018, 1.018, 1, 0.056);
   private textures = createVoxelTextures();
@@ -131,13 +133,15 @@ export class VoxelMesh {
   private glowSlot = new Int32Array();
 
   constructor() {
-    const normals = this.geometry.getAttribute('normal');
+    for (const geometry of [this.geometry, this.box]) {
+    const normals = geometry.getAttribute('normal');
     const colors: number[] = [];
     for (let i = 0; i < normals.count; i++) {
       const shade = 0.86 + 0.10 * normals.getY(i) + 0.04 * normals.getZ(i);
       colors.push(shade, shade, shade);
     }
-    this.geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    }
 
     const b = this.textures.bundles;
     const rockMat = new THREE.MeshStandardMaterial({
@@ -319,12 +323,12 @@ export class VoxelMesh {
     this.crackStage = new Int8Array(capacity).fill(-1);
 
     for (const material of this.materials) {
-      const mesh = this.makeBatch(this.geometry, material, 128);
+      const mesh = this.makeBatch(site.template.tier >= 6 ? this.box : this.geometry, material, 128);
       mesh.renderOrder = material.depthWrite ? -3 : -1;
       this.batches.push(mesh);
     }
     for (const material of this.crackMaterials) {
-      const mesh = this.makeBatch(this.crackGeometry, material, 32);
+      const mesh = this.makeBatch(site.template.tier >= 6 ? this.crackBox : this.crackGeometry, material, 32);
       mesh.visible = false;
       mesh.renderOrder = -2;
       this.crackMeshes.push(mesh);
@@ -471,6 +475,7 @@ export class VoxelMesh {
     const oldStage = this.crackStage[i];
     if (oldStage !== stage && oldStage >= 0) this.removeCrack(i);
     if (this.crackStage[i] < 0) {
+      if (this.site!.template.tier >= 6 && this.crackMeshes.reduce((n, m) => n + m.count, 0) >= 4000) return;
       const mesh = this.ensureSlot(this.crackMeshes, stage);
       this.crackStage[i] = stage;
       this.crackSlot[i] = mesh.count++;
@@ -651,6 +656,8 @@ export class VoxelMesh {
 
   dispose() {
     this.setSite(null);
+    this.box.dispose();
+    this.crackBox.dispose();
     this.geometry.dispose();
     this.crackGeometry.dispose();
     this.textures.dispose();

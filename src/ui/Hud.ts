@@ -1,3 +1,7 @@
+import { COSMIC_ENTITIES } from '../data/cosmicEntities.ts';
+import type { Game } from '../core/Game.ts';
+import type { Renderer } from '../render/Renderer.ts';
+
 import { setTooltip } from './Tooltip.ts';
 import {
   COSMIC_TIERS, LICENSE_LEVELS, CELESTIAL_BODY_BY_ID,
@@ -142,7 +146,7 @@ export function makeHud(logo: string, open: (name: string) => void) {
       setTooltip(badge, '달성한 공로 훈장의 포상 크레딧과 영구 버프가 결재 대기 중입니다.\n은하 도감 버튼을 눌러 일괄 수령하십시오.',
         '수령 대기 공로 훈장 ' + s.unclaimedAchievementsCount + '건');
       guidance.hidden = !site.freezeGuidance;
-      put(guidance, site.freezeGuidance === 'ultraCryoGuidance' ? UI_TEXT.ultraCryoGuidance : UI_TEXT.horizonGuidance);
+      put(guidance, UI_TEXT.horizonGuidanceCosmic);
       mute.setAttribute('aria-pressed', String(s.settings.sfxVolume === 0));
       const muteLabel = s.settings.sfxVolume ? '사내 음향 전체 음소거' : '사내 음향 다시 켜기';
       setTooltip(mute, s.settings.sfxVolume ? '효과음과 사내 방송 음량을 0으로 전환합니다. 현장 소음 민원 회피에 유용합니다.'
@@ -153,18 +157,20 @@ export function makeHud(logo: string, open: (name: string) => void) {
       const tier = COSMIC_TIERS[site.tier - 1];
       setTooltip(target, '분류 ' + template.spectralCode + ' · T' + site.tier + ' (' + tier.nameKo +
         ')\n모형 축척: ' + tier.voxelScaleKo + '\n고시 번호: ' + site.noticeNumber, site.targetName);
-      put(code, 'T' + site.tier + ' · ' + template.spectralCode);
+      put(code, site.tier >= 6 ? 'T' + site.tier + ' · ' + tier.voxelScaleShortKo : 'T' + site.tier + ' · ' + template.spectralCode);
       native.hidden = !site.nativeCount;
       if (site.native) setTooltip(native, '잔존 토착 개체: ' + site.nativeCount + '마리\n적정 온도: ' +
         formatTemp(site.native.acclMinK) + ' ~ ' + formatTemp(site.native.acclMaxK) +
         ' (이탈 시 열 스트레스)\n현재 상태: ' + site.native.thermalSummaryKo +
-        '\n※ 납치 광선(6)으로 회수해 다른 현장에 파견할 수 있습니다.', site.native.name);
+        (site.tier >= 6
+          ? '\n※ 광역 생태 검역 방주(8)로 견인해 다른 은하 현장에 파견할 수 있습니다.'
+          : '\n※ 납치 광선(6)으로 회수해 다른 현장에 파견할 수 있습니다.'), site.native.name);
       readout(progress, site.progress, (site.progress * 100).toFixed(1) + '%');
       completion.set(site.progress);
       completion.track.style.setProperty('--threshold', site.threshold * 100 + '%');
       lock.hidden = !site.eventHorizonRemaining;
       setTooltip(lock, '잔여 사건의 지평선: ' + site.eventHorizonRemaining +
-        '칸\n면허 11급에서 다이슨 냉각 사이펀의 「호킹 동결 인가」(0.005 K)를 개조해 동결해야 철거할 수 있습니다.\n클릭하면 다이슨 사이펀 개조 서류를 엽니다.',
+        '칸 · ' + UI_TEXT.horizonGuidanceCosmic,
         '중앙 블랙홀 미철거 (준공 반려)');
       readout(timer, site.elapsedSec, seconds(site.elapsedSec));
       setTooltip(timer, '준공 목표 시간: ' + seconds(site.targetSec) +
@@ -221,14 +227,93 @@ export function makeHud(logo: string, open: (name: string) => void) {
           node.dataset.names + (condense ? ' 액화·끓는점 (' : ' 동결점 (') + formatTemp(k) + ')');
       });
       readout(credits, s.credits, formatCredits(s.credits) + ' Cr');
-      readout(license, s.license.level, '면허 ' + s.license.level + '급 · ' + RANK_BY_ID[s.license.rank].titleKo);
+      const gateHeld = s.license.level === 10 && s.license.progress >= 1;
+      readout(
+        license,
+        s.license.level * 2 + (gateHeld ? 1 : 0),
+        '면허 ' + s.license.level + '급 · ' + RANK_BY_ID[s.license.rank].titleKo + (gateHeld ? ' (승급 보류)' : ''),
+      );
       xp.set(s.license.progress);
       const nextUnlock = LICENSE_LEVELS[s.license.level]?.perkKo;
       setTooltip(xp.track, '누적 진행: ' + s.license.current + ' / ' + s.license.needed + ' XP' +
+        (gateHeld ? '\n승급 심사 보류 · 자재과에서 특1종 중장비 1종 형식승인을 완료하십시오.' : '') +
         (nextUnlock ? '\n다음 등급 특전: ' + nextUnlock : '\n최고 면허 등급에 도달했습니다.'),
         '철거 면허 ' + s.license.level + '급 · ' + RANK_BY_ID[s.license.rank].titleKo);
       surge.hidden = !s.market.category;
       if (s.market.category) put(surge, CATEGORY_INFO[s.market.category].nameKo + ' ×1.5');
     },
   };
+}
+
+export function cosmicHud(game: Game, renderer: Renderer) {
+  const panel = el('aside','cosmic-status glass'), name = el('b'), numbers = el('span'),
+    alert = el('small'), arrow = el('span','cosmic-arrow','➤'), speech = el('small','cosmic-speech glass');
+  panel.append(name,numbers,alert);
+  const intro = el('div','cosmic-intro'), caption = el('b','',UI_TEXT.cosmicIntroCaption);
+  const skip = button(UI_TEXT.cosmicIntroSkip,finish,'minor');
+  intro.append(caption,skip);
+  intro.hidden = true;
+  let duration = 0, remaining = 0, end = 0;
+  const aim = renderer.rig;
+  function finish() {
+    if (remaining && game.site) aim.setView(24,68,end);
+    remaining = 0;
+    intro.hidden = true;
+  }
+  function begin() {
+    remaining = 0;
+    intro.hidden = true;
+    const site = game.site;
+    if (!site || site.template.tier < 6 || site.elapsedSec > 0) return;
+    const first = !game.state.zoomSeen;
+    game.state.zoomSeen = true;
+    if (game.state.settings.reducedMotion) return;
+    remaining = duration = first ? 2.2 : .8;
+    end = aim.camera.position.distanceTo(aim.target);
+    caption.textContent = site.template.tier === 6 ? UI_TEXT.cosmicIntroCaption :
+      '축척 변경 승인 · ' + COSMIC_TIERS[site.template.tier-1].voxelScaleShortKo;
+    intro.hidden = false;
+  }
+  function update(dt: number) {
+    if (remaining) {
+      if (game.state.settings.reducedMotion || remaining <= dt || !game.site) finish();
+      else {
+        remaining -= dt;
+        const u = 1 - remaining/duration, ease = u*u*(3-2*u);
+        const p = game.site.meta.navAnchors[0] ?? { x:0,y:0,z:0 };
+        aim.setView(24+12*(1-ease),68,end*(.13+.87*ease),
+          { x:p.x*(1-ease),y:p.y*(1-ease),z:p.z*(1-ease) });
+      }
+    }
+    const eco = game.entities?.ecology, a = eco?.wild;
+    panel.hidden = !a;
+    arrow.hidden = speech.hidden = true;
+    if (!eco) return;
+    if (a) {
+      const d = COSMIC_ENTITIES[a.species];
+      put(name,d.nameKo + (a.phase === 'exhausted' ? ' · 탈진' : a.stunnedUntil > eco.now ? ' · 기절' : ''));
+      put(numbers,'안정도 '+Math.ceil(a.stability)+' · 임의동행 동의율 '+Math.floor(a.consent)+'% · 기력 '+ '◆'.repeat(a.stamina)+'◇'.repeat(3-a.stamina));
+      alert.hidden = !(a.warningUntil || a.activeUntil || eco.halted && eco.halted.until > eco.now || a.consent >= 100);
+      if (!alert.hidden) put(alert,a.consent >= 100 ? '격리 구획 부족' :
+        (a.warningUntil ? '예고 '+(a.warningUntil-eco.now).toFixed(1)+'초 · ' : '방해 진행 중 · ')+d.wildDescKo);
+      const p = renderer.worldToScreen(a.pos);
+      if (!p.visible && eco.now < a.trailUntil) {
+        const x = p.x-innerWidth/2, y = p.y-innerHeight/2;
+        const f = Math.min(innerWidth*.42/Math.max(.01,Math.abs(x)),innerHeight*.28/Math.max(.01,Math.abs(y)));
+        arrow.style.transform = 'translate('+x*f+'px,'+y*f+'px) rotate('+Math.atan2(y,x)+'rad)';
+        arrow.hidden = false;
+      }
+    }
+    const actor = [a,...eco.allies].find(b => b && b.speakUntil > eco.now);
+    if (actor) {
+      const p = renderer.worldToScreen(actor.pos);
+      if (p.visible) {
+        speech.hidden = false;
+        speech.style.left = Math.min(innerWidth-140,Math.max(140,p.x))+'px';
+        speech.style.top = Math.max(110,p.y-36)+'px';
+        put(speech,COSMIC_ENTITIES[actor.species].speech[actor.line]);
+      }
+    }
+  }
+  return { panel,arrow,speech,intro,begin,update,get animating() { return remaining>0; } };
 }

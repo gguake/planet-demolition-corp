@@ -1,5 +1,5 @@
 import type {
-  AbductionMode,
+  DeviceKind, AbductionMode,
   BureaucraticEvent,
   LicenseLevelDef,
   MaterialCategory,
@@ -11,8 +11,9 @@ import type {
 
 import type { Vec3 } from './rng.ts';
 export type GamePhase = 'loading' | 'intro' | 'board' | 'site' | 'receipt' | 'ending';
-export type EntityKind = 'robot' | 'alien' | 'cryo_tower' | 'dyson_cooler' | 'bomb' | 'cryo_bomb' | 'seismic_thumper' | 'nanite_hive' | 'entropy_inverter';
+export type EntityKind = 'robot' | 'alien' | 'bomb' | 'cryo_bomb' | DeviceKind;
 export type CreditReason =
+  | 'consignment'
   | 'voxel'
   | 'contract'
   | 'promotion'
@@ -24,6 +25,7 @@ export type CreditReason =
   | 'debug' | 'cool' | 'leech' | 'policy' | 'fusion' | 'reroll' | 'achievement';
 
 export interface Receipt {
+  scaleVoxels?: number;
   templateId: string;
   targetName: string;
   noticeNumber: string;
@@ -44,8 +46,7 @@ export interface Receipt {
 export interface GameEvents {
   'seismic:pulse': { pos: Vec3; radius: number };
   'nanite:pulse': { pos: Vec3; radius: number };
-  'slicer:cut': { pos: Vec3; normal: Vec3; thickness: number };
-  'shredder:tick': { pos: Vec3; radius: number };
+  'cosmic:pulse': { toolId: ToolId; pos: Vec3; normal: Vec3; radius: number; depth?: number; stun?: number };
   'crit:hit': { index: number; toolId: ToolId };
   'policy:bought': { id: string };
   'achievement:unlocked': { id: string };
@@ -94,7 +95,7 @@ export interface GameEvents {
     chainDepth: number;
   };
   'temp:changed': { tempK: number };
-  'device:relocated': { id: number; kind: 'cryo_tower' | 'seismic_thumper'; pos: Vec3; up: Vec3; radius: number };
+  'device:relocated': { id: number; kind: DeviceKind; pos: Vec3; up: Vec3; radius: number };
   'entity:spawned': { id: number; kind: EntityKind };
   'entity:damaged': { id: number; kind: EntityKind; pos: Vec3; up: Vec3; hpRatio: number; colorHex: string };
   'entity:removed': {

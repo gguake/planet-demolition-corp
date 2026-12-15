@@ -769,7 +769,7 @@ export const MATERIALS: readonly MaterialDef[] = [
     freezingPointK: 48,
     frozenNameKo: '성단 결정괴',
     frozenColorHex: '#eaf6ff',
-    frozenDurability: 30,
+    frozenDurability: 16,
     durability: 8,
     densityGcm3: 1.0e-21,
     basePrice: 60,

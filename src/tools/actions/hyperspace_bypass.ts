@@ -16,7 +16,7 @@ export const hyperspace_bypass: Action = (ctx, p) => {
       cells.add(i);
       damage(i, power);
     });
-    hitCells(ctx, cells, power, {
+    hitCells(ctx, cells, power, { toolId: 'hyperspace_bypass',
       bypass: true,
       pick: p,
       corridorDir: dir,

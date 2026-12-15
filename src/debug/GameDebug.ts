@@ -105,6 +105,9 @@ export function installGameDebug(
         resources: state.resources,
         licenseLevel,
         licenseXp: state.licenseXp,
+        cosmicTools: [...state.cosmicTools],
+        cosmicProject: state.cosmicProject,
+        pendingGrandfatherChoice: state.pendingGrandfatherChoice,
         rank: getLicenseLevelDef(licenseLevel).rank,
         upgradeLevels: state.upgradeLevels,
         selectedTool: tools.selected,
@@ -130,7 +133,7 @@ export function installGameDebug(
                 unfrozenFluidVoxels,
                 eventHorizonRemaining: s.eventHorizonRemaining(),
                 entities: Object.fromEntries(
-                  (['robot', 'alien', 'cryo_tower', 'dyson_cooler', 'bomb', 'cryo_bomb', 'seismic_thumper', 'nanite_hive', 'entropy_inverter'] as const).map((k) => [
+                  (['robot', 'alien', 'cryo_tower', 'dyson_cooler', 'bomb', 'cryo_bomb', 'seismic_thumper', 'nanite_hive', 'heat_death_executor','von_neumann_union','quasar_rig','vacuum_collapse_post'] as const).map((k) => [
                     k,
                     entities.count(k),
                   ]),

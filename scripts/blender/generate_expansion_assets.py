@@ -157,65 +157,6 @@ def nanite_hive(t):
         t.block(x, y-.134, .922, .065, .014, .022, "frost", bevel=0)
 
 
-def entropy_inverter(t):
-    for z, r, h, col in [(.09,.46,.18,"ink"),(.203,.385,.085,"plum"),(.28,.30,.09,"violet")]:
-        disc(t, (0, 0, z), r, h, col, 8)
-    profile(t, (0,0,.29), [(0,.25,.24),(.20,.205,.20),(.97,.13,.14),(1.20,.16,.15)],
-            "ink", 6)
-    for s in (-1,1):
-        t.rod((s*.19,.035,.33),(s*.115,.035,1.50),.095,.16,"plum")
-    t.rod((0,-.202,.36),(0,-.126,1.48),.048,.041,"aqua")
-    for x, z, r in [(-.21,.78,.49),(.16,1.24,.405)]:
-        sign = 1 if x > 0 else -1
-        t.rod((0,.045,z-.24),(x+sign*r*.87,.045,z),.080,.095,"violet")
-        rim(t,(x,0,z),r,r-.092,.083,"aqua")
-        rim(t,(x,0,z+.046),r-.015,r-.062,.022,"frost")
-        for dx in (-r,r):
-            t.block(x+dx,0,z,.104,.12,.106,"plum",.16)
-    disc(t, (0,0,1.52), .225, .10, "violet", 8)
-    disc(t, (0,0,1.595), .145, .065, "ink", 8)
-    t.gem(0,0,1.765,.244,.225,.37,"frost")
-    for x in (-.115,.115):
-        t.gem(x,0,1.675,.105,.105,.215,"aqua",rot=(0,20 if x>0 else -20,0))
-
-
-def cog(t, x, y, z, radius, width, color, phase):
-    # Two vertices on the tip and two at the root of each broad gear tooth.
-    def ring(level, scale):
-        points = []
-        for i in range(24):
-            a = math.tau*i/24 + phase
-            r = radius*scale*(1 if i%4 in (1,2) else .76)
-            points.append((r*math.cos(a), r*math.sin(a), level))
-        return points
-    t.solid((x,y,z), [ring(-width/2, 1),ring(width/2-.014,1),
-                       ring(width/2,.91)], color, (0,90,0))
-
-
-def reality_shredder(t):
-    for s in (-1,1):
-        t.block(s*.835,0,.02,.24,1.22,.38,"ink",.22)
-        t.block(s*.842,0,.202,.27,1.23,.105,"gold",.20)
-        t.block(s*.847,0,-.183,.23,.91,.09,"plum",.22)
-        for y in (-.265,.265):
-            disc(t,(s*.967,y,.10),.107,.038,"brass",8,(0,90,0))
-        t.block(0,s*.535,-.075,1.58,.16,.22,"plum",.18)
-        t.block(0,s*.531,.046,1.53,.147,.064,"gold")
-        for x in (-.48,-.16,.16,.48):
-            t.block(x,s*.482,.126,.122,.126,.15,"cream",.13,rot=(-s*24,0,0))
-    for j, y in enumerate((-.234,.234)):
-        disc(t,(0,y,.065),.133,1.52,"ink",12,(0,90,0))
-        for i,x in enumerate((-.60,-.36,-.12,.12,.36,.60)):
-            cog(t,x + (.034 if j else -.034),y,.065,.209,.10,
-                "brass" if (i+j)%2 else "plum", (j+i%2)*math.pi/6)
-    t.block(0,0,.042,1.42,.070,.055,"spark")
-    t.block(0,0,.080,1.36,.028,.029,"amber")
-    # A docket in the rear jaw, with a header tab and two ruled lines.
-    t.block(.34,.465,.282,.33,.042,.365,"white",rot=(-15,0,-6))
-    t.block(.34,.426,.359,.214,.032,.039,"plum",rot=(-15,0,-6))
-    t.block(.305,.410,.299,.145,.032,.018,"brass",rot=(-15,0,-6),bevel=0)
-
-
 def alien_void_leech(t):
     # Overlapping, tapered body segments curl around to expose the far tail.
     for x,y,z,w,d,h,col,tilt in [
@@ -347,8 +288,6 @@ def alien_bureaucrat_crab(t):
 SPECS = [
     (seismic_thumper,1.78,(3.3,-7.2,3.0)),
     (nanite_hive,1.10,(3.4,-7.2,3.85)),
-    (entropy_inverter,2.05,(2.7,-7.2,3.35)),
-    (reality_shredder,2.40,(2.8,-6.7,5.4)),
     (alien_void_leech,.89,(5.5,-6.8,3.25)),
     (alien_quantum_slime,.91,(1.8,-7.2,2.85)),
     (alien_chrono_turtle,.94,(4.2,-6.3,5.4)),
@@ -428,7 +367,7 @@ def main():
     toys = []
     for builder, size, direction in SPECS:
         name = builder.__name__
-        floating = builder is reality_shredder
+        floating = False
         toy = Toy()
         builder(toy)
         if floating:

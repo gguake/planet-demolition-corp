@@ -54,6 +54,7 @@ export function receipt(data: Receipt | null, seal: string, done: () => void, mo
   }
   root.append(
     stamps,
+    ...(r.scaleVoxels ? [el('p', '', '규모 환산 비고: 이번 은하 현장 1건 = 구형 항성계 현장 × ' + r.scaleVoxels.toLocaleString('ko-KR') + '건 분량')] : []),
     el('p', 'receipt-quote', r.footerKo),
     button(data ? '다음 계약 게시판 열기' : '견본 닫기', done, 'primary', 'modal-confirm'),
   );

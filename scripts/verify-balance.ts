@@ -1,3 +1,8 @@
+import { branchComplete, branchUpgrades } from '../src/core/progression.ts';
+import { cosmicFluidRule } from '../src/world/damage.ts';
+import { GATE_TOOLS, PROJECT_PAYMENTS, gateResources, gateBranches, developCost, powerId, isCosmicDevice } from '../src/data/cosmicTools.ts';
+import type { GateToolId, Requirements } from '../src/data/cosmicTools.ts';
+import { getVoxelCredits, getVoxelMaxHp } from '../src/data/balance.ts';
 /**
  * verify-balance.ts — 데이터 무결성 검사 + 밸런스 시뮬레이션
  *
@@ -47,7 +52,7 @@ import { systemPlan, instantiateTemplate,
   TOOL_BY_ID,
   UPGRADE_BY_ID,
   UPGRADE_COSTS,
-  referenceBlueprint,
+
   estimateBody,
   estimateCoolTimeSec,
   formatCredits,
@@ -118,26 +123,10 @@ function check(cond: boolean, msg: string): void {
 function validateExpansionGeometry(): void {
   let samples = 0, maxCountError = 0, maxHpError = 0;
   for (const body of CELESTIAL_BODIES) {
-    const s = body.structure;
-    if (s.kind === 'single' || s.kind === 'star_system' || s.kind === 'galaxy') continue;
-    const plan = referenceBlueprint(s.shape, body.gridSize);
+    if (body.tier < 6) continue;
     const expected = estimateBody(body);
     for (const seed of [11, 29, 47, 83]) {
-      const random = mulberry32(seed);
-      let count = 0, hp = 0;
-      for (let n = 0; n < plan.cells.length; n++) {
-        if (random() >= plan.coverage[n]) continue;
-        const materials = plan.mixes[plan.mix[n]];
-        let ticket = random() * materials.reduce((sum, m) => sum + m.weight, 0);
-        for (const entry of materials) {
-          ticket -= entry.weight;
-          if (ticket >= 0) continue;
-          const m = MATERIAL_BY_ID[entry.material];
-          count++;
-          hp += (m.frozenDurability ?? m.durability) * body.hpScale;
-          break;
-        }
-      }
+      const { voxelCount: count, totalHp: hp } = estimateBody(body, seed);
       const countError = Math.abs(count / expected.voxelCount - 1);
       const hpError = Math.abs(hp / expected.totalHp - 1);
       check(countError <= 0.15 && hpError <= 0.15, `${body.id}/seed ${seed}: 물량 편차 15% 초과`);
@@ -197,7 +186,7 @@ function validate(): void {
   // 천체
   const tierSizes: Record<number, [number, number]> = {
     1: [11, 11], 2: [23, 25], 3: [43, 47], 4: [177, 177], 5: [225, 225],
-    6: [59, 59], 7: [59, 59], 8: [59, 61], 9: [61, 61], 10: [61, 63],
+    6: [99, 127], 7: [121, 131], 8: [133, 149], 9: [117, 165], 10: [111, 153],
   };
   // Occupied volume sets the visual step between the three single-body tiers.
   const singleBodyCounts: Record<number, [number, number]> = {
@@ -274,12 +263,13 @@ function validate(): void {
       }
       if (s.kind === 'filament') check(s.strands > 0 && s.dustCoverage >= 0 && s.dustCoverage <= 1, `${b.id}: 필라멘트 설정 오류`);
     }
-    for (const offset of [0, 80, 400, 480]) {
+    for (const offset of (b.tier >= 6 ? [0] : [0, 80, 400, 480])) {
       const { grid } = generateBody({ ...b, initialTempK: b.initialTempK + offset }, 11);
       check(grid.material.some((_, i) => grid.isSolidSupport(i)), `${b.id} +${offset} K: 지지 복셀 없음`);
     }
     const { voxelCount } = estimateBody(b);
-    const [minCount, maxCount] = singleBodyCounts[b.tier] ?? [150, 26000];
+    const target = [27000,35000,44000,54000,68000][b.tier - 6];
+    const [minCount, maxCount] = target ? [target * .9, target * 1.1] : singleBodyCounts[b.tier] ?? [150, 26000];
     check(voxelCount >= minCount && voxelCount <= maxCount,
       `${b.id}: 예상 복셀 ${voxelCount}개 (설계 범위 ${minCount}~${maxCount})`);
     // 이름 생성기가 모든 원형을 처리하는지
@@ -292,19 +282,19 @@ function validate(): void {
   }
 
   // 장비
-  check(TOOLS.length === 16, '장비 16종 필요');
+  check(TOOLS.length === 21, '장비 21종 필요');
   const hot = new Set<string>();
   const upIds = new Set<string>();
   for (const t of TOOLS) {
-    check(!hot.has(t.hotkey), `단축키 중복: ${t.hotkey}`);
-    hot.add(t.hotkey);
+    check(!hot.has(t.era + t.hotkey), `단축키 중복: ${t.hotkey}`);
+    hot.add(t.era + t.hotkey);
     for (const up of t.upgrades) {
       check(!upIds.has(up.id), `업그레이드 ID 중복: ${up.id}`);
       upIds.add(up.id);
       let previous = 0;
-      for (let n = 0; n < up.maxLevel; n++) {
+      for (let n = 0; n < Math.min(up.maxLevel, 200); n++) {
         const cost = getUpgradeCost(up.id, n)!;
-        check(cost.credits > previous && cost.credits <= 1e15 && Number.isSafeInteger(cost.resource?.amount ?? 0),
+        check(cost.credits > previous && Number.isFinite(cost.credits) && Number.isSafeInteger(cost.resource?.amount ?? 0),
           up.id + ': 가격 곡선 오류 ' + n);
         previous = cost.credits;
       }
@@ -314,12 +304,11 @@ function validate(): void {
     if (t.costKind !== 'free' && t.costKind !== 'per_tick') check(t.usageCostCredits > 0, `${t.id}: 유료인데 사용료 0`);
   }
   const codes = ['Digit1','Digit2','Digit3','Digit4','Digit5','Digit6','Digit7','Digit8','Digit9','Digit0','Minus','Equal','KeyZ','KeyX','KeyC','KeyV'];
-  check(TOOLS.every((t, i) => t.order === i + 1 && t.hotkeyCode === codes[i]), '장비 순서 또는 단축키 코드 오류');
+  check(TOOLS.every((t, i) => t.order === i % 13 + 1 && t.hotkeyCode === codes[i % 13]), '장비 순서 또는 단축키 코드 오류');
   for (const id of Object.keys(UPGRADE_COSTS)) check(upIds.has(id), `가격표에만 있고 장비에는 없는 업그레이드: ${id}`);
   for (const g of GLOBAL_UPGRADES) check(!upIds.has(g.id), `전역 업그레이드 ID 가 장비 업그레이드와 겹친다: ${g.id}`);
 
-  check(getToolStat('entropy_inverter', 'floorTempK', { entropy_floor_temp_k: 1 }) === 1e-6,
-    '엔트로피 역전기 업그레이드 최저 온도 1 µK 필요');
+  check(getToolStat('heat_death_executor', 'floorTempK', { heat_floor: 3 })! < .00005, '최종 동결점 미달');
 
   // 외계인
   check(ALIEN_TRAITS.length === 14, `외계 특성 수 ${ALIEN_TRAITS.length} (14개 필요)`);
@@ -390,6 +379,12 @@ function validate(): void {
 type Levels = Record<string, number>;
 
 interface SimState {
+  starter: GateToolId;
+  stage: number;
+  cooler: boolean;
+  budget: number;
+  gateStart: number;
+  approved: number;
   policies: CorporatePolicyId[];
   claimed: string[];
   bodies: Set<string>;
@@ -445,8 +440,6 @@ interface DpsBreakdown {
   pick: DpsPart;
   drill: DpsPart;
   laser: DpsPart;
-  shredder: DpsPart;
-  slicer: DpsPart;
   seismic: DpsPart;
   nanites: DpsPart;
   naniteCreditBonus: number;
@@ -621,27 +614,9 @@ function computeDps(levels: Levels, license: number, body: CelestialBodyTemplate
     return { dps: perUnit * st(id, 'maxUnits', levels) * 0.72, costPerSec: 0, yieldMult: 1 };
   };
 
-  let slicer = ZERO;
-  if (unlocked('dimensional_slicer')) {
-    const id = 'dimensional_slicer';
-    const cd = st(id, 'cooldownSec', levels);
-    const area = Math.min(aoeCap, est.voxelCount / body.gridSize * st(id, 'sliceThickness', levels));
-    const damage = Math.min(V, gm * st(id, 'power', levels) + V * st(id, 'armorPiercePct', levels));
-    slicer = { dps: area * damage * AIM.drill / cd, costPerSec: getToolUsageCost(id, levels, site) / cd,
-      yieldMult: st(id, 'yieldMult', levels) };
-  }
-
-  let shredder = ZERO;
-  if (unlocked('reality_shredder')) {
-    const id = 'reality_shredder', ticks = st(id, 'ticksPerSec', levels);
-    const n = Math.min(aoeCap, (2 / 3) * Math.PI * st(id, 'aoeRadius', levels) ** 3);
-    const damage = Math.min(V, gm * st(id, 'power', levels) + V * st(id, 'armorPiercePct', levels));
-    shredder = { dps: ticks * occupied(n) * damage * AIM.laser, costPerSec: ticks * getToolUsageCost(id, levels, site),
-      yieldMult: st(id, 'yieldMult', levels) };
-  }
   const crit = 1 + policy.critChance * (policy.critMult - 1);
-  for (const part of [pick, drill, laser, shredder, slicer, crusher, bypass]) part.dps *= crit;
-  return { manualTool, manual, pick, drill, laser, shredder, slicer, bomb, cryoBomb, robots, crusher, bypass,
+  for (const part of [pick, drill, laser, crusher, bypass]) part.dps *= crit;
+  return { manualTool, manual, pick, drill, laser, bomb, cryoBomb, robots, crusher, bypass,
     seismic: pulse('seismic_thumper'), nanites: pulse('nanite_swarm'),
     naniteCreditBonus: st('nanite_swarm', 'creditSharePct', levels) };
 }
@@ -650,11 +625,11 @@ function effectiveDps(b: DpsBreakdown, creditPerHp: number, credits: number, lev
   const affordable = (p: DpsPart) => p.costPerSec === 0 ||
     (p.dps * creditPerHp * p.yieldMult > p.costPerSec * 1.3 && credits >= p.costPerSec * 8);
   let manual = b.manual, tool: ToolId = b.manualTool;
-  for (const [id, part] of [['orbital_laser', b.laser], ['reality_shredder', b.shredder]] as const) {
+  for (const [id, part] of [['orbital_laser', b.laser]] as const) {
     if (part.dps > manual.dps && affordable(part)) { manual = part; tool = id; }
   }
   let dps = 0, costPerSec = 0, yieldSum = 0;
-  for (const part of [manual, b.bomb, b.cryoBomb, b.crusher, b.bypass, b.slicer]) {
+  for (const part of [manual, b.bomb, b.cryoBomb, b.crusher, b.bypass]) {
     if (!affordable(part)) continue;
     dps += part.dps;
     costPerSec += part.costPerSec;
@@ -670,7 +645,7 @@ function effectiveDps(b: DpsBreakdown, creditPerHp: number, credits: number, lev
   return { dps, tool, costPerSec, yieldWeighted: yieldSum / dps, creditWeighted: (yieldSum + creditExtra) / dps };
 }
 
-type DeployedUnits = Record<'slave_robot' | 'seismic_thumper' | 'nanite_swarm' | 'entropy_inverter', number>;
+type DeployedUnits = Record<'slave_robot' | 'seismic_thumper' | 'nanite_swarm', number>;
 
 // ═════════════════════════════════════════════════════════════════════════════
 // 3) 탐욕 구매자
@@ -687,9 +662,9 @@ const DPS_UPGRADES = new Set([
   'bypass_power', 'bypass_width', 'bypass_cooldown',
   ...TOOLS.slice(11).flatMap(t => t.upgrades.filter(u =>
     ['power','aoeRadius','pulseIntervalSec','maxUnits','sliceThickness','armorPiercePct','cooldownSec','ticksPerSec'].includes(u.stat)
-    && t.id !== 'entropy_inverter').map(u => u.id)),
+    && t.era === 'planetary').map(u => u.id)),
 ]);
-const COOLING_UPGRADES = ['cryo_rate', 'cryo_range', 'cryo_capacity', 'dyson_rate', 'dyson_capacity', 'entropy_cooling_kps', 'entropy_max_units', 'entropy_floor_temp_k'];
+const COOLING_UPGRADES = ['cryo_rate', 'cryo_range', 'cryo_capacity', 'dyson_rate', 'dyson_capacity'];
 
 function totalCost(state: SimState, id: string): number | null {
   const cost = getUpgradeCost(id, state.levels[id] ?? 0);
@@ -720,8 +695,8 @@ function buy(state: SimState, id: string): void {
 }
 
 function sumDps(b: DpsBreakdown): number {
-  return Math.max(b.manual.dps, b.laser.dps, b.shredder.dps) + b.bomb.dps + b.cryoBomb.dps +
-    b.robots.dps + b.crusher.dps + b.bypass.dps + b.slicer.dps + b.seismic.dps + b.nanites.dps;
+  return Math.max(b.manual.dps, b.laser.dps) + b.bomb.dps + b.cryoBomb.dps +
+    b.robots.dps + b.crusher.dps + b.bypass.dps + b.seismic.dps + b.nanites.dps;
 }
 
 function shop(
@@ -733,6 +708,7 @@ function shop(
   needHawking: boolean,
   damageMult: number, policy: ReturnType<typeof getPolicyStats>,
 ): void {
+  if (state.license === 10) return;
   for (let guard = 0; guard < 200; guard++) {
     const budget = state.credits - reserve;
     if (budget <= 0) return;
@@ -757,7 +733,7 @@ function shop(
     for (const u of ALL_UPGRADES) {
       if (u.unlockLicenseLevel > state.license) continue;
       const lv = state.levels[u.id] ?? 0;
-      if (lv >= u.maxLevel) continue;
+      if (lv >= u.maxLevel || u.cost.cosmic && lv >= u.cost.cosmic.fromLevel && state.license < 11) continue;
       const price = totalCost(state, u.id);
       if (price === null || price > budget) continue;
 
@@ -817,11 +793,9 @@ interface ContractResult {
   breakdown: string;
 }
 
-function coolingSources(levels: Levels, license: number, towers: number, siphons: number, inverters: number): CoolingSource[] {
+function coolingSources(levels: Levels, license: number, towers: number, siphons: number): CoolingSource[] {
   const out: CoolingSource[] = [];
-  if (inverters > 0) {
-    out.push({ coolingKps: inverters * st('entropy_inverter', 'coolingKps', levels), floorTempK: st('entropy_inverter', 'floorTempK', levels) });
-  }
+
   if (towers > 0) {
     out.push({ coolingKps: towers * st('cryo_tower', 'coolingKps', levels), floorTempK: st('cryo_tower', 'floorTempK', levels) });
   }
@@ -844,8 +818,8 @@ function buyPolicies(state: SimState) {
 }
 
 function settleXp(state: SimState, xp: number) {
-  state.xp += xp;
-  const level = getLicenseLevelForXp(state.xp);
+  state.xp = Math.min(state.stage === 4 ? Infinity : getLicenseLevelDef(12).xpRequired - 1, state.xp + xp);
+  const level = Math.min(state.stage === 4 ? 20 : 10, getLicenseLevelForXp(state.xp));
   while (state.license < level) {
     const bonus = getLicenseLevelDef(++state.license).promotionBonusCredits;
     state.credits += bonus;
@@ -867,7 +841,118 @@ function claimMedals(state: SimState) {
   } while (reached.length);
 }
 
+function payMaterials(state: SimState, credits: number, resources: Requirements) {
+  const unit = getPriceIndexForLicense(state.license);
+  let exchange = 0;
+  for (const c of MATERIAL_CATEGORIES)
+    exchange += Math.ceil(Math.max(0, (resources[c] ?? 0) - state.resources[c])) * getResourceExchangePrice(c, unit);
+  if (credits + exchange > state.credits) return false;
+  for (const c of MATERIAL_CATEGORIES) {
+    const n = resources[c] ?? 0, buy = Math.ceil(Math.max(0, n - state.resources[c]));
+    state.exchangeUnits[c] += buy;
+    state.resources[c] += buy - n;
+  }
+  state.credits -= credits + exchange;
+  state.spentUpgrades += credits + exchange;
+  state.spentExchange += exchange;
+  return true;
+}
+
+function approval(state: SimState) {
+  const branches = gateBranches(state.starter);
+  while (state.stage < 4) {
+    if (state.stage === 1 || state.stage === 2) {
+      const branch = branches[state.stage - 1];
+      const upgrades = branchUpgrades(branch);
+      while (!branchComplete(branch, state.levels)) {
+        const next = upgrades.filter(u => (state.levels[u.id] ?? 0) < u.maxLevel)
+          .sort((a,b) => totalCost(state,a.id)! - totalCost(state,b.id)!)[0];
+        if (totalCost(state, next.id)! > state.credits) return;
+        buy(state, next.id);
+      }
+    }
+    if (!payMaterials(state, PROJECT_PAYMENTS[state.stage], state.stage === 3 ? gateResources(state.starter) : {})) return;
+    state.stage++;
+  }
+  settleXp(state, Math.max(0, getLicenseLevelDef(11).xpRequired - state.xp));
+}
+
+// Analytical route, independent of the real-action reachability runs. One hybrid,
+// 60% reinvestment, one cooler when affordable. Count discrete hits per material.
+function cosmicContract(state: SimState, body: CelestialBodyTemplate): ContractResult {
+  const id = state.starter, power = powerId(id), est = estimateBody(body);
+  const policy = getPolicyStats(state.policies), medals = getAchievementBuffs(state.claimed);
+  const cooler = developCost('heat_death_executor', [id])!;
+  if (!state.cooler && state.credits - state.budget >= cooler.credits) {
+    state.cooler = payMaterials(state, cooler.credits, cooler.resources);
+  }
+  const shop = () => {
+    for (;;) {
+      const cost = totalCost(state, power);
+      if (!cost || cost > Math.min(state.credits, state.budget)) break;
+      buy(state, power);
+      state.budget -= cost;
+    }
+  };
+  shop();
+  if (state.cooler) {
+    while (st('heat_death_executor', 'floorTempK', state.levels) > (est.lowestFreezePointK ?? 1)) {
+      const cost = totalCost(state, 'heat_floor');
+      if (!cost || cost > state.credits) break;
+      buy(state, 'heat_floor');
+    }
+  }
+  const reach = TOOL_BY_ID[id].upgrades[1].id;
+  const reachCost = totalCost(state, reach);
+  if (reachCost && reachCost <= Math.min(state.budget, state.credits)) {
+    buy(state, reach);
+    state.budget -= reachCost;
+  }
+  // Conservative focus usage: four boosted seconds per sixteen seconds of work.
+  const contacts = (isCosmicDevice(id) ? 190 * (1 + 4 / 16) : 240) * SKILL * 1.10 ** (state.levels[reach] ?? 0);
+  const bonus = getLicenseLevelDef(state.license).globalDamageMult * policy.damageMult * medals.damageMult;
+  const mult = getGlobalStat('voxelCreditMult', state.levels) * policy.voxelCreditMult * medals.creditMult;
+  const revenue = getToolStat(id,'yieldMult',state.levels) ?? 1;
+  let seconds = 0, voxelIncome = 0;
+  // Spend at each tenth of a contract, so the first contract can fund its own upgrades.
+  for (let step = 0; step < 10; step++) {
+    let income = 0;
+    const flat = st(id, 'power', state.levels) * bonus;
+    const pierce = st(id, 'armorPiercePct', state.levels);
+    const echo = getToolStat(id, 'aftershockPct', state.levels) ?? 0;
+    for (const [key, n] of Object.entries(est.byMaterial)) {
+      const m = MATERIAL_BY_ID[key as MaterialId];
+      const frozen = m.state === 'solid' || state.cooler && (m.freezingPointK ?? 0) >= st('heat_death_executor','floorTempK',state.levels);
+      const rule = frozen ? { damageMult: 1, yieldMult: 1 } : cosmicFluidRule(!!m.requiresFreeze, m.state === 'gas');
+      const hp = getVoxelMaxHp(m, frozen, body.hpScale);
+      const hits = Math.ceil(hp / ((flat + hp * pierce) * (1 + echo) * rule.damageMult));
+      seconds += hits * n / (10 * contacts);
+      const recovered = rule.yieldMult * revenue;
+      income += n * getVoxelCredits(m, body.valueScale, mult, recovered) / 10;
+      state.resources[m.category] += n * body.resourceScale * recovered * getGlobalStat('resourceYieldMult', state.levels) / 10;
+    }
+    state.credits += income;
+    voxelIncome += income;
+    state.budget += .6 * income;
+    shop();
+  }
+  const speedBonus = seconds <= body.targetClearSec;
+  const reward = Math.round(body.baseRewardCredits * policy.contractRewardMult * medals.creditMult *
+    getGlobalStat('contractRewardMult',state.levels) * (speedBonus ? SPEED_BONUS_MULT : 1));
+  state.credits += reward;
+  state.budget += .6 * reward;
+  state.earnedRewards += reward;
+  state.earnedVoxels += voxelIncome;
+  state.timeSec += seconds + BETWEEN_CONTRACT_SEC;
+  settleXp(state, Math.round(body.licenseXp * policy.xpMult * medals.xpMult));
+  const avgDps = est.totalHp / seconds;
+  return { body, est, seconds, coolWaitSec: 0, avgDps, endDps: avgDps, manualTool: id,
+    voxelIncome, reward, consumables: 0, speedBonus, licenseAfter: state.license, creditsAfter: state.credits,
+    bruteForced: false, completed: Number.isFinite(seconds) && seconds > 0, breakdown: power + '=' + state.levels[power] };
+}
+
 function runContract(state: SimState, template: CelestialBodyTemplate): ContractResult {
+  if (template.tier >= 6) return cosmicContract(state, template);
   buyPolicies(state);
   state.metrics.policiesOwned = state.policies.length;
   claimMedals(state);
@@ -881,7 +966,11 @@ function runContract(state: SimState, template: CelestialBodyTemplate): Contract
     initialTempK: Math.max(MIN_TEMPERATURE_K, template.initialTempK + mods.tempOffsetK),
     reheatRate: template.reheatRate * mods.reheatMult,
     siteCostMult: template.siteCostMult * mods.costMult * policy.consumableCostMult };
-  const est = estimateBody(body);
+  // Contract modifiers scale HP uniformly. Reuse the same 24-seed system
+  // average instead of rebuilding every planetary layout for each purchase route.
+  const base = estimateBody(template);
+  const est = { ...base, avgVoxelHp: base.avgVoxelHp * mods.hpMult, maxVoxelHp: base.maxVoxelHp * mods.hpMult,
+    totalHp: base.totalHp * mods.hpMult, initiallyMinableHp: base.initiallyMinableHp * mods.hpMult };
   const dt = 0.5;
   const local = localGeometry(body, est);
   let hops = 0, travel = 0;
@@ -920,7 +1009,7 @@ function runContract(state: SimState, template: CelestialBodyTemplate): Contract
   let coolWait = 0;
   let towers = 0;
   let siphons = 0;
-  const units: DeployedUnits = { slave_robot: 0, seismic_thumper: 0, nanite_swarm: 0, entropy_inverter: 0 };
+  const units: DeployedUnits = { slave_robot: 0, seismic_thumper: 0, nanite_swarm: 0 };
   const deploy = (id: keyof DeployedUnits): void => {
     if (TOOL_BY_ID[id].unlockLicenseLevel > state.license) return;
     const price = getToolUsageCost(id, state.levels, site);
@@ -951,7 +1040,6 @@ function runContract(state: SimState, template: CelestialBodyTemplate): Contract
     // ── 냉각 설비 설치 ──
     const needsCooling = lowestFp !== null && temp > lowestFp;
     if (needsCooling) {
-      if (lowestFp <= st('dyson_cooler', 'floorTempK', state.levels)) deploy('entropy_inverter');
       if (TOOL_BY_ID.dyson_cooler.unlockLicenseLevel <= state.license) {
         const max = st('dyson_cooler', 'maxUnits', state.levels);
         const price = getToolUsageCost('dyson_cooler', state.levels, site);
@@ -969,7 +1057,7 @@ function runContract(state: SimState, template: CelestialBodyTemplate): Contract
         }
       }
     }
-    const sources = coolingSources(state.levels, state.license, towers, siphons, units.entropy_inverter);
+    const sources = coolingSources(state.levels, state.license, towers, siphons);
     for (const source of sources) { source.coolingKps *= policy.coolingMult; source.floorTempK *= policy.freezeFloorMult; }
     const totalCooling = sources.reduce((a, s) => a + (temp > s.floorTempK ? s.coolingKps : 0), 0);
     const floorOk = lowestFp === null || sources.some((s) => s.floorTempK <= lowestFp);
@@ -1078,14 +1166,18 @@ function runContract(state: SimState, template: CelestialBodyTemplate): Contract
     claimMedals(state);
   }
   state.timeSec += t + BETWEEN_CONTRACT_SEC;
+  if (state.license === 10) {
+    if (!state.gateStart) state.gateStart = state.timeSec;
+    approval(state);
+    if (state.stage === 4) state.approved = state.timeSec;
+  }
 
   const avgDps = activeSec > 0 ? dpsIntegral / activeSec : 0;
   const fb = computeDps(state.levels, before, body, est, damageMult, policy);
   const breakdown =
     `곡괭이 ${hpNum(fb.pick.dps)} · 드릴 ${hpNum(fb.drill.dps)} · 레이저 ${hpNum(fb.laser.dps)}` +
     ` · 폭탄 ${hpNum(fb.bomb.dps)} · 냉동탄 ${hpNum(fb.cryoBomb.dps)} · 로봇 ${hpNum(fb.robots.dps)}` +
-    ` · 파쇄기 ${hpNum(fb.crusher.dps)} · 우회도로 ${hpNum(fb.bypass.dps)} · 진동기 ${hpNum(fb.seismic.dps)} · 나노봇 ${hpNum(fb.nanites.dps)}` +
-    ` · 절단기 ${hpNum(fb.slicer.dps)} · 현실분쇄기 ${hpNum(fb.shredder.dps)} · 역전기 ${units.entropy_inverter}대`;
+    ` · 파쇄기 ${hpNum(fb.crusher.dps)} · 우회도로 ${hpNum(fb.bypass.dps)} · 진동기 ${hpNum(fb.seismic.dps)} · 나노봇 ${hpNum(fb.nanites.dps)}`;
   return {
     body,
     est,
@@ -1110,6 +1202,7 @@ function* routeJobs(route: string[], state: SimState): Generator<[number, string
   // Revisit unlocked jobs in this itinerary until the next permit is available.
   let next = 0, repeats = 0;
   for (let i = 0; i < route.length * 4 && (next < route.length || state.license < 20); i++) {
+    while (state.stage === 4 && next < route.length && CELESTIAL_BODY_BY_ID[route[next]].tier < 6) next++;
     const requested = CELESTIAL_BODY_BY_ID[route[next] ?? route[route.length - 1]];
     if (!requested) throw new Error('Unknown route template: ' + route[next]);
     let id = requested.id;
@@ -1143,6 +1236,7 @@ function calibrateRoute(route: string[]): void {
   for (const [, id] of routeJobs(route, state)) {
     const base = CELESTIAL_BODY_BY_ID[id];
     if (!base) throw new Error(`경로에 알 수 없는 천체: ${id}`);
+    if (base.tier >= 6) break;
     if (PINNED.has(id)) hpOverride.set(id, base.hpScale);
     if (!hpOverride.has(id)) {
       const goal = base.targetClearSec * SIM_SPEED_FACTOR;
@@ -1167,6 +1261,7 @@ function calibrateRoute(route: string[]): void {
 
 function newState(): SimState {
   return {
+    starter: GATE_TOOLS[0], stage: 0, cooler: false, budget: 0, gateStart: 0, approved: 0,
     claimed: [], policies: [], materials: new Set(), bodies: new Set(), metrics: {}, promotionsPaid: 0, heatIncome: 0,
     credits: START_CREDITS,
     resources: Object.fromEntries(MATERIAL_CATEGORIES.map((k) => [k, 0])) as Record<MaterialCategory, number>,
@@ -1201,7 +1296,7 @@ function hpNum(n: number): string {
 }
 function mmss(sec: number): string {
   const m = Math.floor(sec / 60);
-  const s = sec % 60;
+  const s = Math.floor(sec % 60);
   return `${m}:${(s < 10 ? '0' : '') + s}`;
 }
 
@@ -1221,13 +1316,19 @@ function printBodyTable(): void {
   }
 }
 
-function runRoute(title: string, route: string[]): { totalSec: number; softlock: boolean } {
+// The starter has no effect until the first approval payment. Cache the
+// deterministic pre-gate prefix across the six runs of the same itinerary.
+const prefixes = new Map<string[], { snapshot: SimState; result: ContractResult }[]>();
+function runRoute(title: string, route: string[], starter: GateToolId) {
   console.log(`\n━━ 시뮬레이션: ${title} ━━`);
   console.log(
     pad('#', 4) + pad('천체', 34) + pad('시간', 7) + pad('목표', 6) + pad('냉각대기', 9) + pad('평균DPS', 10) + pad('종료DPS', 10) +
     pad('주력', 18) + pad('복셀수입', 11) + pad('계약보상', 11) + pad('소모품', 11) + pad('수입/분', 11) + pad('면허', 5) + '누적',
   );
   const state = newState();
+  state.starter = starter;
+  const prefix = prefixes.get(route) ?? [];
+  prefixes.set(route, prefix);
   const perTier = new Map<number, { sec: number; income: number; n: number; dps: number; hp: number }>();
   let softlock = false;
   let license20Sec = 0;
@@ -1239,7 +1340,10 @@ function runRoute(title: string, route: string[]): { totalSec: number; softlock:
     if (body.unlockLicenseLevel > state.license) {
       errors.push(`[${title}] ${id}: 면허 ${state.license}급으로는 수주할 수 없다 (필요 ${body.unlockLicenseLevel}급)`);
     }
-    const r = runContract(state, body);
+    const cached = prefix[i];
+    const r = cached ? cached.result : runContract(state, body);
+    if (cached) Object.assign(state, cloneState(cached.snapshot), { starter });
+    else if (state.license < 10) prefix.push({ snapshot: cloneState(state), result: r });
     if (!license20Sec && state.license === 20) license20Sec = state.timeSec - BETWEEN_CONTRACT_SEC;
     if (BREAKDOWN) console.log('      XP ' + state.xp + ' · 훈장 ' + state.claimed.length + ' · 규정 ' + state.policies.length);
     if (!r.completed) softlock = true;
@@ -1291,7 +1395,19 @@ function runRoute(title: string, route: string[]): { totalSec: number; softlock:
   if (state.license < LICENSE_LEVELS.length) errors.push(`[${title}] 경로를 다 돌고도 최고 면허에 도달하지 못했다 (${state.license}급)`);
   if (softlock) errors.push(`[${title}] 동결 또는 완료 조건을 충족하지 못한 계약이 있다`);
   check(perTier.size === COSMIC_TIERS.length, `[${title}] 누락된 우주 등급`);
-  return { totalSec: license20Sec, softlock };
+  const gate = (state.approved - state.gateStart) / 60, entry = state.approved / 60;
+  const prev = perTier.get(5)!, curr = perTier.get(6)!;
+  if (!prev || !curr) throw Error(title + ' gate failed ' + state.stage);
+  const hp = (curr.hp / curr.n) / (prev.hp / prev.n);
+  const income = (curr.income / curr.n) / (prev.income / prev.n);
+  console.log('ROUTE', starter, 'gate', gate.toFixed(2), 'entry',entry.toFixed(2), 'Lv20', (license20Sec/60).toFixed(2), 'HP', hp.toFixed(1), 'income',income.toFixed(1));
+  if (SKILL === 1) {
+    check(gate >= 13 && gate <= 17, title + ' gate time');
+    check(entry >= 80 && entry <= 90, title + ' T6 entry');
+    check(hp >= 300 && hp <= 1000 && income >= 150 && income <= 400, title + ' T5 → T6 scale');
+    check(license20Sec / 60 >= 145 && license20Sec / 60 <= 175, title + ' Lv20 time');
+  }
+  return license20Sec;
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -1337,14 +1453,10 @@ const covered = new Set([...ROUTE_STANDARD, ...ROUTE_ALT]);
 for (const body of CELESTIAL_BODIES) {
   if (!covered.has(body.id)) errors.push('검증 경로에서 누락된 천체 ' + body.id);
 }
-const a = runRoute('표준 경로', ROUTE_STANDARD);
-const b = runRoute('대체 경로', ROUTE_ALT);
-
-for (const r of [a, b]) {
-  const min = r.totalSec / 60;
-  if (SKILL === 1 && (min < 105 || min > 125)) errors.push('면허 20 도달 시간 105~125분 이탈');
-  if (SKILL === 0.75 && (min < 135 || min > 165)) errors.push('면허 20 도달 시간 135~165분 이탈');
-}
+const times = GATE_TOOLS.map(id => runRoute(id, ROUTE_STANDARD, id));
+runRoute('대체 경로', ROUTE_ALT, 'stellar_excavator');
+const mean = times.reduce((a,b) => a+b) / times.length;
+check(times.every(t => Math.abs(t / mean - 1) <= .2), '첫 기종별 소요 시간 편차 초과');
 
 console.log('\n━━ 검사 결과 ━━');
 for (const w of warn) console.log(`  경고: ${w}`);

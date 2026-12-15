@@ -1,3 +1,5 @@
+import { developCost, isCosmicTool } from '../data/cosmicTools.ts';
+import { bayKey } from '../core/GameState.ts';
 import { setTooltip } from './Tooltip.ts';
 import { relocatable } from '../tools/ToolSystem.ts';
 import {
@@ -5,7 +7,6 @@ import {
   TOOLS,
   getAlienTrait,
   getToolStat,
-  speciesStackKey,
 } from '../data/index.ts';
 import type { GlobalStatKey, ToolId, ToolStatKey } from '../data/index.ts';
 import type { Game } from '../core/Game.ts';
@@ -48,6 +49,22 @@ export const statNames: Record<string, string> = {
   yieldMult: '회수 배율',
   resourceYieldMult: '자원 회수율',
   voxelCreditMult: '잔해 단가',
+  spinupMaxPct: '천공 가속 한도',
+  detonations: '연쇄 폭발',
+  chargeSec: '충전 시간',
+  perfectBonusPct: '정박자 보너스',
+  carryShell: '관성 전달 거리',
+  droneCount: '드론 정원',
+  shaftRadius: '갱 반경',
+  advance: '전진 거리',
+  pressureMaxPct: '유정 압력 한도',
+  brittlePct: '취성 추가 피해',
+  tetherPower: '동의율 상승',
+  tetherRange: '견인 사거리',
+  deployCapAdd: '방출 정원 추가',
+  autoTethers: '보조 광선',
+  aftershockPct: '잔류 폭압',
+  unfrozenBonus: '미동결 피해 가산',
   bayCapacity: '보관 칸',
   contractRewardMult: '계약 보상률',
   consumableCostMult: '소모품 요금률',
@@ -56,8 +73,9 @@ const short: Record<ToolId, string> = {
   pickaxe: '곡괭이', drill: '드릴', bomb: '폭탄', slave_robot: '로봇',
   cryo_tower: '냉각탑', abduction_beam: '납치 광선', cryo_bomb: '냉동탄', orbital_laser: '궤도 레이저',
   singularity_crusher: '압쇄기', dyson_cooler: '다이슨', hyperspace_bypass: '우회도로',
-  seismic_thumper: '지진추', nanite_swarm: '나노 군집', entropy_inverter: '역전기',
-  dimensional_slicer: '차원 절단', reality_shredder: '현실 분쇄',
+  seismic_thumper: '지진추', nanite_swarm: '나노 군집', heat_death_executor: '열죽음 집행기',
+  stellar_excavator: '필지 굴착기', nova_lance: '초신성 착정기', crunch_hammer: '대수축 해머',
+  von_neumann_union: '자가증식 조합', quasar_rig: '제트 시추선', vacuum_collapse_post: '진공 관리소', cosmic_menagerie: '검역 방주',
 };
 export function makeToolbar(game: Game) {
   const root = el('div', 'toolbar'),
@@ -75,7 +93,7 @@ export function makeToolbar(game: Game) {
   function cycle(step: number) {
     const keys = Object.values(game.state.bay)
       .filter((b) => b.count > 0)
-      .map((b) => speciesStackKey(b.primary, b.secondary));
+      .map((b) => bayKey(b));
     if (!keys.length) return;
     const i = Math.max(0, keys.indexOf(snapshot.bay.selectedKey ?? ''));
     game.selectBayStack(keys[(i + step + keys.length) % keys.length]);
@@ -83,7 +101,9 @@ export function makeToolbar(game: Game) {
   root.append(rack, mode);
   let snapshot: UiState;
   const refs = TOOLS.map((t) => {
-    const b = button('', () => game.selectTool(t.id), 'tool', 'tool-btn');
+    const b = button('', () => {
+      if (!game.selectTool(t.id) && t.era === 'cosmic') game.openModal('shop');
+    }, 'tool', 'tool-btn');
     b.dataset.tool = t.id;
     const price = el('small', 'tool-cost'),
       count = el('span', 'tool-count'),
@@ -103,14 +123,20 @@ export function makeToolbar(game: Game) {
       snapshot = s;
       root.hidden = !s.site;
       if (!s.site) return;
-      s.tools.forEach((t, i) => {
+      for (const { b } of refs) b.hidden = true;
+      s.tools.forEach(t => {
+        const i = TOOLS.findIndex(d => d.id === t.id);
         const { b, price, count, lock, wipe } = refs[i];
         const tool = TOOLS[i];
-        b.hidden = !t.unlocked;
+        b.hidden = !t.unlocked && tool.era !== 'cosmic';
+        const project = isCosmicTool(t.id) ? developCost(t.id,s.cosmicTools) : null;
         const locked = String(!t.unlocked);
         if (b.dataset.locked !== locked) {
           if (!t.unlocked) {
-            setTooltip(b, '철거 면허 ' + tool.unlockLicenseLevel + '급 취득 시 취급 허가가 발급됩니다.', tool.nameKo + ' (면허 미달)');
+            const msg = project ? '면허 '+project.license+'급 · '+priceLabel(project.credits)+' Cr · 자재과에서 추가 개발을 신청하십시오.' :
+              '철거 면허 ' + tool.unlockLicenseLevel + '급 취득 시 취급 허가가 발급됩니다.';
+            setTooltip(b,msg,tool.nameKo);
+            setTooltip(lock,msg,tool.nameKo);
           } else {
             setTooltip(b, tool.taglineKo + '\n' + tool.descKo, tool.nameKo + ' [' + tool.hotkey + ']');
           }
@@ -127,7 +153,7 @@ export function makeToolbar(game: Game) {
           put(count, t.placed + '/' + t.limit);
           const full = t.placed >= t.limit, movable = relocatable(t.id);
           count.dataset.full = String(full);
-          const body = movable
+          const body = tool.freeUnits ? '최초 1대 무상 지급 · 재배치 무료 · 가까운 설비에 집중 지시 (4초간 2배속, 재사용 6초)' : movable
             ? full ? '배치 한도 도달. 새 표면을 클릭하면 가장 오래된 설비를 무료(0 Cr)로 자동 재배치합니다.'
               : '배치된 설비를 클릭하면 무료(0 Cr)로 위치를 옮길 수 있습니다.'
             : full ? '최대 배치 한도에 도달했습니다. 자재과에서 증설 인가를 받으십시오.'
@@ -139,18 +165,21 @@ export function makeToolbar(game: Game) {
         const perTick = TOOLS[i].costKind === 'per_tick';
         const rate = perTick ? t.cost * (getToolStat(t.id, 'ticksPerSec', s.upgradeLevels) ?? 1) : t.cost;
         price.dataset.moving = String(t.moving);
-        put(price, !t.unlocked ? '면허 ' + tool.unlockLicenseLevel + '급' : t.moving ? UI_TEXT.relocateFreeLabel : rate > 0 ? (rate < 1 ? '<1' : priceLabel(rate)) + (perTick ? ' Cr/s' : ' Cr') : '무료');
+        put(price, t.selected && t.id === 'crunch_hammer' && game.tools.chargeRatio > 0 ? '충전 ' + Math.floor(100 * game.tools.chargeRatio) + '%' : !t.unlocked ? (project ? priceLabel(project.credits)+' Cr' : '면허 ' + tool.unlockLicenseLevel + '급') : t.moving ? UI_TEXT.relocateFreeLabel : rate > 0 ? (rate < 1 ? '<1' : priceLabel(rate)) + (perTick ? ' Cr/s' : ' Cr') : '무료');
         if (perTick && t.unlocked) setTooltip(price, '판정 1회당 ' + priceLabel(t.cost) + ' Cr × 초당 ' +
           getToolStat(t.id, 'ticksPerSec', s.upgradeLevels) + '회 = 초당 ' + priceLabel(rate) +
           ' Cr\n현장 물가 지수 및 시장 협상 할인이 반영된 금액입니다. 버튼을 떼면 즉시 과금이 멈춥니다.', tool.nameKo + ' 계량 요금');
         else if (perTick) setTooltip(price, '');
       });
-      mode.hidden = !s.tools.find((t) => t.id === 'abduction_beam')!.selected;
+      const ark = s.tools.some(t => t.id === 'cosmic_menagerie' && t.selected);
+      mode.hidden = !ark && !s.tools.some(t => t.id === 'abduction_beam' && t.selected);
+      put(abduct,ark ? '견인' : '납치 모드');
+      put(deploy,ark ? '방출' : '투하 모드');
       mode.dataset.mode = s.abductionMode;
       stateButton(abduct, s.abductionMode === 'abduct');
       stateButton(deploy, s.abductionMode === 'deploy');
       const stack =
-        s.bay.stacks.find((b) => speciesStackKey(b.primary, b.secondary) === s.bay.selectedKey) ?? s.bay.stacks[0];
+        s.bay.stacks.find((b) => bayKey(b) === s.bay.selectedKey) ?? s.bay.stacks[0];
       deploy.disabled = !stack;
       previous.disabled = next.disabled = s.bay.stacks.length < 2;
       dot.hidden = !stack;

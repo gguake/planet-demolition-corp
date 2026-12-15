@@ -17,6 +17,7 @@ import { freezeGrid } from './Thermal.ts';
 import { FLAG_EXPOSED, FLAG_FROZEN, VoxelGrid } from './VoxelGrid.ts';
 
 export interface SiteMeta {
+  navAnchors: Vec3[];
   zones: SystemZone[];
   /** 1 + index into zones for every storage slot; 0 = unowned. Empty on single-body sites. */
   zoneOf: Uint8Array;
@@ -62,12 +63,17 @@ export function generateBody(template: CelestialBodyTemplate, seed: number, nati
   template = instantiateTemplate(template, seed);
   const rng = mulberry32(seed),
     plan = template.structure.kind === 'star_system' ? systemPlan(template.structure) : null,
-    grid = new VoxelGrid(template.gridSize, plan?.cells.keys());
+    shape = template.structure,
+    blueprint = shape.kind === 'single' || shape.kind === 'star_system' ? null
+      : buildBlueprint(shape.shape, shape.shapeSize, seed, undefined, template.latticeScale);
+  const samples: [number, MaterialId, number][] = [];
+  if (blueprint) sampleBlueprint(blueprint, rng, (key, id, paint) => samples.push([key, id, paint]));
+  const grid = new VoxelGrid(template.gridSize, blueprint ? samples.map(v => v[0]) : plan?.cells.keys());
   const meta: SiteMeta = {
     zones: plan?.zones.map(zone => ({ ...zone, radius: 0 })) ?? [],
     zoneOf: new Uint8Array(plan ? grid.capacity : 0),
     zoneInitial: new Uint32Array((plan?.zones.length ?? 0) + 1),
-    glows: [],
+    glows: [], navAnchors: [],
     bodies: [],
     hasCities: false,
     hasRings: false,
@@ -409,11 +415,13 @@ export function generateBody(template: CelestialBodyTemplate, seed: number, nati
       meta.zoneInitial[cell.zone + 1]++;
     }
   } else if (s.kind !== 'single' && s.kind !== 'star_system') {
-    const plan = buildBlueprint(s.shape, template.gridSize, seed);
-    sampleBlueprint(plan, rng, (i, material, paint) => {
+    const plan = blueprint!;
+    for (const [key, material, paint] of samples) {
+      const i = grid.fromLatticeKey(key);
+      if (i < 0) throw new Error('Missing cosmic lattice key ' + key);
       put(i, material);
       grid.colorOverride[i] = paint;
-    });
+    }
     meta.glows.push(...plan.glows);
     if (plan.nodes.length) for (const n of plan.nodes) meta.bodies.push({ ...n, role: 'planet' });
     else meta.bodies.push({ id: template.id, center: { ...origin }, radius: grid.center * 0.78, role: 'main' });
@@ -432,7 +440,21 @@ export function generateBody(template: CelestialBodyTemplate, seed: number, nati
     if ((grid.flags[i] & (FLAG_EXPOSED | FLAG_FROZEN)) === (FLAG_EXPOSED | FLAG_FROZEN)) surface.push(i);
   }
   meta.initialVoxelCount = grid.countNonEmpty();
-  if (rng() < template.alienChance || meta.hasCities) {
+  if (blueprint) {
+    const points = Array.from(grid.active.subarray(0, grid.activeCount).filter(i => grid.flags[i] & FLAG_EXPOSED), i => grid.worldOf(i));
+    const nearest = new Float64Array(points.length).fill(Infinity);
+    let far = 0;
+    while (meta.navAnchors.length < Math.min(24, points.length)) {
+      const a = points[far];
+      meta.navAnchors.push(a);
+      far = 0;
+      for (let i = 0; i < points.length; i++) {
+        const p = points[i];
+        nearest[i] = Math.min(nearest[i], (p.x-a.x)**2 + (p.y-a.y)**2 + (p.z-a.z)**2);
+        if (nearest[i] > nearest[far]) far = i;
+      }
+    }
+  } else if (rng() < template.alienChance || meta.hasCities) {
     meta.nativeSpecies = generateAlienSpecies(template.allowedAlienTraits, meta.hasCities, rng);
     const behavior = ALIEN_TRAIT_BY_ID[meta.nativeSpecies.primary].behavior;
     const homes =

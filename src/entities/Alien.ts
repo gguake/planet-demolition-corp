@@ -1,3 +1,6 @@
+import { canHarm } from './harm.ts';
+import type { HarmCause } from './harm.ts';
+import { bioSoft } from '../data/bio.ts';
 import { getAlienTrait, getVoxelMaxHp, requireToolStat, speciesStackKey, toAlienCombatPower } from '../data/index.ts';
 import type { AlienComfortRange, AlienBehavior, AlienSpecies, AlienTraitDef } from '../data/index.ts';
 import { baySlots } from '../core/GameState.ts';
@@ -46,6 +49,7 @@ export interface Alien extends EntityBase, AlienComfortRange {
   prey: number;
   eatSince: number;
   frenzyUntil: number;
+  bred: boolean;
   swellUntil: number;
   fleeUntil: number;
   fleeFrom: { x: number; y: number; z: number };
@@ -149,7 +153,8 @@ function stress(sys: EntitySystem, e: Alien, dt: number) {
   return false;
 }
 
-export function ignite(sys: EntitySystem, e: Alien, depth: number) {
+export function ignite(sys: EntitySystem, e: Alien, depth: number, cause: HarmCause = { by: 'environment' }) {
+  if (!canHarm(e, cause)) return false;
   const b = behavior(e, 'exploder');
   if (!b) return false;
   if (!e.swellUntil) {
@@ -231,8 +236,8 @@ function hunt(
       e.prey = prey.id;
       e.eatSince = t;
     }
-    if (t - e.eatSince >= b.eatDurationSec / eff) {
-      if (!ignite(sys, prey, 0)) sys.remove(prey, 'killed');
+    if (t - e.eatSince >= b.eatDurationSec / bioSoft(eff, .5)) {
+      if (!ignite(sys, prey, 0, { by: 'alien', attackerId: e.id })) sys.remove(prey, 'killed');
       e.prey = -1;
       e.meals++;
       e.scale = e.baseSize * (1 + Math.min(e.meals, b.maxMeals) * b.growthPerMeal);
@@ -280,7 +285,7 @@ function hunt(
   if (t < e.frenzyUntil && t >= (e.next.frenzy ?? 0)) {
     const power = requireToolStat('pickaxe', 'power', sys.levels) * b.frenzyPowerMult * eff * (e.scale / e.baseSize);
     const src = { ...source(site, 'pickaxe'), toolId: null, yieldMult: e.origin === 'deployed' ? 1 : 0 };
-    site.grid.forEachInSphere(e.pos.x, e.pos.y, e.pos.z, b.frenzyRadius, (i) => applyDamage(site, i, power, src));
+    site.grid.forEachInSphere(e.pos.x, e.pos.y, e.pos.z, b.frenzyRadius * bioSoft(eff, .6), (i) => applyDamage(site, i, power, src));
     e.next.frenzy = t + b.frenzyIntervalSec;
     e.lastSwing = t;
   }
@@ -318,13 +323,22 @@ export function updateAlien(
       const power = basePower * b.bombPowerMult;
       const overheated = e.origin === 'native' && e.thermalState === 'heat' && e.thermalStressSec + 1e-9 >= e.surviveSec;
       sys.remove(e, overheated ? 'thermal' : 'killed');
-      sys.shockwave(e.pos, b.blastRadius, toAlienCombatPower(basePower) * b.bombPowerMult, e.chainDepth, 'boomer');
+      sys.shockwave(e.pos, b.blastRadius, toAlienCombatPower(basePower) * b.bombPowerMult, e.chainDepth, 'boomer', { by: 'alien', attackerId: e.id });
       const src = { ...source(site, 'bomb'), toolId: null };
       g.forEachInSphere(e.pos.x, e.pos.y, e.pos.z, b.blastRadius, (i) => applyDamage(site, i, power, src));
     }
     return;
   }
   if (stress(sys, e, dt)) return;
+  if (e.origin === 'deployed' && t >= (e.next.exploder ?? Infinity)) {
+    const b = behavior(e, 'exploder')!;
+    e.next.exploder = t + 18;
+    const radius = b.blastRadius * bioSoft(sys.bioEfficiency, .6);
+    const power = requireToolStat('bomb', 'power', sys.levels) * b.bombPowerMult * sys.bioEfficiency;
+    sys.shockwave(e.pos, radius, toAlienCombatPower(power), 0, 'boomer', { by: 'alien', attackerId: e.id });
+    const src = { ...source(site, 'bomb'), toolId: null };
+    g.forEachInSphere(e.pos.x, e.pos.y, e.pos.z, radius, i => applyDamage(site, i, power, src));
+  }
   const speech = e.traits[0].speech;
   if (dying(e)) sys.say(e, speech.dying);
   const deployed = e.origin === 'deployed';
@@ -333,7 +347,7 @@ export function updateAlien(
   if (e.stunnedUntil > t) return;
   const stage = deployed ? 0 : site.disasterStage();
   const response = disasterResponse(e, stage);
-  const speed = deployed ? sys.chronoSpeed(e.pos) : 1;
+  const speed = deployed ? sys.chronoSpeed(e.pos) * bioSoft(sys.bioEfficiency, .5) : 1;
   const thermalSpeed = deployed ? workFactor(e) : e.thermalState === 'cold' ? 0.6 : e.thermalState === 'heat' ? 1.35 : 1;
   const periodFactor = response.interval * (!deployed && e.thermalState === 'cold' ? 1.35 : 1);
   // Move pending deadlines in simulation time so ongoing cycles react immediately.
@@ -473,7 +487,7 @@ export function updateAlien(
         if (deployed && minable(site, e.supportIndex)) {
           const result = applyDamage(site, e.supportIndex, requireToolStat('pickaxe', 'power', sys.levels) * b.powerMult * eff,
             { ...source(site, 'pickaxe'), toolId: null, armorPiercePct: b.armorPiercePct });
-          if (result.destroyed && sys.rng() < b.bonusExoticChance) {
+          if (result.destroyed && sys.rng() < Math.min(.15, b.bonusExoticChance * bioSoft(eff, .5))) {
             sys.state.resources.exotic++;
             site.bus.emit('resources:changed', { category: 'exotic', amount: sys.state.resources.exotic });
           }
@@ -486,13 +500,13 @@ export function updateAlien(
       }
     }
     if (b.kind === 'quantum' && deployed) {
-      const interval = b.mitosisIntervalSec / workFactor(e);
+      const interval = b.mitosisIntervalSec / workFactor(e) / bioSoft(eff, .5);
       e.next.quantum ??= t - elapsed + interval;
       if (t + 1e-8 >= e.next.quantum) {
         e.next.quantum = t + interval;
         if (sys.freeBerths >= baySlots(e.species) &&
           sys.aliens().filter(a => a.origin === 'deployed' && behavior(a, 'quantum')).length < b.planetCap)
-          sys.spawnAlien(e.species, 'deployed', e.pos);
+          sys.spawnAlien(e.species, 'deployed', e.pos, true);
       }
     }
     if (b.kind === 'divider' && canDivide && t >= (e.next.divider ?? Infinity)) {
@@ -501,11 +515,11 @@ export function updateAlien(
         sys.aliens().filter((a) => speciesStackKey(a.species.primary, a.species.secondary) === key).length < b.planetCap
       ) {
         const origin = e.origin === 'deployed' && sys.freeBerths >= baySlots(e.species) ? 'deployed' : 'native';
-        const id = sys.spawnAlien(e.species, origin, e.pos);
+        const id = sys.spawnAlien(e.species, origin, e.pos, true);
         const child = id === null ? undefined : sys.get(id);
         if (child?.kind === 'alien') child.next.divider = t + b.newbornDelaySec;
       }
-      e.next.divider = t + b.mitosisIntervalSec / eff;
+      e.next.divider = t + b.mitosisIntervalSec / bioSoft(eff, .5);
     }
     if (hunting) continue;
     if ((b.kind === 'miner' || b.kind === 'quantum' || (b.kind === 'divider' && e.traits.length === 1)) && deployed) {
@@ -682,7 +696,7 @@ export function updateAlien(
           ...source(site, 'pickaxe'),
           toolId: null,
           yieldMult: e.origin === 'deployed' ? b.yieldMult : 0,
-          armorPiercePct: b.armorPiercePct * eff,
+          armorPiercePct: Math.min(.6, b.armorPiercePct * bioSoft(eff, .5)),
         });
         if (e.origin === 'native') {
           e.bites += 1;
@@ -788,7 +802,7 @@ export function updateAlien(
         applyDamage(site, strikeIdx, requireToolStat('pickaxe', 'power', sys.levels) * b.powerMult * eff * mult, {
           ...source(site, 'pickaxe'),
           toolId: null,
-          armorPiercePct: b.armorPiercePct * eff,
+          armorPiercePct: Math.min(.6, b.armorPiercePct * bioSoft(eff, .5)),
         });
         e.next.melter = t + b.meltIntervalSec / speed;
         e.lastSwing = t;
@@ -805,7 +819,7 @@ export function updateAlien(
       } else {
         const power = requireToolStat('pickaxe', 'power', sys.levels) * b.powerMult * eff;
         const src = { ...source(site, 'pickaxe'), toolId: null };
-        g.forEachInSphere(e.pos.x, e.pos.y, e.pos.z, b.thumpRadius, (i) => {
+        g.forEachInSphere(e.pos.x, e.pos.y, e.pos.z, b.thumpRadius * bioSoft(eff, .6), (i) => {
           if (minable(site, i)) applyDamage(site, i, power, src);
         });
         e.lastSwing = t;

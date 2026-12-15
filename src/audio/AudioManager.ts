@@ -90,13 +90,18 @@ export class AudioManager {
           case 'nanite_swarm':
             this.tone(720, 1160, 0.12, 'square', 0.045);
             break;
-          case 'entropy_inverter':
+          case 'heat_death_executor':
+          case 'cosmic_menagerie':
             this.chord([1470, 980, 490]);
             break;
-          case 'dimensional_slicer':
+          case 'stellar_excavator':
+          case 'von_neumann_union':
+          case 'quasar_rig':
             this.tone(1600, 130, 0.22, 'sawtooth', 0.07);
             break;
-          case 'reality_shredder':
+          case 'crunch_hammer':
+          case 'nova_lance':
+          case 'vacuum_collapse_post':
             this.tone(180, 56, 0.08, 'sawtooth', 0.075);
             break;
           case 'drill':

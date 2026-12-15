@@ -2,6 +2,7 @@
 export * from './materials.ts';
 export * from './celestialBodies.ts';
 export * from './tools.ts';
+export * from './cosmicTools.ts';
 export * from './aliens.ts';
 export * from './upgrades.ts';
 export * from './balance.ts';

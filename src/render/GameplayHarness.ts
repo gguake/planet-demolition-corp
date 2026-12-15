@@ -1,3 +1,5 @@
+import { canUpgrade, toolAccess } from '../core/progression.ts';
+import { GATE_TOOLS } from '../data/cosmicTools.ts';
 import {
   ALL_UPGRADES,
   CELESTIAL_BODY_BY_ID,
@@ -42,7 +44,9 @@ export function mountHarness(ui: HTMLElement, game: Game) {
     controls.replaceChildren();
     const modal = game.modal;
     title.textContent = game.site?.targetName ?? UI_TEXT.gameTitle;
-    if (modal) {
+    if (game.state.pendingGrandfatherChoice) {
+      for (const id of GATE_TOOLS) controls.append(button(getTool(id).nameKo, () => game.chooseGrandfatherTool(id)));
+    } else if (modal) {
       const intro = modal.kind === 'intro',
         ending = modal.kind === 'ending';
       title.textContent = intro
@@ -74,6 +78,7 @@ export function mountHarness(ui: HTMLElement, game: Game) {
       const list = document.createElement('select');
       list.setAttribute('aria-label', UI_TEXT.shopTools);
       for (const t of TOOLS) {
+        if (toolAccess(t.id, game.state, game.site?.template.tier ?? null) !== 'usable') continue;
         const opt = new Option(t.hotkey + ' ' + t.nameKo, t.id);
         opt.disabled = t.unlockLicenseLevel > game.licenseLevel;
         opt.selected = t.id === game.tools.selected;
@@ -122,7 +127,7 @@ export function mountHarness(ui: HTMLElement, game: Game) {
       panel.dataset.ui = game.overlay;
       panel.style.cssText = 'overflow:auto;max-height:45vh;padding-top:8px';
       if (game.overlay === 'shop') {
-        for (const u of ALL_UPGRADES.filter((u) => u.unlockLicenseLevel <= game.licenseLevel)) {
+        for (const u of ALL_UPGRADES.filter(u => canUpgrade(u, game.state, game.state.upgradeLevels[u.id] ?? 0))) {
           const cost = getUpgradeCost(u.id, game.state.upgradeLevels[u.id] ?? 0);
           if (!cost) continue;
           const row = button(

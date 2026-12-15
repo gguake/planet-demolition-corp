@@ -1,3 +1,5 @@
+import { COSMIC_ENTITIES, COSMIC_ENTITY_IDS } from '../data/cosmicEntities.ts';
+import { EVOLVED, EVOLVED_PAIRS } from '../data/aliens.ts';
 import { icon } from './icons.ts';
 import { moleculeThumb, resourceIcon } from './media.ts';
 import { setTooltip } from './Tooltip.ts';
@@ -81,7 +83,8 @@ export function guide(
         category: m.category,
         name: m.nameKo,
         tag: m.formula,
-        detail: m.triviaKo,
+        detail: m.triviaKo + (s.license.level < 11 || m.state === 'solid' ? '' :
+          ' · 특1종 중장비 동결 정산 ' + (m.requiresFreeze || m.state === 'gas' ? '×4' : '약 ×2.22') + ' · 열죽음 집행기 관할 구역 취성 추가 피해'),
         stat: materialStat(m),
         color: m.colorHex,
         hint:
@@ -100,7 +103,7 @@ export function guide(
         id: t.id,
         name: t.nameKo,
         tag: t.spectralCode,
-        detail: t.blurbKo,
+        detail: t.tier >= 6 ? COSMIC_TIERS[t.tier-1].voxelScaleKo + ' · ' + t.blurbKo : t.blurbKo,
         stat: '등급 T' + t.tier + ' (' + COSMIC_TIERS[t.tier - 1].nameKo + ') · ' + t.compositionSummaryKo,
         color: COSMIC_TIERS[t.tier - 1].accentHex,
         hint: '등급 T' + t.tier + '에서 해당 천체 철거를 완수해 준공 도장을 받으면 기록실 봉인이 해제됩니다.',
@@ -173,6 +176,34 @@ export function guide(
     medals.dataset.tab = 'medals';
     stateButton(medals, i === 3);
     nav.append(medals);
+    for (const [k,title] of ['신고대상 거대존재','광역종'].entries()) {
+      const seen = k === 0 ? game.state.seenCosmicEntities.length : game.state.seenEvolvedTraits.length;
+      const tab = button(title+' '+seen+'/'+(k ? 14 : 10),() => {
+        if (game.overlay === 'medals') { onTabChange?.(4+k,true); game.openModal('compendium'); }
+        else show(4+k,true);
+      },'filter');
+      stateButton(tab,i === 4+k);
+      nav.append(tab);
+    }
+    if (i === 4) {
+      for (const id of COSMIC_ENTITY_IDS) {
+        const d = COSMIC_ENTITIES[id], card = el('article','inventory-card');
+        card.append(el('h3','',d.nameKo),chip(d.tier+'등급 · '+d.rarity),chip(game.state.seenCosmicEntities.includes(id) ? '인수 완료' : '미인수'),
+          el('p','',d.wildDescKo),el('p','cyan',d.deployedDescKo),el('small','muted',d.triviaKo));
+        list.append(card);
+      }
+      return;
+    }
+    if (i === 5) {
+      for (const trait of ALIEN_TRAITS) {
+        const d = EVOLVED[trait.id], card = el('article','inventory-card');
+        card.append(el('h3','',d.nameKo),chip(trait.nameKo),chip(game.state.seenEvolvedTraits.includes(trait.id) ? '확인' : '미확인'),
+          el('p','',d.evolvedUtilityKo));
+        for (const pair of EVOLVED_PAIRS) if (pair.a === trait.id) card.append(el('small','cyan',pair.nameKo+' · '+pair.effectKo));
+        list.append(card);
+      }
+      return;
+    }
     if (i === 3) {
       const all = button('모두 수령', () => game.claimAllAchievements(), 'primary');
       all.disabled = !s.unclaimedAchievementsCount;
@@ -280,7 +311,7 @@ export function guide(
       list.append(card);
     }
   }
-  show(Math.max(0, Math.min(3, initialTab)));
+  show(Math.max(0, Math.min(5, initialTab)));
   root.append(
     nav,
     list,

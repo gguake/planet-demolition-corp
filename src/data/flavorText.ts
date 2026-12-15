@@ -1942,7 +1942,7 @@ export const RANKS: readonly RankDef[] = [
     glyph: '📋',
     colorHex: '#f2c48d',
     promotionNoticeKo:
-      '암석 행성 다수를 지적도에서 흔적 없이 말소한 실적으로 팀장에 보합니다. 거대 행성 현장과 궤도 레이저 위성 결재권이 주어지며, 팀원은 추후 충원 예정입니다.',
+      '암석 행성 다수를 지적도에서 흔적 없이 말소한 실적으로 팀장에 보합니다. 거대 행성 현장과 중력 파쇄기 결재권이 주어지며, 팀원은 추후 충원 예정입니다.',
     mottoKo: '땅이 없으면 얼려서라도 부숩니다.',
   },
   {
@@ -2031,6 +2031,12 @@ export const LOADING_TIPS: readonly string[] = [
   '당황하지 마십시오.',
   '기체를 액화점 아래로 식히면 액체로 응축되어 상공 채굴 감쇠가 즉시 풀립니다. 다만 완전한 매각 정산은 동결 뒤에야 인정됩니다.',
   '고온 특약이 붙은 현장에서는 바다나 호수가 끓어 기체로 증발할 수 있습니다. 당황하지 말고 증기 속에 냉각기를 바로 설치하십시오.',
+  '면허 11급과 은하권 현장에 진입하려면 10급에서 두 계열의 구형 장비 개조를 모두 마치고 특1종 중장비 형식승인을 통과해야 합니다.',
+  '은하권(6등급)부터는 블록 1칸이 항성계 1개를 의미합니다. 소액 천체 계약과 구형 장비는 불용처분되지만 생체 잠재력 재평가 기록은 그대로 승계됩니다.',
+  '특1종 중장비는 얼지 않은 유체와 특이 재질도 감쇠된 위력으로 철거할 수 있습니다. 열죽음 선집행 사무소로 동결하면 피해와 정산액이 최대 4배까지 뛰어오릅니다.',
+  '현장에 파견한 생물은 플레이어 장비의 공격과 폭발에 피해를 입지 않습니다. 다만 굶주린 포식자의 식욕은 사규로 막을 수 없습니다.',
+  '신고대상 거대존재는 기력이 3칸 소진되거나 안정도가 0이 되어 탈진할 때 가장 잘 따라옵니다. 임의동행 동의율이 100%에 도달하면 격리 수용소로 인수됩니다.',
+  '격리 수용소의 재래종은 광역 적응 허가를 거쳐 광역종으로 키우면 은하권 현장에서도 투입할 수 있으며, 남는 개체는 위탁 분양으로 현금화할 수 있습니다.',
 ] as const;
 
 /** 새 게임 첫 화면의 채용 통지서 */
@@ -2074,8 +2080,12 @@ export const MULTIVERSE_ENDING_NOTICE = {
 
 /** HUD·상점 공용 짧은 문구 */
 export const UI_TEXT = {
-  horizonGuidance: '준공계 반려 · 중앙 블랙홀이 아직 입주 중입니다. 「호킹 동결 인가」(다이슨 사이펀 업그레이드 · 면허 11급) 후 동결·철거하십시오.',
-  ultraCryoGuidance: '준공계 반려 · 동결 필수 초저온 물질이 남아 있습니다. 「엔트로피 역전기」(면허 13급)와 바닥 온도 업그레이드로 동결한 뒤 철거하십시오.',
+  unfrozenCosmicFluidWarning: "미동결 유체 — 특1종 중장비 감쇠 적용 (피해 40% · 수입 45%). 열죽음 집행기로 동결 시 100% 정산",
+  unfrozenCosmicGasWarning: "미동결 성간 기체 — 특1종 중장비 감쇠 적용 (피해 40% · 수입 25%). 동결 시 효율 4배",
+  unfrozenCosmicRequiresFreezeWarning: "미동결 특이 재질 — 특1종 중장비 감쇠 적용 (피해 25% · 수입 25%). 동결 시 효율·수입 4배",
+  horizonGuidanceCosmic: "준공계 반려 · 중앙 사건의 지평선이 남아 있습니다. 그대로 철거할 수 있으나 「열적 죽음 선집행 사무소」로 동결하면 피해·수입이 4배로 증가합니다.",
+  cosmicIntroSkip: "축척 전환 건너뛰기",
+  cosmicIntroCaption: "축척 변경 승인: 1블록 = 항성계 1개",
   gameTitle: '행성철거공사',
   gameSubtitle: '은하계 초공간 우회도로 철거 현장',
   credits: '크레딧',
@@ -2178,6 +2188,8 @@ export function pickBureaucraticEvent(
 ): BureaucraticEvent | null {
   const pool = BUREAUCRATIC_EVENTS.filter((e) => {
     if (ctx.seen.has(e.id)) return false;
+    if (ctx.tier >= 6 && e.choices.some(c => c.effects.some(effect =>
+      effect.kind === 'free_uses' || effect.kind === 'spawn_aliens'))) return false;
     if (ctx.tier < e.minTier || ctx.tier > e.maxTier) return false;
     const r = e.requires;
     if (!r) return true;

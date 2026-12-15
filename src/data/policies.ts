@@ -225,7 +225,7 @@ export const CORPORATE_POLICIES: readonly CorporatePolicyDef[] = [
     flavorKo:
       '본인은 유폭, 급속 동결, 기화 및 사건의 지평선 추락을 통상적인 사무 환경으로 인지하고 위험 수당을 자진 반납한다. 입사 서류에 이미 날인된 필체가 본인 것과 다른 사유는 인쇄소 사정이다.',
     unlockLicenseLevel: 11,
-    creditCost: 25_000_000,
+    creditCost: 4250000000,
     resourceCost: { category: 'volatile', amount: 800 },
     effects: { consumableCostMult: 0.8, critChance: 0.03 },
   },
@@ -238,7 +238,7 @@ export const CORPORATE_POLICIES: readonly CorporatePolicyDef[] = [
     flavorKo:
       '품의서 작성 시 "뇌물"이라는 비표준어 사용을 금한다. "급행 협조비", "행정 윤활유", "담당자 격려금" 중 택일하되, 영수증을 요구해 상대의 마음을 불편하게 하지 않는다.',
     unlockLicenseLevel: 12,
-    creditCost: 90_000_000,
+    creditCost: 15300000000,
     resourceCost: { category: 'civilization', amount: 400 },
     effects: { contractRewardMult: 1.15, rerollDiscountMult: 0.8 },
   },
@@ -251,7 +251,7 @@ export const CORPORATE_POLICIES: readonly CorporatePolicyDef[] = [
     flavorKo:
       '현장 상공에 초대형 차광 거울을 전개하고, 그늘이 드리운 현지 주민에게 "직사광선 차단 편익세"를 부과한다. 주민이 없는 천체에서는 세수만 빠지고 거울의 냉각 효과만 알뜰히 챙긴다.',
     unlockLicenseLevel: 13,
-    creditCost: 320_000_000,
+    creditCost: 275200000000,
     resourceCost: { category: 'ice', amount: 2500 },
     effects: { freezeFloorMult: 0.7, coolingMult: 1.15 },
   },
@@ -264,7 +264,7 @@ export const CORPORATE_POLICIES: readonly CorporatePolicyDef[] = [
     flavorKo:
       '천체가 조각나는 전 과정의 계측 데이터를 학계에 유상 제공한다. 학계는 멀쩡한 천체에는 연구비가 없다며 외면했으나, 사라지는 천체 데이터에는 예산을 아낌없이 풀었다.',
     unlockLicenseLevel: 14,
-    creditCost: 1_200_000_000,
+    creditCost: 1032000000000,
     resourceCost: { category: 'exotic', amount: 300 },
     effects: { voxelCreditMult: 1.15, xpMult: 1.1 },
   },
@@ -277,7 +277,7 @@ export const CORPORATE_POLICIES: readonly CorporatePolicyDef[] = [
     flavorKo:
       '회계 장부는 국세청 감사관이 펼치기 전까지 흑자와 적자가 중첩된 상태로 보관한다. 관측 행위가 재무 상태를 확정하므로, 분식 회계 여부의 책임은 장부를 열어 본 감사관에게 귀속된다.',
     unlockLicenseLevel: 15,
-    creditCost: 4_500_000_000,
+    creditCost: 9450000000000,
     resourceCost: { category: 'exotic', amount: 900 },
     effects: { critChance: 0.05, critMult: 0.5, voxelCreditMult: 1.1 },
   },
@@ -290,7 +290,7 @@ export const CORPORATE_POLICIES: readonly CorporatePolicyDef[] = [
     flavorKo:
       '블랙홀의 열복사 현상을 당사 독자 기술로 특허 출원한다. 선행 기술 보유자(우주)가 이의 신청 기한 내에 서류를 내지 않았으므로, 이후 증발하는 모든 블랙홀에 정당하게 로열티를 청구한다.',
     unlockLicenseLevel: 16,
-    creditCost: 16_000_000_000,
+    creditCost: 33600000000000,
     resourceCost: { category: 'exotic', amount: 2500 },
     effects: { freezeFloorMult: 0.5, cryoHeatToCreditsPct: 0.06 },
   },
@@ -303,7 +303,7 @@ export const CORPORATE_POLICIES: readonly CorporatePolicyDef[] = [
     flavorKo:
       '"아무것도 남아 있지 않음"으로 인한 영업 손실을 보장받는 단체 보험에 가입한다. 철거를 완수한 현장은 필연적으로 아무것도 남지 않으므로, 준공할 때마다 합법적으로 보험금을 수령한다. 보험사 약관팀은 아직 눈치채지 못했다.',
     unlockLicenseLevel: 17,
-    creditCost: 60_000_000_000,
+    creditCost: 276000000000000,
     resourceCost: { category: 'plasma', amount: 6000 },
     effects: { consumableCostMult: 0.75, contractRewardMult: 1.1, alienEffMult: 1.15 },
   },
@@ -316,7 +316,7 @@ export const CORPORATE_POLICIES: readonly CorporatePolicyDef[] = [
     flavorKo:
       '제1조. 당사는 관측 가능한 모든 평행우주에 본점을 둔다. 제2조. 특정 우주의 조세법이나 노동법이 당사에 불리할 경우, 본점은 애초에 그 우주에 없었던 것으로 간주한다. 제3조. 제2조는 소급 적용한다.',
     unlockLicenseLevel: 18,
-    creditCost: 220_000_000_000,
+    creditCost: 1012000000000000,
     resourceCost: { category: 'exotic', amount: 9000 },
     effects: { damageMult: 1.25, boardSlotsAdd: 1, deployedCapAdd: 2 },
   },
@@ -329,7 +329,7 @@ export const CORPORATE_POLICIES: readonly CorporatePolicyDef[] = [
     flavorKo:
       '철거 완료된 모든 천체의 서류철을 우주의 열죽음 이후까지 영구 보존하는 보관소를 임차한다. 임대인은 보관소 좌표를 끝내 함구했으며, 다음 분기 철거 수주 목록과 대조하지 말라는 특약을 넣었다.',
     unlockLicenseLevel: 19,
-    creditCost: 800_000_000_000,
+    creditCost: 13600000000000000,
     resourceCost: { category: 'civilization', amount: 5000 },
     effects: { xpMult: 1.25, critMult: 0.5, critChance: 0.03 },
   },

@@ -1946,3 +1946,18 @@ body[data-reduced-motion='true'] *::after {
 .focus-pct { min-width: 30px; color: #aebbd2; font-variant-numeric: tabular-nums; text-align: right; }
 @media (pointer: coarse) { .focus-pill { min-height: 44px; } }
 @media (max-width: 900px) { .focus-bar { flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; scrollbar-width: none; mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); } }
+
+.bay-panel { display:grid; gap:10px; }
+.bay-panel small { display:block; margin-block:5px; }
+.cosmic-status { display:flex; flex-wrap:wrap; gap:4px 12px; justify-content:center;
+  max-width:min(92vw,490px); padding:7px 12px; border-radius:12px; font-size:12px; font-variant-numeric:tabular-nums; }
+.cosmic-status b { color:#8ff6dc; }
+.cosmic-status small { color:#ffcf76; text-align:center; line-height:1.45; text-wrap:balance; }
+.cosmic-arrow,.cosmic-speech { position:fixed; pointer-events:none; z-index:4; }
+.cosmic-arrow { top:50%; left:50%; color:#ffe793; font-size:28px; text-shadow:0 2px 7px #070d17; }
+.cosmic-speech { transform:translate(-50%,-100%); padding:7px 11px; max-width:260px; border-radius:14px; text-wrap:balance; }
+.cosmic-intro { position:fixed; inset:0; display:grid; place-content:end center; justify-items:center; gap:12px;
+  background:linear-gradient(transparent 48%,#041a33e6); padding:0 14px 18vh; z-index:9; pointer-events:auto; }
+.cosmic-intro b { font-size:clamp(16px,2vw,26px); color:#affbf5; letter-spacing:.05em; text-shadow:0 1px 8px #031a31; }
+.beam-mode { max-width:94vw; }
+.beam-mode span { text-overflow:ellipsis; overflow:hidden; }

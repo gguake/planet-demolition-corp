@@ -13,7 +13,7 @@ export const orbital_laser: Action = (ctx, p) => {
     cells.add(i);
     applyDamage(site, i, power, src);
   });
-  hitCells(ctx, cells, power, {
+  hitCells(ctx, cells, power, { toolId: 'orbital_laser',
     laser: true,
     pick: p,
     proximityRadius: area.radius + 0.7,

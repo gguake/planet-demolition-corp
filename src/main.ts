@@ -6,7 +6,7 @@ import { AudioManager } from './audio/AudioManager.ts';
 import { LOADING_TIPS, UI_TEXT } from './data/index.ts';
 import { installGameDebug } from './debug/GameDebug.ts';
 import { AssetLoader } from './render/AssetLoader.ts';
-import { entityPose } from './render/EntityRenderer.ts';
+import { cosmicPose, entityPose } from './render/EntityRenderer.ts';
 import { Renderer } from './render/Renderer.ts';
 import { HOVER_MINE_TOOLS } from './tools/ToolSystem.ts';
 import { FLAG_FROZEN } from './world/VoxelGrid.ts';
@@ -59,6 +59,7 @@ async function boot(app: HTMLElement) {
   const HOVER_DWELL_SEC = 0.13;
   const off = bus.on('phase:changed', () => {
     renderer.setSite(game.site);
+    view.cosmic.begin();
     if (game.site) bus.emit('tool:selected', { toolId: game.tools.selected });
     checkOcclusion = true;
     hoverDwellSec = 0;
@@ -76,9 +77,9 @@ async function boot(app: HTMLElement) {
     checkOcclusion = true;
   });
   const debug = installGameDebug(game, renderer, assets, errors, () => store.getState(), renderNow);
-  renderer.rig.canNavigate = () => game.phase === 'site' && !game.modal && !game.overlay && !game.popup;
+  renderer.rig.canNavigate = () => !view.cosmic.animating && game.phase === 'site' && !game.modal && !game.overlay && !game.popup;
   renderer.rig.onToolDown = (p) => {
-    if (game.blockingOverlay) return;
+    if (game.blockingOverlay || view.cosmic.animating) return;
     hoverDwellSec = HOVER_DWELL_SEC;
     game.camera = renderer.cameraData();
     game.pick = p;
@@ -89,6 +90,7 @@ async function boot(app: HTMLElement) {
     if (document.hidden) renderNow();
   };
   function renderNow(dt = 0) {
+    view.cosmic.update(dt);
     renderer.rig.update(Math.min(dt, 0.1));
     game.camera = renderer.cameraData();
     if (checkOcclusion) {
@@ -133,11 +135,13 @@ async function boot(app: HTMLElement) {
       hoverDwellSec = 0;
       game.tools.hovering = false;
     }
-    if (dt > 0) game.update(dt);
+    if (dt > 0 && !view.cosmic.animating) game.update(dt);
     renderer.reducedMotion = renderer.rig.reducedMotion = state.settings.reducedMotion;
     renderer.setEntities(
-      game.entities?.all().map((e) => entityPose(e, game.site!, state.settings.reducedMotion, game.tools.relocatingEntityId)) ?? [],
+      [...(game.entities?.all().map(e => entityPose(e, game.site!, state.settings.reducedMotion, game.tools.relocatingEntityId)) ?? []),
+        ...(game.entities?.ecology?.actors.map(a => cosmicPose(a,state.settings.reducedMotion ? 0 : game.site!.elapsedSec)) ?? [])],
     );
+    renderer.effects.ecology(game.entities?.ecology?.wild,game.site?.elapsedSec ?? 0,renderer.rig.camera,renderer.reducedMotion);
     renderer.frame(dt, game.pick);
     audio.update(dt, game.tools.firingHold && !!game.pick);
     if (dt === 0) store.refresh();

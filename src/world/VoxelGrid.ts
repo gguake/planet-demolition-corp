@@ -397,13 +397,13 @@ export class VoxelGrid {
     }
     return -1;
   }
-  nearestExposed(from: Vec3, predicate: (index: number) => boolean, maxRadius: number) {
+  nearestExposed(from: Vec3, predicate: (index: number) => boolean, maxRadius: number, allowGas = false) {
     const x = from.x + this.center, y = from.y + this.center, z = from.z + this.center;
     const a = Math.round(x), b = Math.round(y), c = Math.round(z), end = this.size - 1;
     let best = -1, d2 = maxRadius * maxRadius;
     const visit = (i: number, j: number, k: number) => {
       const index = this.index(i, j, k);
-      if (!(this.flags[index] & FLAG_EXPOSED) || !this.isSolidSupport(index)) return;
+      if (!(this.flags[index] & FLAG_EXPOSED) || (!allowGas && !this.isSolidSupport(index))) return;
       const d = (i - x) ** 2 + (j - y) ** 2 + (k - z) ** 2;
       if ((d < d2 || (d === d2 && (best < 0 || index < best))) && predicate(index)) {
         best = index;

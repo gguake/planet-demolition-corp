@@ -31,7 +31,7 @@ export function detonate(sys: EntitySystem, e: Charge) {
     if (!site.grid.isEmpty(i) && (!cryo || site.grid.flags[i] & FLAG_FROZEN)) hits.push({ i, dist });
   });
   if (cryo) site.thermal.flashFreeze(e.pos, radius, stat('freezeDurationSec'));
-  sys.shockwave(e.pos, radius, toAlienCombatPower(basePower) * chainMult, e.chainDepth, cryo ? 'cryo' : 'bomb');
+  sys.shockwave(e.pos, radius, toAlienCombatPower(basePower) * chainMult, e.chainDepth, cryo ? 'cryo' : 'bomb', { by: 'player', toolId: e.kind });
   const damage = areaDamage(site, e.pos, source(site, e.kind));
   for (const { i, dist } of hits) damage(i, power * (1 + ((edge - 1) * dist) / radius));
 }

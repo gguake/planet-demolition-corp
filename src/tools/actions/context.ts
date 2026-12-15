@@ -1,3 +1,4 @@
+import { canHarm } from '../../entities/harm.ts';
 import type { AbductionMode, ToolId, ToolStatKey, UpgradeLevels } from '../../data/index.ts';
 import { requireToolStat, toAlienCombatPower } from '../../data/index.ts';
 import type { EntitySystem } from '../../entities/EntitySystem.ts';
@@ -29,6 +30,7 @@ export function ray(ctx: ToolContext, p: PickResult) {
   return direction(ctx.camera.origin, p.point);
 }
 export interface HitCellsOptions {
+  toolId: ToolId;
   laser?: boolean;
   bypass?: boolean;
   pick?: PickResult;
@@ -46,7 +48,7 @@ function pointRayDistance(point: Vec3, origin: Vec3, dir: Vec3) {
     cz = vx * dir.y - vy * dir.x;
   return Math.hypot(cx, cy, cz);
 }
-export function hitCells(ctx: ToolContext, cells: Set<number>, power: number, opts: HitCellsOptions = {}) {
+export function hitCells(ctx: ToolContext, cells: Set<number>, power: number, opts: HitCellsOptions) {
   const { grid } = ctx.site;
   const {
     laser = false,
@@ -71,8 +73,9 @@ export function hitCells(ctx: ToolContext, cells: Set<number>, power: number, op
       else if (corridorDir && pick && pointRayDistance(e.pos, pick.point, corridorDir) <= corridorHalfWidth + 0.85)
         hit = true;
     }
-    if (!hit) continue;
+    const cause = { by: 'player' as const, toolId: opts.toolId };
+    if (!hit || !canHarm(e, cause)) continue;
     if (bypass && e.kind === 'alien') ctx.entities.remove(e, 'bypassed');
-    else ctx.entities.hit(e, toAlienCombatPower(power), 0, laser || bypass, minAlienFrac);
+    else ctx.entities.hit(e, toAlienCombatPower(power), 0, laser || bypass, minAlienFrac, cause);
   }
 }

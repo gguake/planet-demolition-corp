@@ -1,3 +1,5 @@
+import { COSMIC_IDS, COSMIC_TOOLS } from './cosmicTools.ts';
+import type { CosmicTag, CosmicDeviceKind } from './cosmicTools.ts';
 /**
  * tools.ts — 철거 장비 16종 (은하 건설기계관리법 시행령 별표 3)
  *
@@ -29,13 +31,11 @@ export const TOOL_IDS = [
   'hyperspace_bypass',
   'seismic_thumper',
   'nanite_swarm',
-  'entropy_inverter',
-  'dimensional_slicer',
-  'reality_shredder',
+  ...COSMIC_IDS,
 ] as const;
 
-export type CoolingDeviceKind = 'cryo_tower' | 'dyson_cooler' | 'entropy_inverter';
-export type DeviceKind = CoolingDeviceKind | 'seismic_thumper' | 'nanite_hive';
+export type CoolingDeviceKind = 'cryo_tower' | 'dyson_cooler' | 'heat_death_executor';
+export type DeviceKind = CoolingDeviceKind | CosmicDeviceKind | 'seismic_thumper' | 'nanite_hive';
 export type ToolId = (typeof TOOL_IDS)[number];
 
 export type ToolStatKey =
@@ -98,7 +98,9 @@ export type ToolStatKey =
   | 'pulseIntervalSec'
   | 'stunSec'
   | 'creditSharePct'
-  | 'sliceThickness';
+  | 'sliceThickness' | 'spinupMaxPct' | 'detonations' | 'chargeSec' | 'perfectBonusPct'
+  | 'carryShell' | 'droneCount' | 'shaftRadius' | 'advance' | 'pressureMaxPct' | 'brittlePct'
+  | 'tetherPower' | 'tetherRange' | 'deployCapAdd' | 'autoTethers' | 'aftershockPct' | 'unfrozenBonus';
 
 export type ToolInputMode =
   /** 클릭 1회 = 1회 사용. 누르고 있으면 대기 시간마다 반복 */
@@ -128,11 +130,18 @@ export interface ToolUpgradeDef {
   maxLevel: number;
   mode: 'add' | 'mul';
   perLevel: number;
+  late?: { fromLevel: number; perLevel: number };
   /** 장비 해금보다 늦게 열리는 업그레이드만 지정 */
   unlockLicenseLevel?: number;
 }
 
 export interface ToolDef {
+  era: 'planetary' | 'cosmic';
+  branch?: CosmicTag | 'side';
+  tags?: readonly CosmicTag[];
+  gateEligible?: boolean;
+  freeUnits?: number;
+  shortKo?: string;
   id: ToolId;
   /** 툴바 순서 (1부터) */
   order: number;
@@ -165,7 +174,7 @@ export interface ToolDef {
 export const TOOLS: readonly ToolDef[] = [
   // ── 1. 곡괭이 ───────────────────────────────────────────────────────────
   {
-    id: 'pickaxe',
+    id: 'pickaxe', era: 'planetary', branch: 'pickaxe',
     order: 1,
     hotkey: '1',
     hotkeyCode: 'Digit1',
@@ -191,8 +200,9 @@ export const TOOLS: readonly ToolDef[] = [
         id: 'pickaxe_power',
         stat: 'power',
         nameKo: '곡괭이 날 재연마',
-        descKo: '타격 위력 ×2.0.',
-        maxLevel: 65,
+        descKo: '타격 위력 ×2.0. 18단계부터 ×3.6.',
+        late: { fromLevel: 18, perLevel: 3.6 },
+        maxLevel: 30,
         mode: 'mul',
         perLevel: 2,
       },
@@ -201,7 +211,7 @@ export const TOOLS: readonly ToolDef[] = [
         stat: 'swingsPerSec',
         nameKo: '손목 보호대',
         descKo: '초당 타격 +0.5회. 산재 예방 예산으로 구입한다.',
-        maxLevel: 16,
+        maxLevel: 14,
         mode: 'add',
         perLevel: 0.5,
       },
@@ -210,7 +220,7 @@ export const TOOLS: readonly ToolDef[] = [
         stat: 'carryVoxels',
         nameKo: '관성 전달 자루',
         descKo: '초과 피해가 넘어가는 칸 수 +1.',
-        maxLevel: 10,
+        maxLevel: 7,
         mode: 'add',
         perLevel: 1,
       },
@@ -220,7 +230,7 @@ export const TOOLS: readonly ToolDef[] = [
 
   // ── 2. 드릴 ─────────────────────────────────────────────────────────────
   {
-    id: 'drill',
+    id: 'drill', era: 'planetary', branch: 'drill',
     order: 2,
     hotkey: '2',
     hotkeyCode: 'Digit2',
@@ -247,8 +257,9 @@ export const TOOLS: readonly ToolDef[] = [
         id: 'drill_power',
         stat: 'power',
         nameKo: '초경 비트',
-        descKo: '드릴 위력 ×2.0.',
-        maxLevel: 55,
+        descKo: '드릴 위력 ×2.0. 17단계부터 ×3.6.',
+        late: { fromLevel: 17, perLevel: 3.6 },
+        maxLevel: 26,
         mode: 'mul',
         perLevel: 2,
       },
@@ -266,7 +277,7 @@ export const TOOLS: readonly ToolDef[] = [
         stat: 'depth',
         nameKo: '연장 로드',
         descKo: '굴착 깊이 +3칸.',
-        maxLevel: 12,
+        maxLevel: 10,
         mode: 'add',
         perLevel: 3,
       },
@@ -275,7 +286,7 @@ export const TOOLS: readonly ToolDef[] = [
         stat: 'cooldownSec',
         nameKo: '고회전 모터',
         descKo: '재사용 대기 ×0.92.',
-        maxLevel: 12,
+        maxLevel: 11,
         mode: 'mul',
         perLevel: 0.92,
       },
@@ -285,7 +296,7 @@ export const TOOLS: readonly ToolDef[] = [
 
   // ── 3. 산업용 폭탄 ──────────────────────────────────────────────────────
   {
-    id: 'bomb',
+    id: 'bomb', era: 'planetary', branch: 'bomb',
     order: 3,
     hotkey: '3',
     hotkeyCode: 'Digit3',
@@ -321,8 +332,9 @@ export const TOOLS: readonly ToolDef[] = [
         id: 'bomb_power',
         stat: 'power',
         nameKo: '고성능 장약',
-        descKo: '폭발 위력 ×2.12.',
-        maxLevel: 50,
+        descKo: '폭발 위력 ×2.12. 18단계부터 ×3.6.',
+        late: { fromLevel: 18, perLevel: 3.6 },
+        maxLevel: 27,
         mode: 'mul',
         perLevel: 2.12,
       },
@@ -331,7 +343,7 @@ export const TOOLS: readonly ToolDef[] = [
         stat: 'aoeRadius',
         nameKo: '성형 작약',
         descKo: '폭발 반지름 +0.7칸.',
-        maxLevel: 12,
+        maxLevel: 10,
         mode: 'add',
         perLevel: 0.7,
       },
@@ -340,7 +352,7 @@ export const TOOLS: readonly ToolDef[] = [
         stat: 'maxArmed',
         nameKo: '다연발 기폭기',
         descKo: '동시 설치 수 +1.',
-        maxLevel: 10,
+        maxLevel: 8,
         mode: 'add',
         perLevel: 1,
       },
@@ -349,7 +361,7 @@ export const TOOLS: readonly ToolDef[] = [
         stat: 'chainBonusPct',
         nameKo: '유폭 유도 배선',
         descKo: '연쇄 단계당 피해 +10%p.',
-        maxLevel: 12,
+        maxLevel: 11,
         mode: 'add',
         perLevel: 0.1,
       },
@@ -368,7 +380,7 @@ export const TOOLS: readonly ToolDef[] = [
 
   // ── 4. 외계인 노예 로봇 ─────────────────────────────────────────────────
   {
-    id: 'slave_robot',
+    id: 'slave_robot', era: 'planetary', branch: 'pickaxe',
     order: 4,
     hotkey: '4',
     hotkeyCode: 'Digit4',
@@ -397,7 +409,7 @@ export const TOOLS: readonly ToolDef[] = [
         stat: 'swingIntervalSec',
         nameKo: '관절 윤활유',
         descKo: '타격 간격 ×0.90.',
-        maxLevel: 15,
+        maxLevel: 12,
         mode: 'mul',
         perLevel: 0.9,
       },
@@ -406,7 +418,7 @@ export const TOOLS: readonly ToolDef[] = [
         stat: 'moveSpeed',
         nameKo: '무한궤도 교체',
         descKo: '이동 속도 +0.8칸/초.',
-        maxLevel: 12,
+        maxLevel: 9,
         mode: 'add',
         perLevel: 0.8,
       },
@@ -415,7 +427,7 @@ export const TOOLS: readonly ToolDef[] = [
         stat: 'maxUnits',
         nameKo: '파견 인력 증원 승인',
         descKo: '동시 배치 대수 +1.',
-        maxLevel: 18,
+        maxLevel: 11,
         mode: 'add',
         perLevel: 1,
       },
@@ -424,7 +436,7 @@ export const TOOLS: readonly ToolDef[] = [
         stat: 'powerMult',
         nameKo: '동기 부여 회로',
         descKo: '곡괭이 위력 대비 배율 +2.',
-        maxLevel: 18,
+        maxLevel: 10,
         mode: 'add',
         perLevel: 2,
       },
@@ -433,7 +445,7 @@ export const TOOLS: readonly ToolDef[] = [
         stat: 'costMult',
         nameKo: '인력 파견 수수료 인하',
         descKo: '투하 비용 ×0.92.',
-        maxLevel: 10,
+        maxLevel: 8,
         mode: 'mul',
         perLevel: 0.92,
       },
@@ -443,7 +455,7 @@ export const TOOLS: readonly ToolDef[] = [
 
   // ── 5. 쓸데없이 고등한 냉각기 ───────────────────────────────────────────
   {
-    id: 'cryo_tower',
+    id: 'cryo_tower', era: 'planetary', branch: 'cooling',
     order: 5,
     hotkey: '5',
     hotkeyCode: 'Digit5',
@@ -514,7 +526,7 @@ export const TOOLS: readonly ToolDef[] = [
 
   // ── 6. 납치 광선 / 생물 투하기 ──────────────────────────────────────────
   {
-    id: 'abduction_beam',
+    id: 'abduction_beam', era: 'planetary', branch: 'bio',
     order: 6,
     hotkey: '6',
     hotkeyCode: 'Digit6',
@@ -557,6 +569,11 @@ export const TOOLS: readonly ToolDef[] = [
         perLevel: 0.85,
       },
       {
+        id: 'beam_genome', stat: 'efficiencyMult', nameKo: '생체 잠재력 무기한 재평가',
+        descKo: '방출 개체의 공격력·냉각량·체력 +6%/단계 (상한 없음). 반경·속도·관통·포획 돌파력도 완만히 상승하며 광역 생태 검역 방주에 그대로 계승됩니다.',
+        maxLevel: Infinity, mode: 'add', perLevel: .06,
+      },
+      {
         id: 'beam_reeducation',
         stat: 'efficiencyMult',
         nameKo: '직무 적응 교육',
@@ -571,7 +588,7 @@ export const TOOLS: readonly ToolDef[] = [
 
   // ── 7. 극저온 폭탄 ──────────────────────────────────────────────────────
   {
-    id: 'cryo_bomb',
+    id: 'cryo_bomb', era: 'planetary', branch: 'side',
     order: 7,
     hotkey: '7',
     hotkeyCode: 'Digit7',
@@ -610,7 +627,7 @@ export const TOOLS: readonly ToolDef[] = [
         stat: 'power',
         nameKo: '취성 파쇄 탄두',
         descKo: '고체 피해 ×2.12.',
-        maxLevel: 40,
+        maxLevel: 25,
         mode: 'mul',
         perLevel: 2.12,
       },
@@ -619,7 +636,7 @@ export const TOOLS: readonly ToolDef[] = [
         stat: 'aoeRadius',
         nameKo: '광역 냉매 분사',
         descKo: '폭발·동결 반지름 +0.75칸.',
-        maxLevel: 10,
+        maxLevel: 7,
         mode: 'add',
         perLevel: 0.75,
       },
@@ -628,7 +645,7 @@ export const TOOLS: readonly ToolDef[] = [
         stat: 'freezeDurationSec',
         nameKo: '서냉 방지 코팅',
         descKo: '급속 동결 지속 +8초.',
-        maxLevel: 10,
+        maxLevel: 8,
         mode: 'add',
         perLevel: 8,
       },
@@ -638,7 +655,7 @@ export const TOOLS: readonly ToolDef[] = [
 
   // ── 8. 궤도 채굴 레이저 ─────────────────────────────────────────────────
   {
-    id: 'orbital_laser',
+    id: 'orbital_laser', era: 'planetary', branch: 'drill',
     order: 8,
     hotkey: '8',
     hotkeyCode: 'Digit8',
@@ -648,13 +665,13 @@ export const TOOLS: readonly ToolDef[] = [
     taglineKo: '누르는 동안 유료. 지속 절삭.',
     descKo:
       '궤도 위성에서 내리꽂는 지속 플라스마 빔. 누르고 있는 동안 조준선을 따라 깎아 내며 미터기가 돌아간다. 요금은 초 단위로 청구되고 청구서는 광속으로 도착한다.',
-    unlockLicenseLevel: 5,
-    unlockTier: 3,
+    unlockLicenseLevel: 7,
+    unlockTier: 4,
     inputMode: 'hold',
     costKind: 'per_tick',
     usageCostCredits: 0,
     fluid: { damageMult: 0.5, yieldMult: 0 },
-    baseStats: { power: 57200, armorPiercePct: 0.0025, ticksPerSec: 10, pierceDepth: 4, beamRadius: 1, costPerTick: 0.25, costMult: 1 },
+    baseStats: { power: 6e7, armorPiercePct: 0.0035, ticksPerSec: 10, pierceDepth: 4, beamRadius: 1, costPerTick: 0.25, costMult: 1 },
     mechanicsKo: [
       '누르고 있는 동안 초당 여러 차례 광선을 조사하며 매 판정마다 요금이 차감된다.',
       '조준한 표면부터 관통 깊이만큼 광선 반경 안의 복셀에 기본 위력과 장갑 관통 피해를 준다.',
@@ -667,7 +684,7 @@ export const TOOLS: readonly ToolDef[] = [
         stat: 'power',
         nameKo: '증폭 결정 교체',
         descKo: '판정당 피해 ×2.0.',
-        maxLevel: 40,
+        maxLevel: 14,
         mode: 'mul',
         perLevel: 2,
       },
@@ -676,7 +693,7 @@ export const TOOLS: readonly ToolDef[] = [
         stat: 'pierceDepth',
         nameKo: '초점 심도 연장',
         descKo: '관통 깊이 +3칸.',
-        maxLevel: 12,
+        maxLevel: 6,
         mode: 'add',
         perLevel: 3,
       },
@@ -685,7 +702,7 @@ export const TOOLS: readonly ToolDef[] = [
         stat: 'beamRadius',
         nameKo: '빔 확산기',
         descKo: '광선 반지름 +1칸.',
-        maxLevel: 7,
+        maxLevel: 5,
         mode: 'add',
         perLevel: 1,
       },
@@ -694,7 +711,7 @@ export const TOOLS: readonly ToolDef[] = [
         stat: 'costMult',
         nameKo: '심야 전기 요금제',
         descKo: '판정당 요금 ×0.88.',
-        maxLevel: 12,
+        maxLevel: 7,
         mode: 'mul',
         perLevel: 0.88,
       },
@@ -704,7 +721,7 @@ export const TOOLS: readonly ToolDef[] = [
 
   // ── 9. 중력 파쇄기 ──────────────────────────────────────────────────────
   {
-    id: 'singularity_crusher',
+    id: 'singularity_crusher', era: 'planetary', branch: 'bomb',
     order: 9,
     hotkey: '9',
     hotkeyCode: 'Digit9',
@@ -714,13 +731,13 @@ export const TOOLS: readonly ToolDef[] = [
     taglineKo: '유료. 방어 관통 내파.',
     descKo:
       '조준 지점에 0.3초짜리 인공 특이점을 열어 주변을 안쪽으로 구겨 넣는다. 단단한 것일수록 더 아프게 부서진다. 중력은 액체와 고체를 가리지 않는다. 사용 후 반경 내 시계는 전부 다시 맞춰야 한다.',
-    unlockLicenseLevel: 8,
-    unlockTier: 4,
+    unlockLicenseLevel: 5,
+    unlockTier: 3,
     inputMode: 'click',
     costKind: 'per_use',
-    usageCostCredits: 22,
+    usageCostCredits: 10,
     fluid: { damageMult: 1, yieldMult: 0.5 },
-    baseStats: { power: 1.77e9, aoeRadius: 3.5, cooldownSec: 9, armorPiercePct: 0.2, costMult: 1 },
+    baseStats: { power: 4.5e6, aoeRadius: 3.5, cooldownSec: 9, armorPiercePct: 0.12, costMult: 1 },
     mechanicsKo: [
       '조준 지점 안쪽을 중심으로 구형 내파를 일으켜 범위 내 모든 복셀에 균일한 피해를 준다.',
       '기본 위력에 더해 복셀 최대 체력에 비례하는 장갑 관통 피해를 입힌다 (거리 감쇠 없음).',
@@ -733,7 +750,7 @@ export const TOOLS: readonly ToolDef[] = [
         stat: 'power',
         nameKo: '특이점 질량 증설',
         descKo: '기본 피해 ×2.12.',
-        maxLevel: 34,
+        maxLevel: 18,
         mode: 'mul',
         perLevel: 2.12,
       },
@@ -742,7 +759,7 @@ export const TOOLS: readonly ToolDef[] = [
         stat: 'aoeRadius',
         nameKo: '조석력 확장',
         descKo: '내파 반지름 +0.7칸.',
-        maxLevel: 10,
+        maxLevel: 7,
         mode: 'add',
         perLevel: 0.7,
       },
@@ -751,7 +768,7 @@ export const TOOLS: readonly ToolDef[] = [
         stat: 'cooldownSec',
         nameKo: '특이점 재충전 가속',
         descKo: '재사용 대기 ×0.9.',
-        maxLevel: 12,
+        maxLevel: 8,
         mode: 'mul',
         perLevel: 0.9,
       },
@@ -760,7 +777,7 @@ export const TOOLS: readonly ToolDef[] = [
         stat: 'armorPiercePct',
         nameKo: '로슈 한계 조율',
         descKo: '최대 체력 비례 피해 +4%p.',
-        maxLevel: 12,
+        maxLevel: 7,
         mode: 'add',
         perLevel: 0.04,
       },
@@ -770,7 +787,7 @@ export const TOOLS: readonly ToolDef[] = [
 
   // ── 10. 다이슨 냉각 사이펀 ──────────────────────────────────────────────
   {
-    id: 'dyson_cooler',
+    id: 'dyson_cooler', era: 'planetary', branch: 'cooling',
     order: 10,
     hotkey: '0',
     hotkeyCode: 'Digit0',
@@ -780,13 +797,13 @@ export const TOOLS: readonly ToolDef[] = [
     taglineKo: '설치 유료. 별 하나를 통째로 식힌다.',
     descKo:
       '별을 감싸 에너지를 뽑아 쓰려던 다이슨 구의 설계도를 거꾸로 읽어 만들었다. 뽑아낸 열은 초공간 배수로를 통해 "다른 부서 소관"으로 흘려보낸다. 항성 규모 열량을 초 단위로 빼낸다.',
-    unlockLicenseLevel: 7,
-    unlockTier: 4,
+    unlockLicenseLevel: 6,
+    unlockTier: 3,
     inputMode: 'place',
     costKind: 'per_unit',
     usageCostCredits: 150,
     fluid: { damageMult: 0, yieldMult: 0 },
-    baseStats: { coolingKps: 200, auraRadius: 5, auraTempFactor: 0.004, floorTempK: 1, maxUnits: 1, costMult: 1 },
+    baseStats: { coolingKps: 120, auraRadius: 5, auraTempFactor: 0.004, floorTempK: 1, maxUnits: 1, costMult: 1 },
     mechanicsKo: [
       '표면 상공에 설치해 천체 전역 온도를 빠른 속도로 냉각 하한까지 떨어뜨린다.',
       '강력한 국소 냉기 반경 덕분에 별 전체가 식기 전에도 주변 플라스마부터 바로 캘 수 있다.',
@@ -798,7 +815,7 @@ export const TOOLS: readonly ToolDef[] = [
         stat: 'coolingKps',
         nameKo: '초공간 배수로 확장',
         descKo: '냉각 속도 ×1.3.',
-        maxLevel: 14,
+        maxLevel: 9,
         mode: 'mul',
         perLevel: 1.3,
       },
@@ -807,7 +824,7 @@ export const TOOLS: readonly ToolDef[] = [
         stat: 'maxUnits',
         nameKo: '사이펀 추가 설치 인가',
         descKo: '동시 설치 수 +1.',
-        maxLevel: 4,
+        maxLevel: 3,
         mode: 'add',
         perLevel: 1,
       },
@@ -819,7 +836,7 @@ export const TOOLS: readonly ToolDef[] = [
         maxLevel: 1,
         mode: 'mul',
         perLevel: 0.005,
-        unlockLicenseLevel: 11,
+        unlockLicenseLevel: 8,
       },
     ],
     accentHex: '#6fd6c8',
@@ -827,7 +844,7 @@ export const TOOLS: readonly ToolDef[] = [
 
   // ── 11. 초공간 우회도로 건설기 ──────────────────────────────────────────
   {
-    id: 'hyperspace_bypass',
+    id: 'hyperspace_bypass', era: 'planetary', branch: 'bomb',
     order: 11,
     hotkey: '-',
     hotkeyCode: 'Minus',
@@ -863,7 +880,7 @@ export const TOOLS: readonly ToolDef[] = [
         stat: 'power',
         nameKo: '차로 증설 예산',
         descKo: '기본 피해 ×2.12.',
-        maxLevel: 28,
+        maxLevel: 11,
         mode: 'mul',
         perLevel: 2.12,
       },
@@ -872,7 +889,7 @@ export const TOOLS: readonly ToolDef[] = [
         stat: 'corridorHalfWidth',
         nameKo: '갓길 확보',
         descKo: '통로 반폭 +2칸 (최대 29×29 단면).',
-        maxLevel: 6,
+        maxLevel: 3,
         mode: 'add',
         perLevel: 2,
       },
@@ -881,7 +898,7 @@ export const TOOLS: readonly ToolDef[] = [
         stat: 'cooldownSec',
         nameKo: '인허가 패스트트랙',
         descKo: '재사용 대기 ×0.9.',
-        maxLevel: 12,
+        maxLevel: 5,
         mode: 'mul',
         perLevel: 0.9,
       },
@@ -898,7 +915,7 @@ export const TOOLS: readonly ToolDef[] = [
     accentHex: '#ffd76a',
   },
   {
-    id: 'seismic_thumper', order: 12, hotkey: '=', hotkeyCode: 'Equal', glyph: '〰',
+    id: 'seismic_thumper', era: 'planetary', branch: 'drill', order: 12, hotkey: '=', hotkeyCode: 'Equal', glyph: '〰',
     nameKo: '지진파 타격기', nameEn: 'Seismic Thumper', taglineKo: '설치 유료. 주기적 암반 진동 + 외계인 기절. 무료 재배치.',
     descKo: '표면에 앵커를 박아 일정 주기로 지각을 두드린다. 충격파가 번질 때마다 주변 암반에 균열이 가고 근처 외계인들은 정신을 못 차린다. 소음 민원 서류는 진동으로 바닥에 떨어졌다.', unlockLicenseLevel: 4, unlockTier: 2,
     inputMode: 'place', costKind: 'per_unit', usageCostCredits: 42,
@@ -912,21 +929,21 @@ export const TOOLS: readonly ToolDef[] = [
     ],
     upgrades: [
       { id: 'seismic_power', stat: 'power', nameKo: '피스톤 압력 증대', descKo: '충격파 위력 ×2.53.',
-        maxLevel: 26, mode: 'mul', perLevel: 2.53 },
+        maxLevel: 16, mode: 'mul', perLevel: 2.53 },
       { id: 'seismic_aoe_radius', stat: 'aoeRadius', nameKo: '진동판 확장', descKo: '진동 반경 +0.55칸.',
-        maxLevel: 10, mode: 'add', perLevel: 0.55 },
+        maxLevel: 7, mode: 'add', perLevel: 0.55 },
       { id: 'seismic_pulse_interval_sec', stat: 'pulseIntervalSec', nameKo: '회전축 윤활', descKo: '진동 주기 ×0.88.',
-        maxLevel: 12, mode: 'mul', perLevel: 0.88 },
+        maxLevel: 7, mode: 'mul', perLevel: 0.88 },
       { id: 'seismic_stun_sec', stat: 'stunSec', nameKo: '공명 주파수 동조', descKo: '외계인 기절 시간 +0.25초.',
-        maxLevel: 8, mode: 'add', perLevel: 0.25 },
+        maxLevel: 7, mode: 'add', perLevel: 0.25 },
       { id: 'seismic_max_units', stat: 'maxUnits', nameKo: '타격반 증설 인가', descKo: '동시 설치 수 +1.',
-        maxLevel: 6, mode: 'add', perLevel: 1 },
+        maxLevel: 5, mode: 'add', perLevel: 1 },
       { id: 'seismic_cost_mult', stat: 'costMult', nameKo: '앵커 재활용 규격', descKo: '설치비 ×0.88.',
-        maxLevel: 10, mode: 'mul', perLevel: 0.88 },
+        maxLevel: 7, mode: 'mul', perLevel: 0.88 },
     ],
   },
   {
-    id: 'nanite_swarm', order: 13, hotkey: 'Z', hotkeyCode: 'KeyZ', glyph: '⬡',
+    id: 'nanite_swarm', era: 'planetary', branch: 'pickaxe', order: 13, hotkey: 'Z', hotkeyCode: 'KeyZ', glyph: '⬡',
     nameKo: '나노봇 군집', nameEn: 'Nanite Swarm', taglineKo: '설치 유료. 주변 분해 + 매각 선별 수당.',
     descKo: '외주 재활용 업체가 파견한 현미경 크기의 분해 군집. 알아서 주변 광물을 갉아먹고 그 자리에서 등급을 분류해 매각 크레딧에 선별 수당을 얹어 준다. 인원 파악은 포기했다.', unlockLicenseLevel: 8, unlockTier: 4,
     inputMode: 'place', costKind: 'per_unit', usageCostCredits: 60,
@@ -939,98 +956,20 @@ export const TOOLS: readonly ToolDef[] = [
     ],
     upgrades: [
       { id: 'nanite_power', stat: 'power', nameKo: '절삭 분자 개량', descKo: '분해 위력 ×3.24.',
-        maxLevel: 26, mode: 'mul', perLevel: 3.24 },
+        maxLevel: 10, mode: 'mul', perLevel: 3.24 },
       { id: 'nanite_aoe_radius', stat: 'aoeRadius', nameKo: '군집 전개 확장', descKo: '작동 반경 +0.55칸.',
-        maxLevel: 10, mode: 'add', perLevel: 0.55 },
+        maxLevel: 5, mode: 'add', perLevel: 0.55 },
       { id: 'nanite_pulse_interval_sec', stat: 'pulseIntervalSec', nameKo: '군집 신호 동기화', descKo: '작동 주기 ×0.9.',
-        maxLevel: 12, mode: 'mul', perLevel: 0.9 },
+        maxLevel: 5, mode: 'mul', perLevel: 0.9 },
       { id: 'nanite_credit_share_pct', stat: 'creditSharePct', nameKo: '고순도 잔재 선별', descKo: '매각 선별 수당 +4%p.',
-        maxLevel: 10, mode: 'add', perLevel: 0.04 },
+        maxLevel: 4, mode: 'add', perLevel: 0.04 },
       { id: 'nanite_max_units', stat: 'maxUnits', nameKo: '여왕봇 추가 배치', descKo: '동시 설치 수 +1.',
-        maxLevel: 6, mode: 'add', perLevel: 1 },
-      { id: 'nanite_cost_mult', stat: 'costMult', nameKo: '군집 회수 망 정비', descKo: '설치비 ×0.88.',
-        maxLevel: 10, mode: 'mul', perLevel: 0.88 },
-    ],
-  },
-  {
-    id: 'entropy_inverter', order: 14, hotkey: 'X', hotkeyCode: 'KeyX', glyph: '❄',
-    nameKo: '엔트로피 역전기', nameEn: 'Entropy Inverter', taglineKo: '설치 유료. 마이크로켈빈대 극저온 냉각.',
-    descKo: '현장의 열기를 다른 시공간의 다음 회계연도로 이월시키는 설비. 열을 떠안는 미래 부서의 사전 동의를 생략하는 극저온 특례 조항이 적용된다.', unlockLicenseLevel: 13, unlockTier: 7,
-    inputMode: 'place', costKind: 'per_unit', usageCostCredits: 85,
-    fluid: { damageMult: 0.15, yieldMult: 0 }, accentHex: '#96dbff',
-    baseStats: { coolingKps: 460, auraRadius: 4, auraTempFactor: 0.5, floorTempK: 0.00001, maxUnits: 1, costMult: 1 },
-    mechanicsKo: [
-      '전역 온도를 마이크로켈빈 영역의 냉각 하한까지 낮춰 이종 재질의 동결 경계를 넘긴다.',
-      '냉기 반경 안에서는 국소 냉각 배율이 적용되어 주변부터 먼저 언다.',
-      '계약 종료 시 회수되며 설치비는 환급되지 않는다.',
-    ],
-    upgrades: [
-      { id: 'entropy_cooling_kps', stat: 'coolingKps', nameKo: '열 역수송 증폭', descKo: '냉각 속도 ×1.3.',
-        maxLevel: 14, mode: 'mul', perLevel: 1.3 },
-      { id: 'entropy_aura_radius', stat: 'auraRadius', nameKo: '극저온 차폐 확장', descKo: '냉기 반경 +0.75칸.',
-        maxLevel: 8, mode: 'add', perLevel: 0.75 },
-      { id: 'entropy_aura_temp_factor', stat: 'auraTempFactor', nameKo: '다중 열차단막', descKo: '국소 온도 배율 ×0.85.',
-        maxLevel: 5, mode: 'mul', perLevel: 0.85 },
-      { id: 'entropy_floor_temp_k', stat: 'floorTempK', nameKo: '미세 온도 인가', descKo: '도달 최저 온도를 10 µK에서 1 µK로 낮춘다.',
-        maxLevel: 1, mode: 'mul', perLevel: 1e-6 / 1e-5 },
-      { id: 'entropy_max_units', stat: 'maxUnits', nameKo: '역전 회로 증설', descKo: '동시 설치 수 +1.',
         maxLevel: 4, mode: 'add', perLevel: 1 },
-      { id: 'entropy_cost_mult', stat: 'costMult', nameKo: '단열재 재사용', descKo: '설치비 ×0.88.',
-        maxLevel: 5, mode: 'mul', perLevel: 0.88 },
+      { id: 'nanite_cost_mult', stat: 'costMult', nameKo: '군집 회수 망 정비', descKo: '설치비 ×0.88.',
+        maxLevel: 4, mode: 'mul', perLevel: 0.88 },
     ],
   },
-  {
-    id: 'dimensional_slicer', order: 15, hotkey: 'C', hotkeyCode: 'KeyC', glyph: '◫',
-    nameKo: '차원 절단기', nameEn: 'Dimensional Slicer', taglineKo: '유료. 시선 평면으로 단면을 통째로 절단.',
-    descKo: '공간 좌표 한 장을 설계 도면째로 오려 낸다. 절단면 위에 은하 여러 개가 겹쳐 있어도 절단 수수료는 한 건으로 정산된다.', unlockLicenseLevel: 15, unlockTier: 8,
-    inputMode: 'click', costKind: 'per_use', usageCostCredits: 72,
-    fluid: { damageMult: 0.15, yieldMult: 0 }, accentHex: '#d3adf2',
-    baseStats: { power: 3.1e16, sliceThickness: 1, armorPiercePct: 0.012, cooldownSec: 9, yieldMult: 0.78 },
-    mechanicsKo: [
-      '조준점을 지나는 시선 수직 평면의 절단 두께 안 복셀에 기본 위력과 장갑 관통 피해를 준다.',
-      '동결 필수 재질은 얼었을 때만 피해를 받으며, 파괴 보상에 회수 배율이 적용된다.',
-      '사용 후 재사용 대기 시간이 지나면 다시 절단할 수 있다.',
-    ],
-    upgrades: [
-      { id: 'dimensional_power', stat: 'power', nameKo: '절단선 장력 강화', descKo: '절단 위력 ×2.32.',
-        maxLevel: 24, mode: 'mul', perLevel: 2.32 },
-      { id: 'dimensional_slice_thickness', stat: 'sliceThickness', nameKo: '절단 단면 확장', descKo: '절단 두께 +1.5칸.',
-        maxLevel: 6, mode: 'add', perLevel: 1.5 },
-      { id: 'dimensional_armor_pierce_pct', stat: 'armorPiercePct', nameKo: '위상 좌표 정렬', descKo: '장갑 관통률 +0.4%p.',
-        maxLevel: 12, mode: 'add', perLevel: 0.004 },
-      { id: 'dimensional_cooldown_sec', stat: 'cooldownSec', nameKo: '재투영 회로 가속', descKo: '재사용 대기 ×0.92.',
-        maxLevel: 12, mode: 'mul', perLevel: 0.92 },
-      { id: 'dimensional_yield_mult', stat: 'yieldMult', nameKo: '절삭편 회수 장치', descKo: '회수 보상 배율 +4%p.',
-        maxLevel: 5, mode: 'add', perLevel: 0.04 },
-    ],
-  },
-  {
-    id: 'reality_shredder', order: 16, hotkey: 'V', hotkeyCode: 'KeyV', glyph: '✦',
-    nameKo: '현실 분쇄기', nameEn: 'Reality Shredder', taglineKo: '누르는 동안 유료. 구형 범위 연속 분쇄.',
-    descKo: '시공간과 존재 증명 서류를 아주 얇게 여러 번 갈아 낸다. 방아쇠에서 손을 떼는 순간 계량기도 깔끔하게 멈추므로 과다 청구 시비는 받지 않는다.', unlockLicenseLevel: 19, unlockTier: 10,
-    inputMode: 'hold', costKind: 'per_tick', usageCostCredits: 0,
-    fluid: { damageMult: 0.15, yieldMult: 0 }, accentHex: '#f0ab97',
-    baseStats: { power: 1.01e19, aoeRadius: 2.4, ticksPerSec: 4, armorPiercePct: 0.008, costPerTick: 3, yieldMult: 0.72 },
-    mechanicsKo: [
-      '누르고 있는 동안 초당 여러 차례 구형 범위의 복셀에 기본 위력과 장갑 관통 피해를 준다.',
-      '매 판정 직전 요금을 확인하며, 잔액이 부족하면 자동으로 멈춘다.',
-      '동결 필수 재질은 얼었을 때만 피해를 받으며, 파괴 보상에 회수 배율이 적용된다.',
-    ],
-    upgrades: [
-      { id: 'reality_power', stat: 'power', nameKo: '현실 압착 출력', descKo: '분쇄 위력 ×2.4.',
-        maxLevel: 24, mode: 'mul', perLevel: 2.4 },
-      { id: 'reality_aoe_radius', stat: 'aoeRadius', nameKo: '분쇄구 확장', descKo: '분쇄 반경 +0.35칸.',
-        maxLevel: 10, mode: 'add', perLevel: 0.35 },
-      { id: 'reality_ticks_per_sec', stat: 'ticksPerSec', nameKo: '분쇄 펄스 가속', descKo: '초당 판정 +0.5회.',
-        maxLevel: 10, mode: 'add', perLevel: 0.5 },
-      { id: 'reality_armor_pierce_pct', stat: 'armorPiercePct', nameKo: '위상 장갑 관통', descKo: '장갑 관통률 +0.3%p.',
-        maxLevel: 12, mode: 'add', perLevel: 0.003 },
-      { id: 'reality_cost_per_tick', stat: 'costPerTick', nameKo: '분쇄 전력 회생', descKo: '판정당 요금 ×0.88.',
-        maxLevel: 10, mode: 'mul', perLevel: 0.88 },
-      { id: 'reality_yield_mult', stat: 'yieldMult', nameKo: '잔여 현실 수집기', descKo: '회수 보상 배율 +5%p.',
-        maxLevel: 5, mode: 'add', perLevel: 0.05 },
-    ],
-  },
+  ...COSMIC_TOOLS,
 ] as const;
 
 export const TOOL_BY_ID: Readonly<Record<ToolId, ToolDef>> = Object.fromEntries(
@@ -1041,12 +980,13 @@ export function getTool(id: ToolId): ToolDef {
   return TOOL_BY_ID[id];
 }
 
-export function getToolByHotkeyCode(code: string): ToolDef | undefined {
-  return TOOLS.find((t) => t.hotkeyCode === code);
+export function getToolByHotkeyCode(code: string, era: ToolDef['era'] = 'planetary'): ToolDef | undefined {
+  return TOOLS.find((t) => t.era === era && t.hotkeyCode === code);
 }
 
-export function getUnlockedTools(licenseLevel: number): ToolDef[] {
-  return TOOLS.filter((t) => t.unlockLicenseLevel <= licenseLevel);
+export function getUnlockedTools(licenseLevel: number, developed: readonly ToolId[] = []): ToolDef[] {
+  return TOOLS.filter(t => licenseLevel >= 11 ? t.era === 'cosmic' && developed.includes(t.id) :
+    t.era === 'planetary' && t.unlockLicenseLevel <= licenseLevel);
 }
 
 /** 납치 광선의 두 가지 모드 */

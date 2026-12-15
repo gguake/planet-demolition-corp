@@ -1,3 +1,7 @@
+import type { CosmicActor } from '../entities/CosmicEntity.ts';
+import { getAlienTrait } from '../data/aliens.ts';
+import { isCosmicDevice } from '../data/cosmicTools.ts';
+import { bioSoft } from '../data/bio.ts';
 import * as THREE from 'three';
 import type { EntityKind } from '../core/EventBus.ts';
 import type { Vec3 } from '../core/rng.ts';
@@ -9,7 +13,16 @@ import type { DeviceKind } from '../entities/Device.ts';
 import { workFactor } from '../entities/Alien.ts';
 import type { Entity } from '../entities/EntitySystem.ts';
 import type { AssetLoader } from './AssetLoader.ts';
+export function cosmicPose(a: CosmicActor, time: number): RenderEntity {
+  const evolved = a.kind === 'evolved';
+  return { id:a.id, modelKey:evolved ? getAlienTrait(a.primary).modelKey : a.species, pos:a.pos, up:{ x:0,y:1,z:0 },
+    ecology:a.kind, scale:evolved ? (a.bred ? 4 : a.secondary ? 6 : 5) : 5.6,
+    grounded:false, time, tintHex:evolved ? '#73d9ff' : undefined,
+    yaw:time*(evolved ? .23 : .48)+a.id, bob:.32*Math.sin(time*1.6+a.id),
+    pulse:1+.045*Math.sin(time*2.8+a.id) };
+}
 export interface RenderEntity {
+  ecology?: CosmicActor['kind'];
   id: number;
   kind?: EntityKind;
   supportIndex?: number;
@@ -76,7 +89,7 @@ export function entityPose(e: Entity, site: Site, reducedMotion = false, relocat
       if (frost?.behavior.kind === 'frost_aura')
         pose.aura =
           frost.behavior.auraRadius *
-          (e.origin === 'deployed' ? workFactor(e) * site.buffs.policyStats.alienEffMult * requireToolStat('abduction_beam', 'efficiencyMult', site.account.upgradeLevels) : 1);
+          (e.origin === 'deployed' ? bioSoft(workFactor(e) * site.buffs.policyStats.alienEffMult * requireToolStat('abduction_beam', 'efficiencyMult', site.account.upgradeLevels), .6) : 1);
     }
   } else if (e.kind === 'bomb' || e.kind === 'cryo_bomb') {
     pose.scale = Math.min(1.35, Math.max(0.95, e.scale * 1.08));
@@ -90,10 +103,15 @@ export function entityPose(e: Entity, site: Site, reducedMotion = false, relocat
     pose.bob = 0.14 * Math.sin(t + e.id);
   } else {
     pose.scale = Math.min(2, Math.max(1.1, size / 24));
-    if (e.kind === 'cryo_tower' || e.kind === 'entropy_inverter') {
+    if (e.kind === 'cryo_tower' || e.kind === 'heat_death_executor') {
       pose.aura = requireToolStat(e.kind, 'auraRadius', site.account.upgradeLevels);
       pose.yaw = e.kind === 'cryo_tower' ? t : 0.12 * Math.sin(t * 0.8);
-      if (e.kind === 'entropy_inverter') pose.stroke = reducedMotion ? 0 : t * 0.8;
+      if (e.kind === 'heat_death_executor') pose.stroke = reducedMotion ? 0 : t * 0.8;
+    } else if (isCosmicDevice(e.kind)) {
+      const focused = "progress" in e && (e.progress?.focusUntil ?? 0) > t;
+      pose.yaw = t * (focused ? 3 : 1);
+      pose.bob = .24 + .11 * Math.sin(t * 3);
+      pose.pulse = 1 + (focused ? .13 : .04) * Math.sin(t * 6);
     } else if (e.kind === 'seismic_thumper') {
       const interval = requireToolStat(e.kind, 'pulseIntervalSec', site.account.upgradeLevels);
       const phase = 1 - Math.max(0, (e.nextPulse ?? t + interval) - t) / interval;
@@ -217,7 +235,7 @@ export class EntityRenderer {
     const motion = { value: 0 };
     const partMotion: Partial<Record<string, string>> = {
       seismic_thumper: 'if (position.y > 0.75 && abs(position.x) < 0.25) transformed.y += uMotion;',
-      entropy_inverter: `if (position.y > 0.68 && position.y < 1.44 && abs(position.z) < 0.7) {
+      heat_death_executor: `if (position.y > 0.68 && position.y < 1.44 && abs(position.z) < 0.7) {
         bool upper = position.y > 1.1;
         float center = upper ? 0.17 : -0.22;
         vec2 p = position.xz - vec2(center,0.);
@@ -246,7 +264,7 @@ export class EntityRenderer {
       const tint = (m: THREE.Material) => {
         if (!(m instanceof THREE.MeshStandardMaterial)) return m;
         const copy = m.clone();
-        if (partShader && (e.modelKey !== 'entropy_inverter' || ['Aqua', 'Frost'].includes(m.name))) {
+        if (partShader && (e.modelKey !== 'heat_death_executor' || ['Aqua', 'Frost'].includes(m.name))) {
           copy.customProgramCacheKey = () => e.modelKey;
           copy.onBeforeCompile = shader => {
             shader.uniforms.uMotion = motion;
@@ -263,6 +281,10 @@ export class EntityRenderer {
           copy.emissiveIntensity = 0.9;
         } else if (e.modelKey === 'cryo_tower' && /navy|brass/i.test(m.name)) {
           copy.color.set(/navy/i.test(m.name) ? 0x24334c : 0xffbb42);
+        }
+        if (e.ecology === 'evolved') {
+          copy.emissive.set(0x3267ba);
+          copy.emissiveIntensity = .52;
         }
         if (isAlien) {
           copy.userData.baseEmissive = copy.emissive.clone();
@@ -295,6 +317,24 @@ export class EntityRenderer {
       object.add(ornament);
       instance.ornament = ornament;
     }
+    if (e.ecology === 'evolved') {
+      const satellites = new THREE.Group();
+      for (let i=0; i<3; i++) {
+        const m = new THREE.Mesh(this.moteGeometry,this.moteMaterial);
+        m.position.set(.9*Math.cos(i*2.0944),.55+.22*Math.sin(i*2),.9*Math.sin(i*2.0944));
+        satellites.add(m);
+      }
+      const stars = new THREE.Points(this.snowGeo,this.snowMat);
+      stars.scale.setScalar(.53);
+      stars.position.y = .48;
+      satellites.add(stars);
+      object.add(satellites);
+      instance.ornament = satellites;
+    }
+    if (e.ecology) {
+      this.instances.set(e.id,instance);
+      return instance;
+    }
     if (e.modelKey !== 'dyson_cooler') {
       instance.shadow = new THREE.Mesh(this.shadowGeo, this.shadowMat);
       this.group.add(instance.shadow);
@@ -307,7 +347,7 @@ export class EntityRenderer {
     }
     if (e.aura) {
       instance.aura = new THREE.Mesh(this.auraGeo, this.auraMat);
-      if (e.modelKey === 'entropy_inverter') {
+      if (e.modelKey === 'heat_death_executor') {
         const ring = new THREE.LineLoop(this.orbitGeometry, this.cryoRimMat);
         ring.rotation.x = Math.PI / 2;
         instance.aura.add(ring);
@@ -388,7 +428,7 @@ export class EntityRenderer {
       const hurtPop = hurt > 0 ? Math.sin(hurt * Math.PI) : 0;
       o.position.copy(e.pos).addScaledVector(this.normal, (e.bob ?? 0) + hurtPop * 0.28);
       o.quaternion.setFromUnitVectors(up, this.normal);
-      if (e.kind === 'cryo_tower' || e.kind === 'seismic_thumper') {
+      if (e.kind && isCosmicDevice(e.kind) || e.kind === 'cryo_tower' || e.kind === 'seismic_thumper') {
         this.deviceBounds.set(e.id, { kind: e.kind, center: o.position.clone().addScaledVector(this.normal, e.scale * 0.6),
           radius: e.scale * 0.73, pos: e.pos, up: e.up, supportIndex: e.supportIndex ?? -1 });
       }
@@ -425,13 +465,13 @@ export class EntityRenderer {
         for (const part of it.parts) part.rotation.y = e.yaw ?? 0;
       else o.rotateY(e.yaw ?? 0);
       it.lastTime = time;
-      if (e.kind === 'alien' || e.modelKey.startsWith('alien_')) {
+      if (e.ecology || e.kind === 'alien' || e.modelKey.startsWith('alien_')) {
         let bounds = this.alienBounds.get(e.id);
         if (!bounds) {
           bounds = { center: new THREE.Vector3(), radius: 0, pos: e.pos, up: new THREE.Vector3(), supportIndex: -1 };
           this.alienBounds.set(e.id, bounds);
         }
-        bounds.center.copy(o.position).addScaledVector(this.normal, e.scale * 0.55);
+        bounds.center.copy(o.position).addScaledVector(this.normal, e.ecology === 'cosmic' ? 0 : e.scale * 0.55);
         bounds.pos = e.pos;
         Object.assign(bounds.up, this.normal);
         bounds.radius = Math.max(0.85, e.scale * 0.92);

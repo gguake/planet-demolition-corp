@@ -1,4 +1,9 @@
-import { legacyLayoutOf, packCleared, restoreCleared } from './voxelSave.ts';
+import { bankXp, branchComplete, canUpgrade, defaultTool, effectiveLicenseLevel } from './progression.ts';
+import { evolvedName } from '../data/aliens.ts';
+import { consignment, evolutionPrice } from '../data/bio.ts';
+import { PROJECT_PAYMENTS, developCost, gateBranches, gateResources, isGateTool, isCosmicTool, powerId, transferLevel } from '../data/cosmicTools.ts';
+import type { Requirements, CosmicToolId, GateToolId } from '../data/cosmicTools.ts';
+import { packHp, unpackHp, legacyLayoutOf, packCleared, restoreCleared } from './voxelSave.ts';
 import {
   ALIEN_TRAIT_IDS,
   ALL_UPGRADES,
@@ -16,7 +21,7 @@ import {
   getContractReward,
   getGlobalStat,
   getLicenseLevelDef,
-  getLicenseLevelForXp,
+
   getMaxTierForLicense,
   getPriceIndexForLicense,
   getResourceExchangePrice,
@@ -63,7 +68,7 @@ import type {
 } from '../data/index.ts';
 import { EntitySystem } from '../entities/EntitySystem.ts';
 import { ToolSystem } from '../tools/ToolSystem.ts';
-import { source } from '../tools/actions/mining.ts';
+import { SETTLEMENT_SOURCE } from '../world/damage.ts';
 import type { ToolContext } from '../tools/actions/context.ts';
 import { applyDamage } from '../world/damage.ts';
 import { createOffer, Site } from '../world/Site.ts';
@@ -87,6 +92,7 @@ for (const medal of ACHIEVEMENTS) {
 const expansionStamps = new Set<StampCondition>(['modifiers_active', 'deep_space', 'crab_stamped']);
 type TimedEffect = Extract<EventEffect, { durationSec: number }> & { remainingSec: number };
 export class Game {
+  bayTab = 0;
   readonly bus: EventBus;
   readonly state: GameState;
   readonly tools: ToolSystem;
@@ -128,13 +134,14 @@ export class Game {
       (toolId) => bus.emit('tool:selected', { toolId }),
     );
     bus.on('credits:changed', (e) => {
-      if (e.delta > 0 && e.reason !== 'debug' && e.reason !== 'achievement') {
+      if (e.delta > 0 && e.reason !== 'debug' && e.reason !== 'achievement' && e.reason !== 'consignment') {
         state.stats.totalCreditsEarned += e.delta;
         this.checkMetric('totalCreditsEarned', state.stats.totalCreditsEarned);
       }
       this.saveDirty = true;
     });
     bus.on('voxel:destroyed', (e) => {
+      this.entities?.ecology?.destroyed(e.index,e.material,e.credits);
       this.checkMetric('voxelsDestroyed', ++state.stats.voxelsDestroyed);
       if (e.material === 'coprolite_slag') this.checkMetric('slagDestroyed', ++state.stats.slagDestroyed);
       if (state.settings.autoSell && e.units && this.site) {
@@ -186,7 +193,9 @@ export class Game {
     if (this.phase === 'loading') this.enterSavedPhase();
   }
   private enterSavedPhase() {
-    if (this.state.board.length !== this.boardSize) this.refreshBoard();
+    if (SaveSystem.backupFailed) this.bus.emit('toast', { textKo: '이전 저장 자료의 백업 공간이 부족합니다.', tone: 'bad' });
+    if (this.state.board.length !== this.boardSize || this.state.board.some(o => !this.canAccept(o.templateId))) this.refreshBoard();
+    if (!this.state.activeSite) this.selectTool(defaultTool(this.state, null));
     const pending = this.state.pendingPromotions.map(getLicenseLevelDef);
     const restored = this.state.activeSite && this.restoreSite(this.state.activeSite);
     if (restored) {
@@ -202,7 +211,7 @@ export class Game {
     else this.changePhase('intro');
   }
   get licenseLevel() {
-    return getLicenseLevelForXp(this.state.licenseXp);
+    return effectiveLicenseLevel(this.state);
   }
   get modal() {
     if (this.phase === 'intro' || this.phase === 'ending') return { kind: this.phase, payload: null };
@@ -267,8 +276,13 @@ export class Game {
     const o = this.state.board[index];
     if (this.phase === 'board' && o) this.startContract(o.templateId, o.seed, o.modifiers);
   }
-  startContract(id: string, seed = this.seed(), modifiers?: ContractModifierId[]) {
+  canAccept(id: string) {
     if (!Object.hasOwn(CELESTIAL_BODY_BY_ID, id)) return false;
+    const { tier } = CELESTIAL_BODY_BY_ID[id];
+    return CELESTIAL_BODY_BY_ID[id].unlockLicenseLevel <= this.licenseLevel && tier <= getMaxTierForLicense(this.licenseLevel) && (tier >= 6) === (this.licenseLevel >= 11);
+  }
+  startContract(id: string, seed = this.seed(), modifiers?: ContractModifierId[]) {
+    if (!this.canAccept(id) || this.state.pendingGrandfatherChoice) return false;
     this.entities?.recallAll();
     this.tools.reset();
     this.pick = null;
@@ -290,6 +304,7 @@ export class Game {
     this.entities = new EntitySystem(this.site, this.state);
     this.state.stats.introSeen = true;
     this.changePhase('site');
+    if (!this.selectTool(this.tools.selected)) this.selectTool(defaultTool(this.state, this.site.template.tier));
     this.bus.emit('site:started', { templateId: id, seed, targetName: this.site.targetName });
     this.save();
     return true;
@@ -332,7 +347,8 @@ export class Game {
       this.site.destroyedVoxels += saved.addedVoxelCount - this.site.addedVoxels;
       this.site.addedVoxels = saved.addedVoxelCount;
     }
-    this.entities = new EntitySystem(this.site, this.state, true);
+    this.entities = new EntitySystem(this.site, this.state, this.site.template.tier < 6 || !!saved.ecology);
+    if (saved.ecology && !migrate) this.entities.ecology?.load(saved.ecology);
     const history = new Map<number, 'solid' | 'liquid'>();
     for (const [index, phase, until] of saved.phaseHistory ?? []) {
       const mat = this.site.grid.materialDef(index);
@@ -342,15 +358,15 @@ export class Game {
     }
     this.entities.restore(saved.entities, history, migrate);
     // Added voxels also use the max HP of the restored local phase.
-    const damaged = [...saved.damaged];
+    const damaged = saved.hpRatios ? unpackHp(this.site, saved.hpRatios) : [...saved.damaged];
     for (const [index, id, hp] of saved.added ?? [])
       if (this.site.grid.materialDef(index)?.id === id) damaged.push([index, hp]);
     this.site.restoreDamage(damaged);
-    if (!this.tools.select(saved.selectedTool)) this.tools.select('pickaxe');
+    this.changePhase('site');
+    if (!this.tools.select(saved.selectedTool)) this.tools.select(defaultTool(this.state, this.site.template.tier));
     this.tools.setAbductionMode(saved.abductionMode);
     this.tools.selectBaySpecies(saved.selectedBayKey);
     this.state.stats.introSeen = true;
-    this.changePhase('site');
     this.bus.emit('site:started', {
       templateId: saved.templateId,
       seed: saved.seed,
@@ -367,6 +383,7 @@ export class Game {
     this.tools.reset();
     this.site = null;
     this.state.activeSite = null;
+    if (!this.selectTool(this.tools.selected)) this.selectTool(defaultTool(this.state, null));
     this.pick = null;
     this.popup = null;
     this.effects = [];
@@ -398,6 +415,8 @@ export class Game {
   resource(category: MaterialCategory, delta: number) {
     if (!MATERIAL_CATEGORIES.includes(category) || !Number.isFinite(delta)) return;
     this.state.resources[category] = Math.max(0, this.state.resources[category] + delta);
+    const purchased = this.state.purchasedResources[category];
+    if (purchased) purchased.quantity = Math.min(purchased.quantity, this.state.resources[category]);
     this.bus.emit('resources:changed', { category, amount: this.state.resources[category] });
   }
   private refreshBuffs() {
@@ -467,6 +486,13 @@ export class Game {
     const fresh = new GameState();
     s.credits = START_CREDITS + s.buffs.prestigeStats.startCredits;
     s.resources = fresh.resources;
+    s.purchasedResources = {};
+    s.cosmicTools = [];
+    s.cosmicProject = s.lastSale = null;
+    s.cosmicTransitionSeen = s.firstCosmicReceiptSeen = s.pendingGrandfatherChoice = false;
+    s.cosmicVouchers = 0;
+    s.zoomSeen = false;
+    s.migrationRefund = 0;
     s.market = fresh.market;
     s.upgradeLevels = {};
     s.policies = [];
@@ -500,24 +526,135 @@ export class Game {
     const s = this.state;
     if (this.licenseLevel < 3 || keyA === keyB || !Object.hasOwn(s.bay, keyA) || !Object.hasOwn(s.bay, keyB)) return false;
     const a = s.bay[keyA], b = s.bay[keyB];
-    if (a.secondary || b.secondary || a.primary === b.primary || a.count < 1 || b.count < 1) return false;
+    if (a.locked || b.locked || a.form !== 'base' || b.form !== 'base' || a.secondary || b.secondary || a.primary === b.primary || a.count < 1 || b.count < 1) return false;
     const hybrid = { primary: a.primary, secondary: b.primary, nameKo: a.nameKo + '·' + b.nameKo };
     if (s.bayUsed - baySlots(a) - baySlots(b) + baySlots(hybrid) > s.bayCapacity ||
       !this.spend(fusionCost(this.licenseLevel), 'fusion')) return false;
     if (--a.count === 0) delete s.bay[keyA];
     if (--b.count === 0) delete s.bay[keyB];
-    s.addToBay(hybrid);
+    s.addToBay({ ...hybrid, originTier: a.originTier < b.originTier ? a.originTier : b.originTier });
     this.bus.emit('alien:fused', { key: speciesStackKey(a.primary, b.primary) });
     this.bus.emit('bay:changed', { used: s.bayUsed, capacity: s.bayCapacity });
     this.save();
     return true;
   }
+  setStackLock(key: string, locked: boolean) {
+    if (!Object.hasOwn(this.state.bay, key)) return false;
+    this.state.bay[key].locked = locked;
+    return this.bayChanged();
+  }
+  private bayChanged() {
+    this.bus.emit('bay:changed', { used: this.state.bayUsed, capacity: this.state.bayCapacity });
+    this.save();
+    return true;
+  }
+  evolveAlien(key: string) {
+    const s = this.state;
+    if (this.licenseLevel < 11 || !s.cosmicTools.includes('cosmic_menagerie') || !Object.hasOwn(s.bay,key)) return false;
+    const stack = s.bay[key];
+    if (!stack.count || stack.locked || stack.form !== 'base') return false;
+    const tier = getMaxTierForLicense(this.licenseLevel);
+    const { credits, carbon, exotic } = evolutionPrice(tier,!!stack.secondary);
+    if (!this.payDevelopment(credits,{ carbon, exotic })) return false;
+    if (--stack.count === 0) delete s.bay[key];
+    s.addToBay({ ...stack, form:'evolved', originTier:tier, nameKo:evolvedName(stack.primary,stack.secondary) });
+    for (const id of [stack.primary,stack.secondary]) if (id && !s.seenEvolvedTraits.includes(id)) s.seenEvolvedTraits.push(id);
+    return this.bayChanged();
+  }
+  sellAlien(key: string, count = 1) {
+    const s = this.state;
+    if (!Object.hasOwn(s.bay, key)) return false;
+    const stack = s.bay[key];
+    if (stack.locked || !Number.isSafeInteger(count) || count < 1 || count > stack.count) return false;
+    const { price, venue, receipt } = consignment(stack), amount = price * count;
+    s.lastSale = { stack: { ...stack, count }, amount, expires: Date.now() + 10000 };
+    stack.count -= count;
+    if (!stack.count) delete s.bay[key];
+    this.credits(amount, 'consignment');
+    this.bus.emit('toast', { textKo: venue + ' · ' + formatCredits(amount) + ' — ' + receipt, tone: 'good' });
+    return this.bayChanged();
+  }
+  undoSale() {
+    const s = this.state, sale = s.lastSale;
+    if (!sale || Date.now() >= sale.expires || sale.stack.count * baySlots(sale.stack) >
+      (this.entities?.freeBerths ?? s.bayCapacity - s.bayUsed) || !this.spend(sale.amount, 'consignment')) return false;
+    s.addToBay(sale.stack, sale.stack.count);
+    s.lastSale = null;
+    return this.bayChanged();
+  }
+  startCosmicProject(target: GateToolId) {
+    if (!isGateTool(target) || this.licenseLevel !== 10 || this.state.cosmicProject) return false;
+    this.state.cosmicProject = { target, stage: 0, paidCredits: 0 };
+    this.save();
+    return true;
+  }
+  retargetCosmicProject(target: GateToolId) {
+    if (!isGateTool(target) || this.licenseLevel !== 10 || !this.state.cosmicProject) return false;
+    this.state.cosmicProject.target = target;
+    this.save();
+    return true;
+  }
+  private payDevelopment(credits: number, required: Requirements) {
+    if (MATERIAL_CATEGORIES.some(c => this.state.resources[c] < (required[c] ?? 0)) || !this.spend(credits, 'upgrade')) return false;
+    for (const c of MATERIAL_CATEGORIES) if (required[c]) this.resource(c, -required[c]!);
+    return true;
+  }
+  advanceCosmicProject() {
+    const s = this.state, p = s.cosmicProject;
+    if (!p || this.licenseLevel !== 10) return false;
+    const { stage, target } = p, branches = gateBranches(target);
+    const complete = (i: number) => branchComplete(branches[i], s.upgradeLevels);
+    if ((stage === 1 || stage === 3) && !complete(0) || stage >= 2 && !complete(1)) return false;
+    const cost = PROJECT_PAYMENTS[stage];
+    if (!this.payDevelopment(cost, stage === 3 ? gateResources(target) : {})) return false;
+    if (stage < 3) {
+      p.stage++;
+      p.paidCredits += cost;
+    } else {
+      s.cosmicProject = null;
+      s.cosmicTools.push(target);
+      this.promotions.push(...this.gainXp(Math.max(0, getLicenseLevelDef(11).xpRequired - s.licenseXp), 10));
+      this.refreshBoard();
+      if (!this.site) this.selectTool(target);
+      this.openModal(null);
+    }
+    this.save();
+    return true;
+  }
+  chooseGrandfatherTool(id: GateToolId) {
+    const s = this.state;
+    if (!s.pendingGrandfatherChoice || !isGateTool(id)) return false;
+    s.cosmicTools.push(id);
+    s.pendingGrandfatherChoice = false;
+    this.setUpgradeLevel(powerId(id), Math.round((getMaxTierForLicense(this.licenseLevel) - 6) * 3.75));
+    if (!this.site) this.selectTool(id);
+    this.refreshBoard();
+    this.save();
+    return true;
+  }
+  developCosmicTool(id: CosmicToolId) {
+    const s = this.state;
+    if (!isCosmicTool(id) || s.pendingGrandfatherChoice) return false;
+    const cost = developCost(id, s.cosmicTools);
+    if (!cost || this.licenseLevel < cost.license || !this.payDevelopment(cost.credits, cost.resources)) return false;
+    if (isGateTool(id)) this.setUpgradeLevel(powerId(id), transferLevel(id, s.cosmicTools, s.upgradeLevels));
+    s.cosmicTools.push(id);
+    this.save();
+    return true;
+  }
+  upgradePrice(id: string) {
+    const u = UPGRADE_BY_ID[id];
+    const cost = getUpgradeCost(id,this.state.upgradeLevels[id] ?? 0);
+    if (cost && isCosmicTool(u.owner) && this.state.cosmicVouchers > 0)
+      return { ...cost, credits:Math.ceil(.9*cost.credits), voucher:true };
+    return cost && { ...cost, voucher:false };
+  }
   buyUpgrade(id: string) {
     const u = Object.hasOwn(UPGRADE_BY_ID, id) ? UPGRADE_BY_ID[id] : null;
     if (!u || u.unlockLicenseLevel > this.licenseLevel) return false;
     const level = this.state.upgradeLevels[id] ?? 0,
-      cost = getUpgradeCost(id, level);
-    if (!cost) return false;
+      cost = this.upgradePrice(id);
+    if (!cost || !canUpgrade(u, this.state, level)) return false;
     if (cost.resource && this.state.resources[cost.resource.category] < cost.resource.amount) {
       this.bus.emit('toast', { textKo: UI_TEXT.notEnoughResource, tone: 'bad' });
       return false;
@@ -527,6 +664,7 @@ export class Game {
       return false;
     }
     if (cost.resource) this.resource(cost.resource.category, -cost.resource.amount);
+    if (cost.voucher) this.state.cosmicVouchers--;
     this.setUpgradeLevel(id, level + 1);
     this.save();
     return true;
@@ -536,18 +674,30 @@ export class Game {
   }
   setUpgradeLevel(id: string, level: number) {
     if (!Object.hasOwn(UPGRADE_BY_ID, id) || !Number.isFinite(level)) return;
-    this.state.upgradeLevels[id] = Math.max(0, Math.min(UPGRADE_BY_ID[id].maxLevel, Math.floor(level)));
+    const previous = this.entities?.bioEfficiency;
+    this.state.upgradeLevels[id] = Math.max(0, Math.min(9999, UPGRADE_BY_ID[id].maxLevel, Math.floor(level)));
+    if (this.entities && previous && previous !== this.entities.bioEfficiency) {
+      const ratio = this.entities.bioEfficiency / previous;
+      for (const alien of this.entities.aliens()) {
+        if (alien.origin !== 'deployed') continue;
+        alien.hp *= ratio;
+        alien.maxHp *= ratio;
+      }
+    }
     this.entities?.refreshAuras();
     this.bus.emit('upgrade:bought', { id, level: this.state.upgradeLevels[id] });
   }
   maxUpgrades() {
-    for (const u of ALL_UPGRADES) this.setUpgradeLevel(u.id, u.maxLevel);
+    for (const u of ALL_UPGRADES) if (Number.isFinite(u.maxLevel)) this.setUpgradeLevel(u.id, u.maxLevel);
   }
   setLicenseLevel(level: number) {
     if (!Number.isFinite(level)) return;
     this.state.licenseXp = getLicenseLevelDef(Math.floor(level)).xpRequired;
+    this.state.pendingGrandfatherChoice = false;
+    if (level < 11) this.state.cosmicTools = [];
+    else if (!this.state.cosmicTools.some(isGateTool)) this.state.cosmicTools.push('stellar_excavator');
     this.refreshBoard();
-    if (!this.selectTool(this.tools.selected)) this.selectTool('pickaxe');
+    if (!this.selectTool(this.tools.selected)) this.selectTool(defaultTool(this.state, this.site?.template.tier ?? null));
     this.bus.emit('license:xp', { xp: this.state.licenseXp, level: this.licenseLevel });
   }
   exchangePrice(c: MaterialCategory) {
@@ -564,15 +714,25 @@ export class Game {
       !this.spend(this.exchangePrice(c) * n, 'exchange')
     )
       return false;
+    const prev = this.state.purchasedResources[c] ?? { quantity: 0, unitCost: 0 };
+    this.state.purchasedResources[c] = { quantity: prev.quantity + n,
+      unitCost: (prev.unitCost * prev.quantity + n * this.exchangePrice(c)) / (prev.quantity + n) };
     this.resource(c, n);
     this.save();
     return true;
   }
+  resaleValue(c: MaterialCategory, n: number) {
+    const lot = this.state.purchasedResources[c], rate = this.exchangePrice(c) * RESOURCE_RESALE_MULT;
+    if (!lot) return rate * n;
+    const bought = Math.max(0, n - (this.state.resources[c] - lot.quantity));
+    return (n - bought) * rate + bought * Math.min(rate, lot.unitCost);
+  }
   sellResource(c: MaterialCategory, n: number, automatic = false) {
     if (!MATERIAL_CATEGORIES.includes(c) || !Number.isFinite(n) || n <= 0 || this.state.resources[c] < n)
       return false;
+    const proceeds = this.resaleValue(c, n);
     this.resource(c, -n);
-    this.credits(this.exchangePrice(c) * n * RESOURCE_RESALE_MULT, 'exchange');
+    this.credits(proceeds, 'exchange');
     if (automatic) this.saveDirty = true;
     else this.save();
     return true;
@@ -650,17 +810,16 @@ export class Game {
     this.bus.emit('ui:changed', { overlay: this.overlay });
   }
   get blockingOverlay() {
-    return !!this.modal || this.overlay !== null && !['shop', 'bay', 'market', 'telemetry', 'policies'].includes(this.overlay);
+    return this.state.pendingGrandfatherChoice || !!this.modal || this.overlay !== null && !['shop', 'bay', 'market', 'telemetry', 'policies'].includes(this.overlay);
   }
   openModal(name: string | null) {
     this.tools.cancelRelocate();
-    this.tools.pointerUp();
+    this.tools.pointerUp(true);
     this.overlay = name;
     this.bus.emit('ui:changed', { overlay: name });
   }
-  private gainXp(xpGained: number) {
-    const old = this.licenseLevel;
-    this.state.licenseXp += xpGained;
+  private gainXp(xpGained: number, old = this.licenseLevel) {
+    this.state.licenseXp = bankXp(this.state, xpGained);
     this.bus.emit('license:xp', { xp: this.state.licenseXp, level: this.licenseLevel });
     const levelUps: LicenseLevelDef[] = [];
     for (let n = old + 1; n <= this.licenseLevel; n++) {
@@ -677,7 +836,7 @@ export class Game {
     if (!s || this.phase !== 'site') return;
     const { template, tally } = s;
     // Sweep minable leftovers through the same payout pipeline. Protected fluid has zero salvage.
-    const src = { ...source(s, 'pickaxe'), settlement: true };
+    const src = SETTLEMENT_SOURCE;
     for (const i of s.grid.sortedActive()) {
       if (s.grid.isEmpty(i)) continue;
       const result = applyDamage(s, i, Number.MAX_VALUE, src);
@@ -730,6 +889,10 @@ export class Game {
         .slice(0, MAX_RECEIPT_STAMPS),
       footerKo: RECEIPT_FOOTERS[Math.floor(this.siteRng() * RECEIPT_FOOTERS.length)],
     };
+    if (template.tier >= 6 && !this.state.firstCosmicReceiptSeen) {
+      this.receipt.scaleVoxels = s.initialVoxelCount;
+      this.state.firstCosmicReceiptSeen = true;
+    }
     const st = this.state.stats;
     st.contractsCompleted++;
     st.completedByTemplate[template.id] = (st.completedByTemplate[template.id] ?? 0) + 1;
@@ -793,7 +956,10 @@ export class Game {
     let n = 0;
     for (; n < Math.floor(count); n++) {
       const pos = g.worldOf(indices[Math.floor(this.siteRng() * indices.length)]);
-      if (e.spawnAlien(species, 'native', pos) === null) break;
+      if (e.ecology) {
+        if (e.ecology.fauna.length >= 24) break;
+        e.ecology.evolve(trait,secondary,pos,'native');
+      } else if (e.spawnAlien(species, 'native', pos) === null) break;
     }
     return n;
   }
@@ -914,7 +1080,7 @@ export class Game {
       {
         tier: s.template.tier,
         robotsDeployed: !!entities.count('robot'),
-        aliensPresent: !!entities.count('alien'),
+        aliensPresent: !!entities.count('alien') || !!entities.ecology?.fauna.length,
         citiesPresent: s.meta.hasCities,
         coolingActive: entities.coolingSources().length > 0,
         seen: this.seen,
@@ -1007,7 +1173,7 @@ export class Game {
       if (m && phase) {
         const wasFlash = !!(g.flags[i] & FLAG_FLASH);
         const flash = !m.requiresFreeze && g.flashUntil[i] > s.elapsedSec;
-        const effective = m.requiresFreeze ? s.tempK : s.thermal.effectiveTemp(i);
+        const effective = s.thermal.effectiveTemp(i);
         const prevPhase = wasFlash && !flash ? null : phase;
         const resolved = m.state === 'solid' ? 'solid' : resolvePhase(m, prevPhase, effective, flash);
         savedMaxHp = getVoxelMaxHp(m, resolved, s.hpScale);
@@ -1020,14 +1186,13 @@ export class Game {
           phaseHistory.push([i, resolved, flash ? g.flashUntil[i] : 0]);
         }
       }
-      const roundSavedHp = (hp: number) => (hp >= 1e12 || hp < 0.01 ? hp : Number(hp.toFixed(3)));
       if (!m) continue;
       if (g.material[i] !== s.initialMaterial[i]) {
-        added.push([i, m.id, roundSavedHp(savedHp)]);
+        added.push([i, m.id, savedHp]);
         continue;
       }
-      if (savedHp < savedMaxHp && (savedMaxHp >= 1e12 || savedMaxHp - savedHp > 1e-4)) {
-        damaged.push([i, roundSavedHp(savedHp)]);
+      if (s.template.tier < 6 && savedHp < savedMaxHp) {
+        damaged.push([i, savedHp]);
       }
     }
     return {
@@ -1045,9 +1210,11 @@ export class Game {
       abductionMode: this.tools.abductionMode,
       selectedBayKey: this.tools.selectedBayKey,
       cleared,
+      ...(s.template.tier >= 6 ? { hpRatios: packHp(s) } : {}),
       damaged,
       ...(phaseHistory.length ? { phaseHistory } : {}),
       ...(added.length ? { added } : {}),
+      ecology: this.entities.ecology?.save(),
       entities: this.entities.serialize(),
     };
   }
@@ -1058,12 +1225,13 @@ export class Game {
       pendingPromotions: this.promotions.map(p => p.level),
     });
     for (const e of this.entities?.aliens() ?? [])
-      if (e.origin === 'deployed' && !e.swellUntil) snapshot.addToBay(e.species);
+      if (e.origin === 'deployed' && !e.bred && !e.swellUntil) snapshot.addToBay(e.species);
     return snapshot;
   }
   save() {
     this.saveDirty = false;
     this.dirtyElapsed = 0;
+    if (!this.storage) return false;
     const written = SaveSystem.save(this.saveState(), this.storage);
     if (written) this.bus.emit('save:written', { at: Date.now() });
     return written;

@@ -1,12 +1,14 @@
+import { INHERITED_BIO_UPGRADES } from '../core/progression.ts';
+import { development } from './Development.ts';
 import { setTooltip } from './Tooltip.ts';
 import {
   ALL_UPGRADES,
   CATEGORY_INFO,
   GLOBAL_UPGRADES,
   GLOBAL_UPGRADE_BY_ID,
-  MATERIAL_CATEGORIES,
+  MATERIAL_CATEGORIES, RESOURCE_RESALE_MULT,
   MATERIALS,
-  RESOURCE_RESALE_MULT,
+
   UI_TEXT,
   formatHp,
   formatScientific,
@@ -14,7 +16,6 @@ import {
   getGlobalStat,
   getTool,
   getToolSynergiesFor,
-  getUpgradeCost,
   previewToolUpgrade,
 } from '../data/index.ts';
 import type { ToolId } from '../data/index.ts';
@@ -42,15 +43,33 @@ export function makeShop(
   const root = hook(el('section', 'drawer-body'), 'shop');
   const tabs = el('nav', 'shop-tools');
   tabs.setAttribute('aria-label', '개조 장비 및 본사 지원 선택');
-  for (const tool of s.tools.filter((t) => t.unlocked)) {
+  const cosmicEra = s.license.level >= 11;
+  const hasArk = s.cosmicTools.includes('cosmic_menagerie');
+  const owners: ToolId[] = cosmicEra
+    ? [...s.cosmicTools, ...(hasArk ? [] : ['abduction_beam' as const])]
+    : s.tools.filter((t) => t.unlocked).map((t) => t.id);
+  if (selected !== 'global' && !owners.includes(selected)) selected = owners[0] ?? 'global';
+  for (const id of owners) {
+    const tool = getTool(id);
     const tab = button('', () => browse(tool.id));
     const def = getTool(tool.id);
-    const bought = def.upgrades.reduce((n, u) => n + (s.upgradeLevels[u.id] ?? 0), 0);
-    const total = def.upgrades.reduce((n, u) => n + u.maxLevel, 0);
-    setTooltip(tab, def.taglineKo + '\n개조 진척도: ' + bought + ' / ' + total + '단계',
-      def.nameKo + ' [단축키 ' + def.hotkey + ']');
-    tab.setAttribute('aria-label', def.nameKo);
-    tab.append(icon(tool.id));
+    const isInheritedBioTab = cosmicEra && id === 'abduction_beam';
+    const visibleUpgrades = isInheritedBioTab
+      ? def.upgrades.filter((u) => INHERITED_BIO_UPGRADES.has(u.id))
+      : id === 'cosmic_menagerie'
+        ? [...def.upgrades, ...getTool('abduction_beam').upgrades.filter((u) => INHERITED_BIO_UPGRADES.has(u.id))]
+        : def.upgrades;
+    const bought = visibleUpgrades.reduce((n, u) => n + (s.upgradeLevels[u.id] ?? 0), 0);
+    const total = visibleUpgrades.some((u) => !Number.isFinite(u.maxLevel))
+      ? '∞'
+      : visibleUpgrades.reduce((n, u) => n + u.maxLevel, 0);
+    const label = isInheritedBioTab ? '생체 역량 개조' : def.nameKo;
+    const tipBody = isInheritedBioTab
+      ? '광역 생태 검역 방주 도입 전에도 생체 잠재력 무기한 재평가와 직무 적응 교육을 계속 진행할 수 있습니다.\n개조 진척도: ' + bought + ' / ' + total + '단계'
+      : def.taglineKo + '\n개조 진척도: ' + bought + ' / ' + total + '단계';
+    setTooltip(tab, tipBody, isInheritedBioTab ? label + ' (검역 방주 승계)' : label + ' [단축키 ' + def.hotkey + ']');
+    tab.setAttribute('aria-label', label);
+    tab.append(icon(isInheritedBioTab ? 'cosmic_menagerie' : tool.id));
     stateButton(tab, selected === tool.id);
     tabs.append(tab);
   }
@@ -74,14 +93,31 @@ export function makeShop(
   root.append(tabs);
 
   const updates: Array<(s: UiState) => void> = [];
+  if (s.license.level === 9) {
+    const teaser = el('section', 'inventory-card');
+    teaser.append(
+      el('b', '', '특1종 중장비 형식승인 사업 (면허 10급 개시)'),
+      el('p', 'muted', '면허 10급 도달 시 특1종 형식승인 사업이 개시됩니다. 원하는 두 계열의 구형 장비 개조를 미리 완수해 두십시오.'),
+    );
+    root.prepend(teaser);
+  } else if (s.license.level >= 10) root.prepend(development(game, s, refresh, updates));
   const owner = selected;
+  const isInheritedBioOwner = cosmicEra && owner === 'abduction_beam';
   const heading = el('h3', 'section-title shop-heading');
   if (owner === 'global') {
     heading.append(hqIcon('hq-heading-icon'), UI_TEXT.shopGlobal + ' 개조');
+  } else if (isInheritedBioOwner) {
+    heading.append(icon('cosmic_menagerie'), '생체 역량 개조 (검역 방주 승계)');
   } else {
     heading.append(icon(owner), getTool(owner).nameKo + ' 개조');
   }
   root.append(heading);
+  if (owner === 'cosmic_menagerie') {
+    const legacy = getTool('abduction_beam').upgrades.filter(
+      (u) => !INHERITED_BIO_UPGRADES.has(u.id) && (s.upgradeLevels[u.id] ?? 0) > 0,
+    );
+    for (const u of legacy) root.append(chip(u.nameKo + ' · ' + (s.upgradeLevels[u.id] ?? 0) + '단계 승계'));
+  }
 
   if (owner !== 'global') {
     const incoming = getToolSynergiesFor(owner, s.upgradeLevels);
@@ -98,7 +134,7 @@ export function makeShop(
         const idleCount = list.length - activeItems.length;
         const box = el('div', 'synergy-box');
         const head = el('div', 'synergy-head');
-        head.append(el('span', 'synergy-title', '🔗 ' + sourceName + ' 시너지'), el('small', 'synergy-hint', '상세 ⓘ'));
+        head.append(el('span', 'synergy-title', '🔗 ' + sourceName + ' · 공용 규격 부품 연동'), el('small', 'synergy-hint', '상세 ⓘ'));
         const pills = el('div', 'synergy-chips');
         if (activeItems.length) {
           for (const syn of activeItems) pills.append(el('span', 'synergy-pill', syn.shortTextKo));
@@ -110,24 +146,36 @@ export function makeShop(
         setTooltip(
           box,
           list.map((x) => '• ' + x.detailTextKo).join('\n'),
-          sourceName + ' 시너지 상세',
+          sourceName + ' · 공용 규격 부품 연동 상세',
         );
         root.append(box);
       }
     }
   }
 
-  for (const u of ALL_UPGRADES.filter((u) => u.owner === owner)) {
+  const upgradeList = isInheritedBioOwner
+    ? ALL_UPGRADES.filter((u) => u.owner === 'abduction_beam' && INHERITED_BIO_UPGRADES.has(u.id))
+    : owner === 'cosmic_menagerie'
+      ? [
+          ...ALL_UPGRADES.filter((u) => u.owner === 'cosmic_menagerie'),
+          ...ALL_UPGRADES.filter((u) => u.owner === 'abduction_beam' && INHERITED_BIO_UPGRADES.has(u.id)),
+        ]
+      : ALL_UPGRADES.filter((u) => u.owner === owner);
+
+  for (const u of upgradeList) {
+    const uOwner = u.owner;
     const level = s.upgradeLevels[u.id] ?? 0,
-      cost = getUpgradeCost(u.id, level);
+      cost = game.upgradePrice(u.id);
     const row = hook(el('article', 'inventory-card upgrade-card'), 'upgrade');
     row.dataset.id = u.id;
     const head = el('div', 'spread upgrade-head');
     const titleWrap = el('div', 'upgrade-title-wrap');
-    titleWrap.append(upgradeIcon(owner, u.id, 'upgrade-icon'), el('b', '', u.nameKo));
-    head.append(titleWrap, chip(level + ' / ' + u.maxLevel));
+    titleWrap.append(upgradeIcon(uOwner, u.id, 'upgrade-icon'), el('b', '', u.nameKo));
+    head.append(titleWrap, chip(level + ' / ' + (Number.isFinite(u.maxLevel) ? u.maxLevel : '∞')));
     row.append(head);
-    if (u.maxLevel > 20) {
+    if (cost?.voucher) row.append(chip('특1종 개조 비용 10% 할인권 적용'));
+    if (!Number.isFinite(u.maxLevel)) row.append(chip('상한 없음'));
+    else if (u.maxLevel > 20) {
       const progress = meter('upgrade-progress');
       progress.set(level / u.maxLevel);
       row.append(progress.track);
@@ -138,15 +186,15 @@ export function makeShop(
     }
     row.append(el('p', 'muted', u.descKo));
     const preview =
-      owner === 'global'
+      uOwner === 'global'
         ? GLOBAL_UPGRADE_BY_ID[u.id].effects.map((e) => ({
             key: e.stat, label: statNames[e.stat],
             current: getGlobalStat(e.stat, s.upgradeLevels),
             next: cost ? getGlobalStat(e.stat, { ...s.upgradeLevels, [u.id]: level + 1 }) : null,
           }))
-        : getTool(owner)
+        : getTool(uOwner)
             .upgrades.filter((v) => v.id === u.id)
-            .map((v) => ({ key: v.stat, label: statNames[v.stat], ...previewToolUpgrade(owner, v, s.upgradeLevels) }));
+            .map((v) => ({ key: v.stat, label: statNames[v.stat], ...previewToolUpgrade(uOwner, v, s.upgradeLevels) }));
     for (const v of preview) {
       const statEl = el(
         'small',
@@ -185,8 +233,8 @@ export function makeShop(
       updates.push((st) => {
         const short = res ? Math.max(0, Math.ceil(res.amount - st.resources[res.category])) : 0;
         const required = Math.max(
-          u.unlockLicenseLevel,
-          owner === 'global' ? 0 : getTool(owner).unlockLicenseLevel,
+          u.unlockLicenseLevel, u.cost.cosmic && level >= u.cost.cosmic.fromLevel ? u.cost.cosmic.unlockLicenseLevel : 0,
+          uOwner === 'global' ? 0 : getTool(uOwner).unlockLicenseLevel,
         );
         const locked = required > st.license.level;
         buy.disabled = locked || short > 0 || st.credits < cost.credits;
@@ -327,7 +375,7 @@ export function makeMarket(game: Game, refresh: () => void) {
       r.buy.disabled = s.credits < buyTotal;
       const sellQty = resolveSellCount(owned, qtyMode);
       const displayQty = sellQty || (typeof qtyMode === 'number' ? qtyMode : 0);
-      const sellPayout = price * displayQty * RESOURCE_RESALE_MULT;
+      const sellPayout = game.resaleValue(r.c, displayQty);
       const sellLabel =
         qtyMode === 'all'
           ? owned >= 1

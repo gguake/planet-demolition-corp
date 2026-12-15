@@ -64,7 +64,7 @@ test('cosmic scale grows monotonically across Asteroid -> Earth -> Jupiter -> Su
   ok(univ / astC > 1e22 && Number.isFinite(univ), `Multiverse/Asteroid ratio out of range: ${univ / astC}`);
 });
 
-test('all 11 damaging tools have dramatic per-level power upgrades (>= x2.0/lv) and matching descKo', () => {
+test('all 15 damaging tools have dramatic per-level power upgrades (>= x2.0/lv) and matching descKo', () => {
   let checked = 0;
   for (const t of TOOLS) {
     const pu = t.upgrades.find((u) => u.stat === 'power');
@@ -74,7 +74,7 @@ test('all 11 damaging tools have dramatic per-level power upgrades (>= x2.0/lv) 
     ok(pu.descKo.includes(tag) || pu.descKo.includes('×' + pu.perLevel), `${pu.id} descKo (${pu.descKo}) should match perLevel ${pu.perLevel}`);
     checked++;
   }
-  ok(checked === 11, `expected 11 power tools, checked ${checked}`);
+  ok(checked === 15, `expected 15 power tools, checked ${checked}`);
 });
 
 test('all 42 celestial bodies have finite Float64 HP and clean Korean formatting without raw e+', () => {
@@ -105,12 +105,12 @@ test('upgrading tool power drives cosmic progression directly without hidden glo
   const lv0 = requireToolStat('pickaxe', 'power', {});
   const lv10 = requireToolStat('pickaxe', 'power', { pickaxe_power: 10 });
   const lv30 = requireToolStat('pickaxe', 'power', { pickaxe_power: 30 });
-  ok(lv0 === 1 && lv10 === 1024 && lv30 === Math.pow(2, 30), 'pickaxe scales purely by 2^lv');
+  ok(lv0 === 1 && lv10 === 1024 && lv30 === 2 ** 17 * 3.6 ** 13, 'pickaxe uses late multiplier from level 18');
 
   // Robot synergy formats large cosmic pickaxe power cleanly in Korean units
   const syns = getToolSynergiesFor('slave_robot', { pickaxe_power: 30 });
   const powerSyn = syns.find((s) => s.def.mode === 'inherit_power');
-  ok(powerSyn && !powerSyn.detailTextKo.includes('e+') && powerSyn.shortTextKo.includes('억'), `robot synergy: ${powerSyn?.detailTextKo}`);
+  ok(powerSyn && !powerSyn.detailTextKo.includes('e+') && !powerSyn.shortTextKo.includes('e+'), `robot synergy: ${powerSyn?.detailTextKo}`);
 
   // No site cap: an upgraded T2+ pickaxe genuinely vaporizes a T1 asteroid voxel in one swing
   const game = new Game(new GameState(), undefined, mulberry32(7));
@@ -123,7 +123,7 @@ test('upgrading tool power drives cosmic progression directly without hidden glo
   ok(res.destroyed, 'upgraded pickaxe vaporizes T1 asteroid without artificial site cap');
 });
 
-test('alien biological combat preserves original power curve via toAlienCombatPower and thermovore targets slag at T10', () => {
+test('alien biological combat preserves original power curve via toAlienCombatPower and thermovore targets slag among cosmic materials', () => {
   // Pickaxe Lv10: old 1.32^10 = 16.06 -> new 2^10 = 1024 -> 1024^(1/2.5) = 16.0
   const pick10 = toAlienCombatPower(getToolStat('pickaxe', 'power', { pickaxe_power: 10 })!);
   ok(Math.abs(pick10 - 16.0) < 0.2, `pickaxe Lv10 alien combat power drifted: ${pick10}`);
@@ -135,9 +135,9 @@ test('alien biological combat preserves original power curve via toAlienCombatPo
   // Behavioral check 1: Lv15 pickaxe (32,768 demolition power -> 64 alien combat power > 30 minAlienFrac floor)
   // hitting a 120-HP chrono_turtle through tools.use deals 64 (not 32,768 one-shot)
   const game = new Game(new GameState(), undefined, mulberry32(9));
-  game.setLicenseLevel(19);
+  game.setLicenseLevel(10);
   game.setUpgradeLevel('pickaxe_power', 15);
-  game.startContract('baby_universe', 42, []);
+  game.startContract('star_system', 42, []);
   const site = game.site!, g = site.grid, entities = game.entities!;
   entities.recallAll();
   for (let i = 0; i < g.material.length; i++) g.clear(i);
@@ -180,11 +180,11 @@ test('alien biological combat preserves original power curve via toAlienCombatPo
   detonate(entities, charge);
   ok(!entities.get(turtle2Id), 'depth-3 chained cryo_bomb retains full biological chain bonus and kills 120-HP turtle');
 
-  // Behavioral check 3: thermovore still prefers coprolite_slag at T10 hpScale
+  // Behavioral check 3: thermovore still prefers coprolite_slag at high hpScale
   const thermoId = entities.spawnAlien(game.makeSpecies('thermovore'), 'deployed', padWorld)!;
   game.step(0.5);
   const thermo = entities.get(thermoId);
-  ok(thermo?.kind === 'alien' && thermo.target === slagCell, `thermovore at T10 targeted ${thermo?.kind === 'alien' ? thermo.target : -1} instead of slag ${slagCell}`);
+  ok(thermo?.kind === 'alien' && thermo.target === slagCell, `thermovore targeted ${thermo?.kind === 'alien' ? thermo.target : -1} instead of slag ${slagCell}`);
 });
 
 test('camera pans by the grabbed screen distance and clamps the target in world space', () => {
@@ -304,7 +304,7 @@ test('auto-selling a burst of voxels coalesces storage writes', () => {
   ok(Number(writes) === 1, 'dirty save not flushed');
 });
 
-test('rev 4 systems erode each zone proportionally and rev 5 restores the exact layout', () => {
+test('rev 4 systems erode each zone proportionally and rev 6 restores the exact layout', () => {
   // Actual pre-migration saves, including a dense control whose cleared cells must stay in place.
   for (const [original, fraction] of [[dwarfSave, 0.37], [systemSave, 0.8], [denseSave, 0.37]] as const) {
     const id = original.activeSite.templateId;
@@ -323,7 +323,7 @@ test('rev 4 systems erode each zone proportionally and rev 5 restores the exact 
       });
     }
     const text = SaveSystem.export(game.saveState()), saved = JSON.parse(text);
-    ok(saved.cosmicScaleRev === 5 && !saved.activeSite.legacyLayout, id + ' revision');
+    ok(saved.cosmicScaleRev === 6 && !saved.activeSite.legacyLayout, id + ' revision');
     if (!system) ok(saved.activeSite.cleared.bits === original.activeSite.cleared.bits, 'dense mask changed');
     const parsed = SaveSystem.parse(text);
     ok(parsed?.activeSite && !parsed.activeSite.legacyLayout, id + ' re-migration');
@@ -354,15 +354,17 @@ test('widened sparse masks migrate even with matching counts and new trinary mas
   }
 });
 
-test('rev 5 cleared bitsets and index arrays round trip and malformed payloads fail safely', () => {
+test('rev 6 cleared bitsets and index arrays round trip and malformed payloads fail safely', () => {
   const game = new Game();
+  game.setLicenseLevel(20);
   game.startContract('baby_universe',42,[]);
   const site = game.site!, removed = Array.from(site.initialActive).filter((_,k) => k%3 !== 1);
   site.applySavedVoxels(removed,[]);
   const snapshot = game.saveState(), packed = snapshot.activeSite!.cleared;
-  ok(!Array.isArray(packed) && packed.n === site.initialActive.length && packed.bits.length < 2000,'packed length');
+  ok(!Array.isArray(packed) && packed.n === site.initialActive.length && packed.bits.length < 12500,'packed length');
   for (const cleared of [packed,removed]) {
     snapshot.activeSite!.cleared = cleared;
+    if (Array.isArray(cleared)) delete snapshot.activeSite!.hpRatios;
     const restored = new Game(SaveSystem.parse(SaveSystem.export(snapshot))!);
     ok(restored.site!.grid.material.every((m,i) => m === site.grid.material[i]),'grid mismatch');
   }
@@ -377,7 +379,7 @@ test('rev 5 cleared bitsets and index arrays round trip and malformed payloads f
 
 test('rev 0–3 migration preserves progress, wallet, bay and elapsed time without an instant completion', () => {
   const game = new Game();
-  game.setLicenseLevel(12);
+  game.setLicenseLevel(10);
   game.startContract('ocean_world',42,['rush_order']);
   const s = game.site!;
   game.entities!.recallAll();
@@ -392,7 +394,7 @@ test('rev 0–3 migration preserves progress, wallet, bay and elapsed time witho
   snapshot.activeSite!.added = [[0,'coprolite_slag',30]];
   snapshot.activeSite!.damaged = [[0,1]];
   const raw = JSON.parse(SaveSystem.export(snapshot));
-  ok(raw.cosmicScaleRev === 5 && snapshot.bayUsed > 0,'new revision and bay');
+  ok(raw.cosmicScaleRev === 6 && snapshot.bayUsed > 0,'new revision and bay');
   for (const rev of [undefined,0,1,2,3]) for (const fraction of [0,0.37,0.999]) {
     raw.cosmicScaleRev = rev;
     raw.activeSite.cleared = Array.from({length:Math.floor(2826*fraction)},(_,i) => i);
@@ -411,13 +413,13 @@ test('rev 0–3 migration preserves progress, wallet, bay and elapsed time witho
     ok(site.elapsedSec === 100 && site.bonusTargetSec === 11 && site.tempK === s.tempK && site.tally.abducted === 3 && site.modifiers[0] === 'rush_order','contract data');
     ok(notices === 1 && site.addedVoxels === 0 && !loaded.saveState().activeSite?.legacyLayout,'migration persisted');
   }
-  for (const rev of [-1,1.2,6,7,"5",null]) {
+  for (const rev of [-1,1.2,7,8,"5",null]) {
     raw.cosmicScaleRev = rev;
     ok(SaveSystem.parse(JSON.stringify(raw)) === null,'invalid revision accepted');
   }
 });
 
-test('rev 5 saves preserve tiny positive HP and T10 chip damage', () => {
+test('rev 6 saves preserve tiny positive HP and T10 chip damage', () => {
   // Tiny positive HP (< 0.01) preserved without inflating to 0.01 on reload
   const tinyStore = new Map<string, string>();
   const tStore = {
@@ -446,7 +448,7 @@ test('rev 5 saves preserve tiny positive HP and T10 chip damage', () => {
   };
   const g10 = new Game(new GameState(), undefined, mulberry32(5), false, store);
   g10.setLicenseLevel(19);
-  g10.setUpgradeLevel('pickaxe_power', 23);
+  g10.setUpgradeLevel('excavator_power', 23);
   g10.startContract('baby_universe', 42, []);
   const s10 = g10.site!, grid10 = s10.grid;
   let idx10 = -1;
@@ -458,13 +460,14 @@ test('rev 5 saves preserve tiny positive HP and T10 chip damage', () => {
   }
   ok(idx10 >= 0, 'found solid voxel on baby_universe');
   const before10 = grid10.hp[idx10];
-  applyDamage(s10, idx10, requireToolStat('pickaxe', 'power', g10.state.upgradeLevels), source(s10, 'pickaxe'));
+  applyDamage(s10, idx10, requireToolStat('stellar_excavator', 'power', g10.state.upgradeLevels), source(s10, 'stellar_excavator'));
   const after10 = grid10.hp[idx10];
-  ok(after10 < before10, 'T10 voxel damaged by Lv23 pickaxe');
+  ok(after10 < before10, 'T10 voxel damaged by Lv23 excavator');
   g10.save();
   const reloaded10 = new Game(SaveSystem.load(store), undefined, mulberry32(5), false, store);
   ok(reloaded10.site!.grid.hp[idx10] < before10, 'T10 Lv23 small damage preserved across save/load');
-  ok(reloaded10.site!.grid.hp[idx10] === after10, 'T10 HP round-trip exact');
+  const restored = reloaded10.site!.grid.hp[idx10];
+  ok(restored >= after10 && restored - after10 <= before10 / 255 + 1, 'T10 HP ceil quantization bound');
 });
 
 console.log('ALL COSMIC SCALE TESTS PASSED');

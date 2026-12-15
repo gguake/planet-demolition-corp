@@ -1,3 +1,8 @@
+import { COSMIC_ENTITIES } from '../data/cosmicEntities.ts';
+import { evolvedName, EVOLVED } from '../data/aliens.ts';
+import { isCosmicDevice } from '../data/cosmicTools.ts';
+import { toolAccess } from '../core/progression.ts';
+import { bayKey } from '../core/GameState.ts';
 import {
   formatTemp, getGasOverheadDamageMult, getTool, requireToolStat, MIN_TEMPERATURE_K, resolveAlienComfortTemp,
   CMB_TEMP_K,
@@ -9,7 +14,7 @@ import {
   getToolStat,
   getToolUsageCost,
   getVoxelMaxHp, phaseColorHex,
-  speciesStackKey,
+
   MATERIALS,
   TOOLS,
   UI_TEXT,
@@ -62,20 +67,36 @@ export function uiSnapshot(
     ? '저체온 스트레스 감지 (냉각으로 동사 진행 중)' : natives.some(a => a.thermalState === 'heat')
       ? '과열 스트레스 감지 (고온으로 열사 진행 중)' : '안정 (적정 온도 범위 내)';
   const device = game.pick?.deviceId !== undefined ? game.entities?.get(game.pick.deviceId) : null;
-  const hover =
-    s && device && (device.kind === 'cryo_tower' || device.kind === 'seismic_thumper') ? (() => {
-      const tool = device.kind, cooling = tool === 'cryo_tower';
-      const radius = requireToolStat(tool, cooling ? 'auraRadius' : 'aoeRadius', state.upgradeLevels).toFixed(1);
-      const remain = Math.max(0, (device.nextPulse ?? 0) - s.elapsedSec);
+  const actor = game.entities?.ecology?.actors.find(a => a.id === game.pick?.entityId);
+  const hover = actor ? (() => {
+    const d = actor.kind === 'cosmic' ? COSMIC_ENTITIES[actor.species] : null;
+    return {
+      kind: 'specimen' as const, targetKey: 'bio:'+actor.id,
+      nameKo: actor.kind === 'evolved' ? evolvedName(actor.primary,actor.secondary) : d!.nameKo,
+      formula: (d ? '신고대상 거대존재' : '광역종')+' · '+(actor.origin === 'native' ? '야생' : '방출'),
+      colorHex: d ? '#'+d.color.toString(16).padStart(6,'0') : '#88e6fc',
+      hp:0, maxHp:0, hpRatio:0, frozen:true, requiresFreeze:false, state:'solid' as const, phase:'solid' as const,
+      warningKo: actor.kind === 'evolved' ? EVOLVED[actor.primary].evolvedUtilityKo :
+        actor.origin === 'native' ? d!.wildDescKo : d!.deployedDescKo,
+    };
+  })() :
+    s && device && (device.kind === 'cryo_tower' || device.kind === 'seismic_thumper' || isCosmicDevice(device.kind)) ? (() => {
+      const tool = device.kind, cooling = isCoolingDevice(tool);
+      const radius = requireToolStat(tool, cooling ? 'auraRadius' : tool === 'quasar_rig' ? 'shaftRadius' : 'aoeRadius', state.upgradeLevels).toFixed(1);
+      const progress = 'progress' in device ? device.progress : null;
+      const remain = Math.max(0, (progress?.readyAt ?? ('nextPulse' in device ? device.nextPulse : 0) ?? 0) - s.elapsedSec);
       const selected = device.id === tools.relocatingEntityId;
       return {
         kind: 'device' as const, targetKey: 'd:' + device.id, nameKo: getTool(tool).nameKo,
-        formula: cooling ? '국소 돔 반경 ' + radius + '칸 · 하한 ' +
+        formula: progress && !cooling ? '집중 지시 · ' + (progress.focusUntil > s.elapsedSec ? '2배속' :
+          remain ? '재사용 ' + remain.toFixed(1) + '초' : '대기 중') : cooling ? '국소 돔 반경 ' + radius + '칸 · 하한 ' +
           formatTemp(requireToolStat(tool, 'floorTempK', state.upgradeLevels) * s.buffs.policyStats.freezeFloorMult)
           : '반경 ' + radius + '칸 · 다음 진동 ' + remain.toFixed(1) + '초',
         hp: 0, maxHp: 0, hpRatio: 0, colorHex: selected ? '#ffd166' : getTool(tool).accentHex,
         frozen: true, requiresFreeze: false, state: 'solid' as const, phase: 'solid' as const,
-        warningKo: !selected ? UI_TEXT.seismicHoverHint
+        warningKo: progress ? (progress.free ? '무상 지급' : '추가 배치 · 효율 50%') +
+          (cooling ? ' · 취성 추가 피해 ' + Math.round(requireToolStat(tool,'brittlePct',state.upgradeLevels) * 100) + '%' :
+            ' · 집중 지시 4초간 2배속 · 재사용 6초') : !selected ? UI_TEXT.seismicHoverHint
           : cooling ? '재배치 대상 선택됨 — 새 위치 클릭으로 무료 이동 (우클릭·ESC 취소)' : UI_TEXT.seismicHoverSelectedHint,
       };
     })() : s && alien?.kind === 'alien'
@@ -119,7 +140,11 @@ export function uiSnapshot(
             const maxHp = getVoxelMaxHp(m, phase, s.hpScale);
             const cryo = isCoolingDevice(tools.selected) || tools.selected === 'cryo_bomb';
             const warnings: string[] = [];
-            if (!frozen) {
+            if (s.template.tier >= 6) {
+              if (!frozen) warnings.push(m.requiresFreeze ? UI_TEXT.unfrozenCosmicRequiresFreezeWarning :
+                phase === 'gas' ? UI_TEXT.unfrozenCosmicGasWarning : UI_TEXT.unfrozenCosmicFluidWarning);
+              else if (m.state !== 'solid') warnings.push('동결 · 정산 100% · 취성 추가 피해 ' + Math.round(s.brittleAt(i) * 100) + '%');
+            } else if (!frozen) {
               if (m.requiresFreeze) warnings.push(UI_TEXT.requiresFreezeWarning);
               else if (phase === 'gas' && m.state === 'liquid')
                 warnings.push(cryo ? UI_TEXT.vaporizedLiquidCryoReady : UI_TEXT.vaporizedLiquidWarning);
@@ -127,7 +152,7 @@ export function uiSnapshot(
               else if (phase === 'liquid' && m.state === 'gas') warnings.push(UI_TEXT.liquefiedGasWarning);
               else warnings.push(phase === 'liquid' ? UI_TEXT.unfrozenLiquidWarning : UI_TEXT.unfrozenWarning);
             }
-            const layers = s.grid.countUnfrozenGasAbove(i, s.gravityCenterAt(s.grid.worldOf(i)));
+            const layers = s.template.tier >= 6 ? 0 : s.grid.countUnfrozenGasAbove(i, s.gravityCenterAt(s.grid.worldOf(i)));
             if (layers > 0 && (frozen || (phase !== 'gas' && !m.requiresFreeze)))
               warnings.push(UI_TEXT.gasOverheadWarningFmt.replace('{layers}', String(layers))
                 .replace('{pct}', String(Math.round(1000 * getGasOverheadDamageMult(layers)) / 10)));
@@ -164,19 +189,23 @@ export function uiSnapshot(
     phase: game.phase,
     credits: state.credits,
     resources: state.resources,
-    license: { ...getLicenseProgress(state.licenseXp), xp: state.licenseXp, rank },
+    license: { ...getLicenseProgress(level === 10 ? Math.min(36299, state.licenseXp) : state.licenseXp), level, xp: state.licenseXp, rank },
     upgradeVersion,
     upgradeLevels: state.upgradeLevels,
     relocatingEntityId: tools.relocatingEntityId,
     relocatingKind: tools.relocatingKind,
-    tools: TOOLS.map((t) => {
+    cosmicTools: state.cosmicTools, project: state.cosmicProject, pendingChoice: state.pendingGrandfatherChoice,
+    transitionSeen: state.cosmicTransitionSeen, lastSale: state.lastSale,
+    tools: TOOLS.filter(t => t.era === ((s ? s.template.tier >= 6 : level >= 11) ? 'cosmic' : 'planetary') ||
+      s?.template.tier === 5 && level >= 11 && t.era === 'cosmic').map((t) => {
       const moving = tools.isFreeRelocate(t.id, null);
-      const cost = moving || tools.freeUses[t.id]
+      const cost = moving || tools.freeUses[t.id] || tools.placedCount(t.id) < (t.freeUnits ?? 0)
         ? 0
         : getToolUsageCost(t.id, state.upgradeLevels, s?.effectiveCostMult ?? 1);
       return {
         id: t.id,
-        unlocked: level >= t.unlockLicenseLevel,
+        unlocked: toolAccess(t.id, state, s?.template.tier ?? null) === 'usable',
+        upgrades: t.upgrades.map(u => ({ id: u.id, maxLevel: Number.isFinite(u.maxLevel) ? u.maxLevel : null })),
         selected: t.id === tools.selected,
         moving,
         affordable: state.credits >= cost,
@@ -192,10 +221,13 @@ export function uiSnapshot(
     }),
     abductionMode: tools.abductionMode,
     bay: {
+      reserved:game.entities?.ecology?.reserved ?? 0,
+      deployed:game.entities?.ecology?.actors.filter(a => a.origin === 'deployed' && !(a.kind === 'evolved' && a.bred)).length ?? 0,
+      deployLimit:game.entities?.ecology?.cap ?? 0,
       used: state.bayUsed,
       capacity: state.bayCapacity,
       stacks: Object.values(state.bay),
-      selectedKey: selectedStack ? speciesStackKey(selectedStack.primary, selectedStack.secondary) : null,
+      selectedKey: selectedStack ? bayKey(selectedStack) : null,
     },
     site: s
       ? {

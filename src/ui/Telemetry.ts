@@ -65,6 +65,7 @@ export function makeTelemetry(s: UiState) {
     table.append(line);
     return { m, segment, line };
   });
+  if (site.tier >= 6) root.append(el('p', 'cyan', '동결 정산 · 특이 재질과 기체 ×4 · 액체와 플라스마 약 ×2.22 · 열죽음 집행기 관할 구역 취성 추가 피해'));
   root.append(el('h3', 'section-title', UI_TEXT.telemetryPhaseHeader));
   const ladder = rows
     .filter(({ m }) => m.freezingPointK !== null && m.id in site.initialComposition)

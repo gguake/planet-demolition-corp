@@ -13,7 +13,7 @@ export const drill: Action = (ctx, p) => {
     cells.add(i);
     damage(i, power);
   });
-  hitCells(ctx, cells, power, {
+  hitCells(ctx, cells, power, { toolId: 'drill',
     pick: p,
     proximityRadius: area.radius + 0.65,
     minAlienFrac: 0.4,

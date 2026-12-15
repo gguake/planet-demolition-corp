@@ -7,7 +7,7 @@ import type { ToolId } from '../data/index.ts';
 import { UI_TEXT, ACHIEVEMENT_BY_ID, formatCredits, formatHp, formatScientific, getToolByHotkeyCode } from '../data/index.ts';
 import { HOVER_MINE_TOOLS } from '../tools/ToolSystem.ts';
 import { UiStore, siteKey, type UiState } from './UiStore.ts';
-import { makeHud } from './Hud.ts';
+import { cosmicHud, makeHud } from './Hud.ts';
 import { makeFocusBar } from './FocusBar.ts';
 import { makeRemainingLegend } from './RemainingLegend.ts';
 import { makeToolbar } from './Toolbar.ts';
@@ -20,7 +20,7 @@ import { makeTelemetry } from './Telemetry.ts';
 import { guide } from './Guide.ts';
 import { makeBoard } from './ContractBoard.ts';
 import { receipt } from './Receipt.ts';
-import { notice, promotion } from './Notice.ts';
+import { cosmicNotice, notice, promotion } from './Notice.ts';
 import { settings } from './Settings.ts';
 import { makeEventPopup } from './EventPopup.ts';
 import { speechBubbles } from './SpeechBubbles.ts';
@@ -28,7 +28,7 @@ import { makeToasts } from './Toast.ts';
 import { button, el, hook, meter, put, readout, sheet, stateButton } from './dom.ts';
 import { icon } from './icons.ts';
 
-const tabs = { shop: '업그레이드', bay: '생물 보관함', market: '자원 시장', telemetry: '천문 분석', policies: '사내 규정' } as const;
+const tabs = { shop: '업그레이드', bay: '격리 수용소', market: '자원 시장', telemetry: '천문 분석', policies: '사내 규정' } as const;
 type Tab = keyof typeof tabs;
 function isTab(name: string | null): name is Tab {
   return !!name && Object.hasOwn(tabs, name);
@@ -47,7 +47,7 @@ export function mountUi(
   let shopTool: ShopOwner | null = null;
   const hud = makeHud(logo, (name) => {
     if (name === 'dyson') {
-      shopTool = 'dyson_cooler';
+      shopTool = 'heat_death_executor';
       game.openModal('shop');
       return;
     }
@@ -105,7 +105,8 @@ export function mountUi(
   targetPlate.hidden = true;
   const banner = el('aside', 'relocate-banner glass');
   banner.setAttribute('role', 'status');
-  topStack.append(focusBar.root, banner, targetPlate, hud.guidance, toasts.chain);
+  const cosmic = cosmicHud(game,renderer);
+  topStack.append(cosmic.panel,focusBar.root, banner, targetPlate, hud.guidance, toasts.chain);
   hudStack.append(hud.root, hud.resourceBar, topStack);
   const fieldDock = el('div', 'field-dock'),
     hoverToggle = button(
@@ -124,7 +125,7 @@ export function mountUi(
   const leftStack = el('div', 'field-left');
   leftStack.append(popup.root, legend.root);
   hudStack.append(leftStack, fieldDock);
-  field.append(hudStack, toolbar.root, drawer);
+  field.append(hudStack, toolbar.root, drawer, cosmic.arrow, cosmic.speech, cosmic.intro);
   root.replaceChildren(speech.root, field, overlay, toasts.root);
   const tooltip = mountTooltip(root);
   let panel: { root: HTMLElement; update: (s: UiState) => void } | null = null,
@@ -175,22 +176,22 @@ export function mountUi(
     nav.hidden = pane.hidden = !tab;
     renderer.effects.drawerInset = tab && s.site ? drawer.offsetWidth + 12 : 0;
     if (tab) lastTab = tab;
-    const inspectingHorizon = shopTool === 'dyson_cooler' && !!s.site?.eventHorizonRemaining;
+    const inspectingHorizon = shopTool === 'abduction_beam' && s.license.level >= 11;
     if (
       tab !== 'shop' ||
       (shopTool !== 'global' && !inspectingHorizon && !s.tools.some((t) => t.id === shopTool && t.unlocked))
     )
       shopTool = null;
-    const selected: ShopOwner = shopTool ?? s.tools.find((t) => t.selected)!.id;
+    const selected: ShopOwner = shopTool ?? s.tools.find((t) => t.selected)?.id ?? s.cosmicTools[0] ?? 'global';
     const key =
       tab +
       '|' +
       siteKey(s.site) +
       '|' +
       (tab === 'shop'
-        ? [selected, s.upgradeVersion, s.license.level].join('/')
+        ? [selected, game.state.cosmicVouchers, s.upgradeVersion, s.license.level, JSON.stringify(s.project), s.cosmicTools.join(',')].join('/')
         : tab === 'bay'
-          ? JSON.stringify([s.bay, s.license.level])
+          ? JSON.stringify([s.bay, s.license.level, s.lastSale?.expires])
           : '');
     if (key !== drawerKey) {
       const y = tab === pane.dataset.tab ? pane.scrollTop : 0;
@@ -224,7 +225,7 @@ export function mountUi(
     if (sample) {
       targetPlate.dataset.kind = sample.kind;
       targetPlate.dataset.state = sample.kind === 'alien' ? sample.thermalState : sample.phase;
-      targetBar.track.hidden = targetHpText.hidden = sample.kind === 'device';
+      targetBar.track.hidden = targetHpText.hidden = sample.kind === 'device' || sample.kind === 'specimen';
       const changed = sample.targetKey !== lastTargetKey;
       lastTargetKey = sample.targetKey;
       targetSwatch.style.backgroundColor = sample.colorHex;
@@ -264,6 +265,7 @@ export function mountUi(
     const hoverSupported = HOVER_MINE_TOOLS.has(activeTool);
     const hoverState = !s.settings.hoverMine ? 'off' : hoverSupported ? 'active' : 'standby';
     fieldDock.hidden = !s.site;
+    hoverToggle.hidden = s.license.level >= 11;
     hoverToggle.dataset.state = hoverState;
     stateButton(hoverToggle, s.settings.hoverMine);
     put(
@@ -290,7 +292,7 @@ export function mountUi(
           ? '좌클릭 사용 (호버는 곡괭이·드릴 전용) · 우클릭 회전 · 휠클릭/WASD 이동 · 휠 확대 · R 초기화'
           : '좌클릭 채굴 · 우클릭 회전 · 휠클릭/WASD 이동 · 휠 확대 · R 초기화',
     );
-    const kind =
+    const kind = s.pendingChoice ? 'choice' : s.phase === 'board' && !s.modal && !s.transitionSeen && s.license.level >= 11 ? 'transition' :
       (tab && s.phase === 'board' ? 'terminal' : tab ? null : s.overlay) ??
       s.modal?.kind ??
       (s.phase === 'board' ? 'board' : '');
@@ -345,6 +347,10 @@ export function mountUi(
     if (kind && overlay.hidden) lastFocus = document.activeElement as HTMLElement;
     let content: HTMLElement | null = null;
     switch (kind) {
+      case 'choice':
+      case 'transition':
+        content = cosmicNotice(game, refreshModal);
+        break;
       case 'intro':
       case 'ending':
         content = notice(game, s, logo, seal);
@@ -474,14 +480,15 @@ export function mountUi(
       game.openModal(game.overlay === 'shop' ? null : 'shop');
       return;
     }
-    const tool = getToolByHotkeyCode(e.code);
-    if (e.code === 'KeyQ' && game.tools.selected === 'abduction_beam') toolbar.cycle(e.shiftKey ? -1 : 1);
-    else if (tool?.id === 'abduction_beam' && game.tools.selected === tool.id && game.state.bayUsed)
+    const tool = getToolByHotkeyCode(e.code, game.licenseLevel >= 11 ? 'cosmic' : 'planetary');
+    if (e.code === 'KeyQ' && ['abduction_beam','cosmic_menagerie'].includes(game.tools.selected)) toolbar.cycle(e.shiftKey ? -1 : 1);
+    else if (tool && ['abduction_beam','cosmic_menagerie'].includes(tool.id) && game.tools.selected === tool.id && game.state.bayUsed)
       game.tools.toggleAbductionMode();
     else if (tool) game.selectTool(tool.id);
   };
   document.addEventListener('keydown', keys);
   return {
+    cosmic,
     frame(dt: number) {
       store.tick(dt);
       speech.update();

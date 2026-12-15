@@ -1,3 +1,6 @@
+import type { CosmicEntity } from '../entities/CosmicEntity.ts';
+import { COSMIC_ENTITIES } from '../data/cosmicEntities.ts';
+import { isGateTool } from '../data/cosmicTools.ts';
 import * as THREE from 'three';
 import {
   DYSON_HOVER_HEIGHT, BYPASS_PREVIEW_SEC,
@@ -77,11 +80,12 @@ const cubeEdgeOffsets = (() => {
 })();
 
 export function previewVoxel(grid: VoxelGrid, i: number, tool: ToolId): 'damage' | 'freeze' | null {
-  if (tool === 'abduction_beam' || tool === 'slave_robot') return null;
+  if (tool === 'cosmic_menagerie' || tool === 'abduction_beam' || tool === 'slave_robot') return null;
   if (tool !== 'pickaxe' && !(grid.flags[i] & FLAG_EXPOSED)) return null;
   const mat = grid.materialDef(i);
   if (!mat) return null;
   const fluid = mat.state !== 'solid' && !(grid.flags[i] & FLAG_FROZEN);
+  if (isGateTool(tool)) return 'damage';
   if (fluid && mat.requiresFreeze) return null;
   if (isCoolingDevice(tool)) return fluid ? 'freeze' : null;
   if (tool === 'cryo_bomb' && fluid) return 'freeze';
@@ -135,11 +139,74 @@ function rangePool(cold: boolean) {
 
 export class Effects {
   readonly group = new THREE.Group();
+  private ark: THREE.Object3D;
+  private quarantine = new THREE.Group();
+  private tether = new THREE.Mesh(new THREE.CylinderGeometry(1.8,3.6,15,6,1,true),
+    new THREE.MeshBasicMaterial({ color:0x62fadb, side:THREE.DoubleSide, transparent:true, opacity:.22, depthWrite:false }));
+  private seals = Array.from({length:6}, () => new THREE.Mesh(new THREE.TorusGeometry(3,.07,4,6),
+    new THREE.MeshBasicMaterial({ color:0x9cffe3 })));
+  private warningRing = new THREE.Mesh(new THREE.RingGeometry(.92,1,48),
+    new THREE.MeshBasicMaterial({ side:THREE.DoubleSide, transparent:true, depthWrite:false, depthTest:false }));
+  private signal = new THREE.Mesh(new THREE.CylinderGeometry(.09,.09,1,6),
+    new THREE.MeshBasicMaterial({ transparent:true, depthTest:false, opacity:.9 }));
+  private darkness = new THREE.Mesh(new THREE.SphereGeometry(14,24,12),
+    new THREE.MeshBasicMaterial({ color:0x05091c, transparent:true, opacity:.77, depthWrite:false }));
+  private lure = new THREE.Mesh(new THREE.OctahedronGeometry(1.8),new THREE.MeshBasicMaterial({color:0xfff0ae}));
+  private trails = Array.from({length:12}, () => new THREE.Mesh(new THREE.IcosahedronGeometry(1,0),
+    new THREE.MeshBasicMaterial({ transparent:true, depthWrite:false, blending:THREE.AdditiveBlending })));
+  ecology(a: CosmicEntity | undefined, t: number, camera: THREE.Camera, reduced: boolean) {
+    this.quarantine.visible = !!a?.tether;
+    this.warningRing.visible = !!a && !!(a.warningUntil || a.activeUntil);
+    this.signal.visible = this.warningRing.visible;
+    this.darkness.visible = this.lure.visible = a?.species === 'void_angler' && a.activeUntil > t;
+    const phase = reduced ? 0 : t;
+    this.trails.forEach((m,i) => {
+      m.visible = !!a && !reduced && a.trailUntil > t;
+      if (!a || !m.visible) return;
+      const u = (i+1)/13;
+      m.position.copy(a.from).lerp(new THREE.Vector3().copy(a.pos),u);
+      m.position.y += Math.sin(Math.PI*u)*5;
+      m.material.color.setHex(COSMIC_ENTITIES[a.species].color);
+      m.material.opacity = u*Math.min(.75,(a.trailUntil-t)/1.5);
+      m.scale.setScalar(a.species === 'echo_mimic' && i%4 === 3 ? 2.4 : .8*u);
+    });
+    if (!a) return;
+    if (a.tether) {
+      this.quarantine.position.copy(a.pos);
+      this.quarantine.rotation.y = phase*.7;
+      this.seals.forEach((m,i) => {
+        m.visible = i < 1+a.consent*.05;
+        m.scale.setScalar(1.17-.094*i);
+      });
+    }
+    if (this.warningRing.visible) {
+      const def = COSMIC_ENTITIES[a.species], ring = this.warningRing;
+      ring.position.copy(a.target);
+      ring.quaternion.copy(camera.quaternion);
+      ring.rotateZ(a.species === 'causality_clerk' ? -phase*3 : phase);
+      ring.scale.setScalar((a.species === 'void_angler' ? 14 : 6) + Math.sin(phase*5)*.5);
+      ring.material.opacity = .72 + Math.sin(phase*6)*.22;
+      ring.material.color.setHex(def.color);
+      if (a.species === 'vacuum_gardener') ring.material.color.setHSL(phase%1,.95,.64);
+      this.signal.position.copy(a.pos).lerp(ring.position,.5);
+      this.signal.material.color.copy(ring.material.color);
+      const axis = this.vec.copy(a.target).sub(a.pos);
+      this.signal.scale.y = axis.length();
+      this.signal.quaternion.setFromUnitVectors(up,axis.normalize());
+      this.darkness.position.copy(a.target);
+      this.lure.position.copy(a.target).addScaledVector(this.vec.set(0,1,0),4);
+      this.lure.scale.setScalar(1+.36*Math.sin(phase*5));
+    }
+  }
   private barge: THREE.Object3D;
-  private shredder: THREE.Object3D;
-  private shredderTime = 0;
-  private shredderMaterials: THREE.Material[] = [];
-  private shredderTarget = new THREE.Vector3();
+  private activeHeads = new Map<ToolId, THREE.Object3D>();
+  private impactAxis = new THREE.Vector3();
+  private headRadius = 1;
+  private voxelBudget = 64;
+  private impactHead: THREE.Object3D;
+  private impactHeadTime = 0;
+  private impactHeadMaterials: THREE.Material[] = [];
+  private impactHeadTarget = new THREE.Vector3();
   private lastCritical = -Infinity;
   drawerInset = 0;
   private buoy: THREE.Object3D;
@@ -200,7 +267,7 @@ export class Effects {
   private previewPlane = this.sliceDisc(0xff453a, 0.14);
   private cutPlane = this.sliceDisc(0xffc6f0, 0.55);
   private cutTime = 0;
-  private shredderRay = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.3, 1, 8), this.beamMaterial(0xe59bff, 0.72));
+  private impactHeadRay = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.3, 1, 8), this.beamMaterial(0xe59bff, 0.72));
   private debrisPools: Record<DebrisKind, THREE.InstancedMesh> = {
     paper: new THREE.InstancedMesh(new THREE.BoxGeometry(0.9, 0.06, 1.3),
       new THREE.MeshBasicMaterial(), maxParticles),
@@ -300,19 +367,33 @@ export class Effects {
     this.overlay = document.createElement('div');
     this.overlay.style.cssText = 'position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:3';
     parent.appendChild(this.overlay);
+    this.ark = assets.instantiate('cosmic_menagerie');
+    this.ark.position.y = 15;
+    this.ark.scale.setScalar(3);
+    this.tether.position.y = 7.5;
+    this.quarantine.add(this.tether,this.ark,...this.seals);
+    this.seals.forEach((m,i) => { m.rotation.x = Math.PI/2; m.position.y = 1+i*2.5; });
+    this.group.add(this.quarantine,this.warningRing,this.signal,this.darkness,this.lure,...this.trails);
+    this.ecology(undefined,0,new THREE.Camera(),true);
     this.barge = assets.instantiate('demolition_barge');
-    this.shredder = assets.instantiate('reality_shredder');
-    this.shredder.traverse(part => {
+    for (const id of ['stellar_excavator','nova_lance','crunch_hammer'] as const) {
+      const model = assets.instantiate(id);
+      this.activeHeads.set(id, model);
+      model.visible = false;
+      this.group.add(model);
+      model.traverse(part => {
       if (!(part instanceof THREE.Mesh)) return;
       const fadeMaterial = (m: THREE.Material) => {
         const copy = m.clone();
         copy.transparent = true;
-        this.shredderMaterials.push(copy);
+        this.impactHeadMaterials.push(copy);
         return copy;
       };
       part.material = Array.isArray(part.material) ? part.material.map(fadeMaterial) : fadeMaterial(part.material);
     });
-    this.group.add(this.singularity, this.shredder, this.shredderRay, this.previewRing, this.previewPlane, this.cutPlane);
+    }
+    this.impactHead = this.activeHeads.get('stellar_excavator')!;
+    this.group.add(this.singularity, this.impactHeadRay, this.previewRing, this.previewPlane, this.cutPlane);
     this.buoy = assets.instantiate('warning_buoy');
     const buoyBounds = new THREE.Box3().setFromObject(this.buoy);
     const road = this.beams.hyperspace_bypass;
@@ -402,8 +483,8 @@ export class Effects {
     this.lastCritical = -Infinity;
     this.collapseTime = 0;
     this.singularity.visible = false;
-    this.shredderTime = this.cutTime = 0;
-    this.shredder.visible = this.shredderRay.visible = this.cutPlane.visible = false;
+    this.impactHeadTime = this.cutTime = 0;
+    this.impactHead.visible = this.impactHeadRay.visible = this.cutPlane.visible = false;
     for (const sprite of this.coronas) sprite.visible = false;
     this.poolTick = 1;
     for (const r of this.ranges) r.show(false);
@@ -474,12 +555,13 @@ export class Effects {
     this.cleanup.push(
       bus.on('tool:selected', ({ toolId }) => {
         this.selectedTool = toolId;
-        if (toolId !== 'dimensional_slicer') {
+        if (toolId !== 'stellar_excavator') {
           this.cutTime = 0;
           this.cutPlane.visible = this.previewPlane.visible = false;
         }
       }),
       bus.on('voxel:damaged', (e) => {
+        if (site.template.tier >= 6 && --this.voxelBudget < 0) return;
         if (this.reducedMotion) return;
         const m = grid.materialDef(e.index);
         if (!m) return;
@@ -487,6 +569,7 @@ export class Effects {
         this.burstMaterial(p, m.id, grid.phaseOf(e.index)!, true);
       }),
       bus.on('voxel:destroyed', (e) => {
+        if (site.template.tier >= 6 && --this.voxelBudget < 0) return;
         const p = grid.worldOf(e.index);
         this.burstMaterial(p, e.material, e.phase, false);
         if (e.credits) this.credit(p, e.credits);
@@ -499,19 +582,23 @@ export class Effects {
         this.pulseRing(pos, radius, 0x9aeaa8, true);
         this.burst(pos, 8, '#bce9a2', { kind: 'spark', swirl: 8 });
       }),
-      bus.on('slicer:cut', ({ pos, normal, thickness }) => {
-        this.placeSlice(this.cutPlane, pos, normal, thickness);
-        this.cutTime = 0.38;
-      }),
-      bus.on('shredder:tick', ({ pos, radius }) => {
-        this.shredderTime = 0.35 + Math.max(0.24, 1.2 / requireToolStat('reality_shredder', 'ticksPerSec', site.account.upgradeLevels));
-        this.shredderTarget.copy(pos);
-        this.pulseRing(pos, radius, 0xd2a0ff, true);
-        this.burst(pos, 8, '#f3dfb3', { kind: 'paper', gravity: 0.35, swirl: 6, life: 0.82 });
+      bus.on('cosmic:pulse', ({ toolId, pos, normal, radius, depth }) => {
+        const hue = toolId === 'stellar_excavator' ? 0x68efff : toolId === 'nova_lance' || toolId === 'quasar_rig' ? 0xffae3e : 0xc489ff;
+        this.pulseRing(pos, radius, hue, !depth);
+        this.burst(pos, 10, '#' + hue.toString(16), { kind: 'spark', swirl: 5, life: .48 });
+        if (toolId === 'nova_lance' && !depth) return;
+        const model = this.activeHeads.get(toolId);
+        if (!model) return;
+        this.impactHead.visible = false;
+        this.impactHead = model;
+        this.impactHeadTime = .48;
+        this.impactHeadTarget.copy(pos);
+        this.impactAxis.copy(normal);
+        this.headRadius = radius;
       }),
       bus.on('tool:released', ({ toolId }) => {
         if (toolId === 'orbital_laser') this.stopBeam(toolId);
-        if (toolId === 'reality_shredder') this.shredderTime = Math.min(this.shredderTime, 0.35);
+        if (toolId === 'crunch_hammer') this.impactHeadTime = Math.min(this.impactHeadTime, 0.35);
       }),
       bus.on('crit:hit', ({ index }) => {
         const p = grid.worldOf(index);
@@ -645,12 +732,12 @@ export class Effects {
     const site = this.site, tool = this.selectedTool;
     if (!hit || !site || hit.deviceId !== undefined) return;
     const grid = site.grid, levels = site.account.upgradeLevels;
-    const cooling = isCoolingDevice(tool), dual = tool === 'cryo_bomb', mint = tool === 'abduction_beam';
-    if (hit.isUnfrozenGas && !cooling && !dual) return;
+    const cooling = isCoolingDevice(tool), dual = tool === 'cryo_bomb', mint = tool === 'abduction_beam' || tool === 'cosmic_menagerie';
+    if (hit.isUnfrozenGas && !isGateTool(tool) && !mint && !cooling && !dual) return;
     const voxel = hit.index >= 0 && hit.entityId === undefined;
     const p = voxel ? grid.worldOf(hit.index) : hit.point;
     if (voxel) {
-      const immune = grid.materialDef(hit.index)?.requiresFreeze && !(grid.flags[hit.index] & FLAG_FROZEN);
+      const immune = !isGateTool(tool) && grid.materialDef(hit.index)?.requiresFreeze && !(grid.flags[hit.index] & FLAG_FROZEN);
       this.face.visible = this.box.visible = true;
       this.box.material.color.setHex(mint ? 0x7effb8 : cooling ? 0x9ef0ff : 0xffe6a3);
       this.face.material.color.setHex(mint ? 0x5ce89c : cooling || (dual && !(grid.flags[hit.index] & FLAG_FROZEN))
@@ -669,7 +756,7 @@ export class Effects {
       ? { ...cylinder, kind: 'cylinder' as const, direction: cylinder.axis } : this.toolFootprint());
     const carry = tool === 'pickaxe' ? requireToolStat(tool, 'carryVoxels', levels) : 0;
     const width = tool === 'hyperspace_bypass' ? requireToolStat(tool, 'corridorHalfWidth', levels) : 0;
-    const thickness = tool === 'dimensional_slicer' ? requireToolStat(tool, 'sliceThickness', levels) : 0;
+    const thickness = tool === 'stellar_excavator' ? requireToolStat(tool, 'sliceThickness', levels) : 0;
     let center = hit.point;
     if (f?.kind === 'sphere') {
       if (tool === 'singularity_crusher') center = offset(hit.point, direction(hit.point, site.gravityCenterAt(hit.point)), f.radius / 2);
@@ -755,17 +842,27 @@ export class Effects {
       tool = this.selectedTool,
       levels = s.account.upgradeLevels;
     switch (tool) {
-      case 'reality_shredder':
+      case 'nova_lance':
+      case 'stellar_excavator':
+      case 'quasar_rig':
+        return { kind: 'cylinder', radius: requireToolStat(tool, tool === 'nova_lance' ? 'beamRadius' : tool === 'quasar_rig' ? 'shaftRadius' : 'aoeRadius', levels),
+          depth: requireToolStat(tool, tool === 'nova_lance' ? 'depth' : tool === 'quasar_rig' ? 'advance' : 'sliceThickness', levels),
+          direction: this.cameraDirection };
+      case 'von_neumann_union':
+      case 'vacuum_collapse_post':
+      case 'crunch_hammer':
       case 'seismic_thumper':
       case 'nanite_swarm':
       case 'bomb':
       case 'cryo_bomb':
       case 'singularity_crusher':
         return { kind: 'sphere', radius: requireToolStat(tool, 'aoeRadius', levels) };
-      case 'entropy_inverter':
+      case 'heat_death_executor':
       case 'cryo_tower':
       case 'dyson_cooler':
         return { kind: 'sphere', radius: requireToolStat(tool, 'auraRadius', levels) };
+      case 'cosmic_menagerie':
+        return { kind:'sphere', radius:requireToolStat(tool,'tetherRange',levels) };
       case 'abduction_beam':
         return { kind: 'sphere', radius: requireToolStat(tool, 'beamRadius', levels) };
       default:
@@ -1247,6 +1344,7 @@ export class Effects {
     label.value += value;
   }
   update(dt: number, camera: THREE.PerspectiveCamera, reducedMotion: boolean, target: THREE.Vector3) {
+    this.voxelBudget = 64;
     if (!this.site) return;
     this.reducedMotion = reducedMotion;
     this.time += reducedMotion ? 0 : dt;
@@ -1277,23 +1375,23 @@ export class Effects {
     this.buoy.quaternion.copy(camera.quaternion);
     this.lamp.material.color.setRGB(1, 0.07 + 0.24 * (0.5 + 0.5 * Math.sin(t * 4)), 0.09);
     this.lamp.scale.setScalar(1 + 0.12 * Math.sin(t * 4));
-    this.shredderTime = Math.max(0, this.shredderTime - dt);
-    this.shredder.visible = this.shredderRay.visible = this.shredderTime > 0;
-    if (this.shredder.visible) {
-      const orbit = t * 1.1;
-      this.shredder.position.copy(this.shredderTarget)
-        .addScaledVector(this.across, Math.cos(orbit) * radius * 0.55)
-        .addScaledVector(this.axis, radius * (0.45 + 0.12 * Math.sin(orbit)))
-        .addScaledVector(this.cameraDirection, -radius * 0.48);
-      const fade = THREE.MathUtils.smoothstep(this.shredderTime, 0, 0.35);
-      this.shredder.scale.setScalar(Math.max(1.8, this.site.detailSize / 11));
-      this.shredderRay.material.opacity = 0.72 * fade;
-      for (const material of this.shredderMaterials) material.opacity = fade;
-      this.shredder.lookAt(this.shredderTarget);
-      this.vec.subVectors(this.shredder.position, this.shredderTarget);
-      this.shredderRay.position.copy(this.shredderTarget).addScaledVector(this.vec, 0.5);
-      this.shredderRay.scale.set(1, this.vec.length(), 1);
-      this.shredderRay.quaternion.setFromUnitVectors(up, this.vec.normalize());
+    this.impactHeadTime = Math.max(0, this.impactHeadTime - dt);
+    this.impactHead.visible = this.impactHeadRay.visible = this.impactHeadTime > 0;
+    if (this.impactHead.visible) {
+      const wheel = this.selectedTool === 'stellar_excavator';
+      this.impactHead.position.copy(this.impactHeadTarget).addScaledVector(this.impactAxis,
+        wheel ? -.3 : this.selectedTool === 'crunch_hammer' ? 2 + this.impactHeadTime * 6 : -6);
+      const fade = THREE.MathUtils.smoothstep(this.impactHeadTime, 0, 0.35);
+      this.impactHead.scale.setScalar(wheel ? this.headRadius : 2);
+      this.impactHeadRay.material.opacity = 0.72 * fade;
+      for (const material of this.impactHeadMaterials) material.opacity = fade;
+      if (this.selectedTool === 'crunch_hammer') this.impactHead.quaternion.setFromUnitVectors(up, this.impactAxis);
+      else this.impactHead.lookAt(this.impactHeadTarget);
+      if (wheel && !reducedMotion) this.impactHead.rotateZ(t * 5);
+      this.vec.subVectors(this.impactHead.position, this.impactHeadTarget);
+      this.impactHeadRay.position.copy(this.impactHeadTarget).addScaledVector(this.vec, 0.5);
+      this.impactHeadRay.scale.set(1, this.vec.length(), 1);
+      this.impactHeadRay.quaternion.setFromUnitVectors(up, this.vec.normalize());
     }
     this.cutTime = Math.max(0, this.cutTime - dt);
     this.cutPlane.visible = this.cutTime > 0;
@@ -1448,8 +1546,9 @@ export class Effects {
     for (const sprite of this.coronas) sprite.material.dispose();
     this.guideMat.dispose();
     this.roadTexture.dispose();
-    for (const material of this.shredderMaterials) material.dispose();
-    this.group.remove(this.barge, this.shredder);
+    for (const material of this.impactHeadMaterials) material.dispose();
+    this.quarantine.remove(this.ark);
+    this.group.remove(this.barge, ...this.activeHeads.values());
     if (this.buoy) this.group.remove(this.buoy);
     this.group.traverse((obj) => {
       if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) {

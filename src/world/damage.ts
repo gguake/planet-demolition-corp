@@ -1,4 +1,4 @@
-import { getGasOverheadDamageMult, getGlobalStat, getTool, getToolStat, getVoxelCredits, getVoxelMaxHp, getVoxelResourceUnits } from '../data/index.ts';
+import { isGateTool, isCosmicTool, getGasOverheadDamageMult, getGlobalStat, getTool, getToolStat, getVoxelCredits, getVoxelMaxHp, getVoxelResourceUnits } from '../data/index.ts';
 import type { ToolFluidRule, ToolId } from '../data/index.ts';
 import type { Vec3 } from '../core/rng.ts';
 import type { Site } from './Site.ts';
@@ -8,9 +8,17 @@ export interface DamageSource {
   fluid: ToolFluidRule;
   armorPiercePct: number;
   yieldMult: number;
+  harvestPlasma?: boolean;
   carry?: boolean;
   settlement?: boolean;
   skipDisturb?: boolean;
+}
+export const SETTLEMENT_SOURCE: DamageSource = {
+  toolId: null, settlement: true, armorPiercePct: 0, yieldMult: 1, fluid: { damageMult: .15, yieldMult: 0 },
+};
+export const acceptsGas = (site: Site, id: ToolId) => site.template.tier >= 6 && isCosmicTool(id);
+export function cosmicFluidRule(requiresFreeze: boolean, gas: boolean) {
+  return { damageMult: requiresFreeze ? .25 : .4, yieldMult: requiresFreeze || gas ? .25 : .45 };
 }
 export interface DamageResult {
   dealt: number;
@@ -44,11 +52,14 @@ export function applyDamage(
     material = grid.materialDef(index);
   const phase = grid.phaseOf(index);
   const frozen = phase === 'solid';
-  const immune = !frozen && (!!material?.requiresFreeze || (phase === 'gas' && !src.settlement));
+  const cosmic = site.template.tier >= 6 && (src.toolId === null || isGateTool(src.toolId));
+  const immune = !cosmic && !frozen && (!!material?.requiresFreeze || (phase === 'gas' && !src.settlement));
   const empty = { dealt: 0, destroyed: false, overflow: 0, immune };
   if (!material || !phase || immune) return empty;
   const fluid = !frozen;
-  const multiplier = fluid ? src.fluid.damageMult : 1;
+  const rule = src.harvestPlasma ? src.fluid : cosmic && fluid ? cosmicFluidRule(!!material.requiresFreeze, phase === 'gas') : src.fluid;
+  const multiplier = fluid ? rule.damageMult + (cosmic && src.toolId ? getToolStat(src.toolId, 'unfrozenBonus', site.account.upgradeLevels) ?? 0 : 0)
+    : cosmic && material.state !== 'solid' ? 1 + site.brittleAt(index) : 1;
   if (multiplier === 0) return empty;
   const max = getVoxelMaxHp(material, frozen, site.hpScale);
   const { policyStats, prestigeStats, achievementBuffs } = site.buffs;
@@ -57,7 +68,7 @@ export function applyDamage(
   const critChance = Math.min(1, policyStats.critChance + prestigeStats.critChance);
   const critical = manual && !src.carry && critChance > 0 && site.rng() < critChance;
   if (critical && src.toolId) site.bus.emit('crit:hit', { index, toolId: src.toolId });
-  const overhead = src.settlement || !grid.unfrozenGasCount ? 1 : getGasOverheadDamageMult(
+  const overhead = site.template.tier >= 6 || src.settlement || !grid.unfrozenGasCount ? 1 : getGasOverheadDamageMult(
     grid.countUnfrozenGasAbove(index, site.gravityCenterAt(grid.worldOf(index))),
   );
   const damage = overhead * (basePower * flatMult + src.armorPiercePct * max) * multiplier * audit * (critical ? policyStats.critMult : 1);
@@ -66,12 +77,18 @@ export function applyDamage(
     left = before - damage;
   if (left > 0) {
     grid.hp[index] = left;
-    if (phase === 'liquid' && !material.requiresFreeze) site.thermal.trackLiquid(index);
+    if (!cosmic && phase === 'liquid' && !material.requiresFreeze) site.thermal.trackLiquid(index);
     grid.markChanged(index);
     site.bus.emit('voxel:damaged', { index, hpRatio: left / max });
     return { dealt: damage, destroyed: false, overflow: 0, immune: false };
   }
-  const yieldScale = phase === 'gas' ? 0 : (fluid ? src.fluid.yieldMult : 1) * src.yieldMult;
+  if (site.zeroYield.delete(index)) {
+    site.thermal.untrackLiquid(index);
+    grid.clear(index);
+    site.destroyedVoxels++;
+    return { dealt: before, destroyed: true, overflow: -left, immune: false };
+  }
+  const yieldScale = !cosmic && phase === 'gas' ? 0 : (fluid ? rule.yieldMult : 1) * src.yieldMult;
   const local = site.localYield(index);
   const account = site.account, levels = account.upgradeLevels;
   const valueMult = getGlobalStat('voxelCreditMult', levels) * site.eventVoxelCreditMult * site.alienCreditMult *

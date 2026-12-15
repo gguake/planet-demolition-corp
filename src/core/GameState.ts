@@ -1,3 +1,8 @@
+import type { CosmicEntityId } from '../data/cosmicEntities.ts';
+import type { EcologySave } from '../entities/CosmicEntity.ts';
+import type { CosmicProject } from './progression.ts';
+import type { CosmicTier, CosmicToolId } from '../data/index.ts';
+import type { DeviceProgress } from '../entities/Device.ts';
 import {
   getAlienTrait, getPolicyStats, getPrestigeStats, getAchievementBuffs,
   getPriceIndexForLicense, getGlobalStat,
@@ -21,6 +26,10 @@ export interface ContractOffer {
   modifiers: ContractModifierId[];
 }
 export interface BayStack {
+  form: 'base' | 'evolved' | 'cosmic';
+  originTier: CosmicTier;
+  locked: boolean;
+  entityId?: string;
   primary: AlienTraitId;
   secondary: AlienTraitId | null;
   nameKo: string;
@@ -44,7 +53,7 @@ export interface PlayerStats {
 }
 export type SavedEntity =
   | { kind: 'robot'; pos: Vec3; supportIndex: number; stunnedUntil: number }
-  | { kind: DeviceKind; pos: Vec3; up?: Vec3; supportIndex: number; lastPlacedAt?: number; nextPulse?: number }
+  | { kind: DeviceKind; progress?: DeviceProgress; pos: Vec3; up?: Vec3; supportIndex: number; lastPlacedAt?: number; nextPulse?: number }
   | {
       kind: 'bomb' | 'cryo_bomb';
       up?: Vec3;
@@ -55,6 +64,7 @@ export type SavedEntity =
     }
   | {
       kind: 'alien';
+      bred?: boolean;
       species: AlienSpecies;
       origin: 'native' | 'deployed';
       pos: Vec3;
@@ -90,14 +100,28 @@ export interface SavedSite {
   cleared: number[] | { n: number; bits: string; size?: number };
   /** layout revision this site was dug under, when it no longer matches the generator */
   legacyLayout?: 3 | 4;
+  hpRatios?: string;
   damaged: Array<[number, number]>;
   /** Only phases held by heating hysteresis or an active flash need to be saved. */
   phaseHistory?: Array<[index: number, phase: 'solid' | 'liquid', flashUntil: number]>;
   added?: Array<[number, MaterialId, number]>;
+  ecology?: EcologySave;
   entities: SavedEntity[];
 }
 
 export class GameState {
+  cosmicVouchers = 0;
+  zoomSeen = false;
+  seenCosmicEntities: CosmicEntityId[] = [];
+  seenEvolvedTraits: AlienTraitId[] = [];
+  cosmicTools: CosmicToolId[] = [];
+  cosmicProject: CosmicProject | null = null;
+  pendingGrandfatherChoice = false;
+  cosmicTransitionSeen = false;
+  firstCosmicReceiptSeen = false;
+  migrationRefund = 0;
+  purchasedResources: Partial<Record<MaterialCategory, { quantity: number; unitCost: number }>> = {};
+  lastSale: { stack: BayStack; amount: number; expires: number } | null = null;
   credits = START_CREDITS;
   resources = Object.fromEntries(MATERIAL_CATEGORIES.map((c) => [c, 0])) as Record<MaterialCategory, number>;
   licenseXp = 0;
@@ -168,26 +192,36 @@ export class GameState {
   get bayCapacity() {
     return getGlobalStat('bayCapacity', this.upgradeLevels);
   }
-  addToBay(species: Pick<AlienSpecies, 'nameKo' | 'primary' | 'secondary'>, count = 1) {
+  addToBay(species: Pick<AlienSpecies, 'nameKo' | 'primary' | 'secondary'> & Partial<BayStack>, count = 1) {
     const accepted = Math.max(
       0,
       Math.min(Math.floor(count), Math.floor((this.bayCapacity - this.bayUsed) / baySlots(species))),
     );
     if (!Number.isFinite(accepted) || !accepted) return 0;
-    const key = speciesStackKey(species.primary, species.secondary);
+    const key = bayKey(species);
+    const tier = species.originTier ?? 1;
     const stack = (this.bay[key] ??= {
+      form: species.form ?? 'base', originTier: tier, locked: species.locked ?? false, entityId: species.entityId,
       primary: species.primary,
       secondary: species.secondary,
       nameKo: species.nameKo,
       count: 0,
     });
-    for (const trait of [species.primary, species.secondary])
+    if (species.form !== 'cosmic') for (const trait of [species.primary, species.secondary])
       if (trait && !this.seenAlienTraits.includes(trait)) this.seenAlienTraits.push(trait);
+    stack.originTier = Math.min(stack.originTier, tier) as CosmicTier;
+    stack.locked ||= !!species.locked;
     stack.count += accepted;
     return accepted;
   }
 }
 export function fusionCost(license: number) { return 250 * getPriceIndexForLicense(license); }
-export function baySlots(s: Pick<BayStack, 'primary' | 'secondary'>) {
+export function bayKey(s: Pick<BayStack, 'primary' | 'secondary'> & Partial<BayStack>) {
+  if (s.form === 'cosmic') return 'cos:' + s.entityId;
+  return (s.form === 'evolved' ? 'evo:' : '') + speciesStackKey(s.primary, s.secondary);
+}
+export function baySlots(s: Pick<BayStack, 'primary' | 'secondary'> & Partial<BayStack>) {
+  if (s.form === 'cosmic') return ['boltzmann_auditor','universe_shepherd'].includes(s.entityId ?? '') ? 6 :
+    ['accretion_moth','silent_sniper','void_angler','causality_clerk'].includes(s.entityId ?? '') ? 4 : 3;
   return Math.max(getAlienTrait(s.primary).stats.baySlots, s.secondary ? getAlienTrait(s.secondary).stats.baySlots : 0);
 }
