@@ -1709,23 +1709,56 @@ body[data-reduced-motion='true'] *::after {
 }
 .synergy-box {
   display: grid;
-  gap: 2px;
+  gap: 4px;
   padding: 6px 8px;
   margin-bottom: 6px;
   border-radius: 6px;
   border: 1px solid #3fe0a544;
   background: #13283388;
+  cursor: help;
 }
-.synergy-line {
+.synergy-box:hover,
+.synergy-box:focus-visible {
+  border-color: #3fe0a588;
+  background: #173442a8;
+  outline: none;
+}
+.synergy-box:focus-visible {
+  box-shadow: 0 0 0 2px #3fe0a566;
+}
+.synergy-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.synergy-title {
   color: var(--mint);
   font-size: 11px;
-  line-height: 1.35;
+  font-weight: 700;
 }
-.synergy-out {
-  color: #ffdf84;
-}
-.synergy-idle {
+.synergy-hint {
   color: var(--muted);
+  font-size: 10px;
+}
+.synergy-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.synergy-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--mint);
+  background: #3fe0a518;
+  border: 1px solid #3fe0a538;
+}
+.synergy-pill-idle {
+  color: var(--muted);
+  background: #ffffff0a;
+  border-color: #ffffff1a;
 }
 
 /* ── 3D 분자 구조 표시 (도감 · 호버 타깃 · 천문 분석 · 거래소) ── */

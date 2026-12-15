@@ -17,7 +17,6 @@ import {
   formatTemp,
   getGlobalStat,
   getOwnedCosmicScale,
-  getOutgoingSynergiesFor,
   getSiteCosmicScale,
   getTierCosmicScale,
   getTool,
@@ -176,18 +175,35 @@ export function makeShop(
       root.append(card);
     }
     const incoming = getToolSynergiesFor(owner, s.upgradeLevels, activeScale);
-    const outgoing = getOutgoingSynergiesFor(owner, s.upgradeLevels);
-    if (incoming.length || outgoing.length) {
-      const box = el('div', 'synergy-box');
+    if (incoming.length) {
+      const bySource = new Map<ToolId, typeof incoming>();
       for (const syn of incoming) {
-        const active =
-          syn.def.mode === 'inherit_power' || syn.def.mode === 'inherit_carry' || syn.sourceLevel > 0;
-        box.append(el('small', active ? 'synergy-line' : 'synergy-line synergy-idle', '🔗 ' + syn.bonusTextKo));
+        const list = bySource.get(syn.def.sourceTool);
+        if (list) list.push(syn);
+        else bySource.set(syn.def.sourceTool, [syn]);
       }
-      for (const line of outgoing) {
-        box.append(el('small', 'synergy-line synergy-out', '↗ ' + line));
+      for (const list of bySource.values()) {
+        const sourceName = list[0].sourceNameKo;
+        const activeItems = list.filter((x) => x.active);
+        const idleCount = list.length - activeItems.length;
+        const box = el('div', 'synergy-box');
+        const head = el('div', 'synergy-head');
+        head.append(el('span', 'synergy-title', '🔗 ' + sourceName + ' 시너지'), el('small', 'synergy-hint', '상세 ⓘ'));
+        const pills = el('div', 'synergy-chips');
+        if (activeItems.length) {
+          for (const syn of activeItems) pills.append(el('span', 'synergy-pill', syn.shortTextKo));
+          if (idleCount > 0) pills.append(el('span', 'synergy-pill synergy-pill-idle', '미적용 효과 ' + idleCount + '개'));
+        } else {
+          pills.append(el('span', 'synergy-pill synergy-pill-idle', '미적용 효과 ' + list.length + '개'));
+        }
+        box.append(head, pills);
+        setTooltip(
+          box,
+          list.map((x) => '• ' + x.detailTextKo).join('\n'),
+          sourceName + ' 시너지 상세',
+        );
+        root.append(box);
       }
-      root.append(box);
     }
   }
 

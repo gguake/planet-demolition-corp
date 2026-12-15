@@ -196,8 +196,9 @@ test('board guarantees at least one clearable offer when player is under-spec wi
 test('robot synergy display formats purchased cosmic power cleanly without raw e+', () => {
   const levels = { pickaxe_power: 15, [COSMIC_OUTPUT_SPEC_ID]: 4 };
   const syns = getToolSynergiesFor('slave_robot', levels);
-  ok(syns.length > 0 && !syns[0].bonusTextKo.includes('e+'), `synergy leaked e+: ${syns[0]?.bonusTextKo}`);
-  ok(syns[0].bonusTextKo.includes('자') || syns[0].bonusTextKo.includes('양'), `synergy missing cosmic unit: ${syns[0].bonusTextKo}`);
+  ok(syns.length > 0 && !syns[0].shortTextKo.includes('e+') && !syns[0].detailTextKo.includes('e+'), `synergy leaked e+: ${syns[0]?.detailTextKo}`);
+  ok(syns[0].shortTextKo.includes('자') || syns[0].shortTextKo.includes('양'), `shortTextKo missing cosmic unit: ${syns[0].shortTextKo}`);
+  ok(syns[0].detailTextKo.includes('자') || syns[0].detailTextKo.includes('양'), `detailTextKo missing cosmic unit: ${syns[0].detailTextKo}`);
 });
 
 test('behavioral alien combat (reality_shredder) and thermovore slag targeting at T10', () => {

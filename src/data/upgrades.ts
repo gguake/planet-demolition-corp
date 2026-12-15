@@ -865,15 +865,19 @@ function synergyStatLabel(syn: ToolSynergyDef): string {
   return SYNERGY_STAT_KO[syn.stat]?.label ?? '수치';
 }
 
-function synergyStepSummary(syn: ToolSynergyDef): string {
+function synergyStepDelta(syn: ToolSynergyDef): string {
   const meta = SYNERGY_STAT_KO[syn.stat];
-  const label = synergyStatLabel(syn);
   if (syn.mode === 'inherit_power') return '위력 직접 계승';
   if (syn.mode === 'inherit_carry') return '관통 칸 직접 계승';
-  if (syn.mode === 'mul_pct') return `단계당 ${label} +${fmtNum(syn.perLevel * 100)}%`;
-  if (syn.mode === 'mul_factor') return `단계당 ${label} -${fmtNum((1 - syn.perLevel) * 100)}%`;
-  if (meta?.isPctPoint) return `단계당 ${label} +${fmtNum(syn.perLevel * 100)}%p`;
-  return `단계당 ${label} +${fmtNum(syn.perLevel)}${meta?.unit ?? ''}`;
+  if (syn.mode === 'mul_pct') return `+${fmtNum(syn.perLevel * 100)}%`;
+  if (syn.mode === 'mul_factor') return `-${fmtNum((1 - syn.perLevel) * 100)}%`;
+  if (meta?.isPctPoint) return `+${fmtNum(syn.perLevel * 100)}%p`;
+  return `+${fmtNum(syn.perLevel)}${meta?.unit ?? ''}`;
+}
+
+function synergyStepSummary(syn: ToolSynergyDef): string {
+  if (syn.mode === 'inherit_power' || syn.mode === 'inherit_carry') return synergyStepDelta(syn);
+  return `단계당 ${synergyStatLabel(syn)} ${synergyStepDelta(syn)}`;
 }
 
 /** 타격형 장비(곡괭이·로봇)의 최종 1타 위력과 관통 칸 수를 TOOL_SYNERGIES 기준으로 계산 */
@@ -889,64 +893,57 @@ export function getToolStrikeStats(toolId: ToolId, levels: UpgradeLevels): { pow
   return { power, carryVoxels };
 }
 
-export function getToolSynergiesFor(toolId: ToolId, levels: UpgradeLevels, cosmicScale = getOwnedCosmicScale(levels)): Array<{
+export interface ToolSynergyView {
   def: ToolSynergyDef;
+  sourceNameKo: string;
+  upgradeNameKo: string;
   sourceLevel: number;
-  bonusTextKo: string;
-}> {
+  active: boolean;
+  shortTextKo: string;
+  detailTextKo: string;
+}
+
+export function getToolSynergiesFor(
+  toolId: ToolId,
+  levels: UpgradeLevels,
+  cosmicScale = getOwnedCosmicScale(levels),
+): ToolSynergyView[] {
   return TOOL_SYNERGIES.filter((s) => s.targetTool === toolId).map((def) => {
+    const sourceTool = TOOL_BY_ID[def.sourceTool];
+    const sourceNameKo = sourceTool.nameKo;
+    const upgradeNameKo = sourceTool.upgrades.find((u) => u.id === def.sourceUpgradeId)?.nameKo ?? def.labelKo;
     const sourceLevel = levelOf(levels, def.sourceUpgradeId);
     const meta = SYNERGY_STAT_KO[def.stat];
     const label = synergyStatLabel(def);
-    let bonusTextKo: string;
+    const active = def.mode === 'inherit_power' || def.mode === 'inherit_carry' || sourceLevel > 0;
+    let shortTextKo: string;
+    let detailTextKo: string;
     if (def.mode === 'inherit_power') {
       const srcPower = (getToolStat(def.sourceTool, 'power', levels) ?? 1) * cosmicScale;
       const mult = getToolStat(toolId, def.stat, levels) ?? 1;
       const totalPower = getToolStrikeStats(toolId, levels).power * cosmicScale;
-      bonusTextKo = `${def.labelKo} (Lv.${sourceLevel}): ${TOOL_BY_ID[def.sourceTool].nameKo} 위력 ${formatHp(srcPower)} × ${fmtNum(mult)}배 = ${formatHp(totalPower)}`;
+      const exact = Math.abs(srcPower - Math.round(srcPower)) < 1e-6 && srcPower < 1e5 && totalPower < 1e5;
+      const eq = exact ? '=' : '≈';
+      shortTextKo = `위력 ${formatHp(totalPower)}`;
+      detailTextKo = `${upgradeNameKo} (Lv.${sourceLevel}): ${sourceNameKo} 위력 ${formatHp(srcPower)} × ${fmtNum(mult)}배 ${eq} ${formatHp(totalPower)}`;
     } else if (def.mode === 'inherit_carry') {
       const carry = getToolStrikeStats(toolId, levels).carryVoxels;
-      bonusTextKo = `${def.labelKo} (Lv.${sourceLevel}): 관통 ${carry}칸 그대로 적용`;
+      shortTextKo = `관통 ${carry}칸`;
+      detailTextKo = `${upgradeNameKo} (Lv.${sourceLevel}): 관통 ${carry}칸 그대로 적용`;
     } else if (sourceLevel <= 0) {
-      bonusTextKo = `${def.labelKo} (미개조): ${synergyStepSummary(def)}`;
-    } else if (def.mode === 'mul_pct') {
-      bonusTextKo = `${def.labelKo} (Lv.${sourceLevel}): ${label} +${fmtNum(def.perLevel * sourceLevel * 100)}%`;
-    } else if (def.mode === 'mul_factor') {
-      const pct = (1 - Math.pow(def.perLevel, sourceLevel)) * 100;
-      bonusTextKo = `${def.labelKo} (Lv.${sourceLevel}): ${label} -${fmtNum(pct)}%`;
-    } else if (meta?.isPctPoint) {
-      bonusTextKo = `${def.labelKo} (Lv.${sourceLevel}): ${label} +${fmtNum(def.perLevel * sourceLevel * 100)}%p`;
+      shortTextKo = `${label} —`;
+      detailTextKo = `${upgradeNameKo} (미개조): ${synergyStepSummary(def)}`;
     } else {
-      bonusTextKo = `${def.labelKo} (Lv.${sourceLevel}): ${label} +${fmtNum(def.perLevel * sourceLevel)}${meta?.unit ?? ''}`;
+      let valueText: string;
+      if (def.mode === 'mul_pct') valueText = `+${fmtNum(def.perLevel * sourceLevel * 100)}%`;
+      else if (def.mode === 'mul_factor') valueText = `-${fmtNum((1 - Math.pow(def.perLevel, sourceLevel)) * 100)}%`;
+      else if (meta?.isPctPoint) valueText = `+${fmtNum(def.perLevel * sourceLevel * 100)}%p`;
+      else valueText = `+${fmtNum(def.perLevel * sourceLevel)}${meta?.unit ?? ''}`;
+      shortTextKo = `${label} ${valueText}`;
+      detailTextKo = `${upgradeNameKo} (Lv.${sourceLevel}): ${label} ${valueText} (단계당 ${synergyStepDelta(def)})`;
     }
-    return { def, sourceLevel, bonusTextKo };
+    return { def, sourceNameKo, upgradeNameKo, sourceLevel, active, shortTextKo, detailTextKo };
   });
-}
-
-export function getOutgoingSynergiesFor(toolId: ToolId, levels: UpgradeLevels): string[] {
-  const byUpgrade = new Map<string, { upgradeName: string; lv: number; targets: Set<string>; summary: string }>();
-  for (const syn of TOOL_SYNERGIES) {
-    if (syn.sourceTool !== toolId) continue;
-    const up = TOOL_BY_ID[toolId].upgrades.find((u) => u.id === syn.sourceUpgradeId);
-    const lv = levelOf(levels, syn.sourceUpgradeId);
-    const targetName = TOOL_BY_ID[syn.targetTool].nameKo;
-    const label = synergyStatLabel(syn);
-    const key = syn.sourceUpgradeId + ':' + syn.mode + ':' + label + ':' + syn.perLevel;
-    const existing = byUpgrade.get(key);
-    if (existing) {
-      existing.targets.add(targetName);
-    } else {
-      byUpgrade.set(key, {
-        upgradeName: up?.nameKo ?? syn.labelKo,
-        lv,
-        targets: new Set([targetName]),
-        summary: synergyStepSummary(syn),
-      });
-    }
-  }
-  return [...byUpgrade.values()].map(
-    (e) => `${e.upgradeName} (Lv.${e.lv}) → ${[...e.targets].join(' · ')} (${e.summary})`,
-  );
 }
 
 /** 장비의 현재 수치. 그 장비에 없는 스탯이면 undefined */

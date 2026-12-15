@@ -8,7 +8,6 @@ import {
   formatTemp,
   getAlienTrait,
   getOwnedCosmicScale,
-  getOutgoingSynergiesFor,
   getSiteCosmicScale,
   getTierCosmicScale,
   getToolStat,
@@ -139,12 +138,9 @@ export function makeToolbar(game: Game) {
                     : Number(v.toPrecision(3))),
             )
             .join(' · ');
-          const syns = [
-            ...getToolSynergiesFor(t.id, s.upgradeLevels, cosmicScale)
-              .filter((x) => x.def.mode === 'inherit_power' || x.def.mode === 'inherit_carry' || x.sourceLevel > 0)
-              .map((x) => '🔗 ' + x.bonusTextKo),
-            ...getOutgoingSynergiesFor(t.id, s.upgradeLevels).map((x) => '↗ ' + x),
-          ];
+          const syns = getToolSynergiesFor(t.id, s.upgradeLevels, cosmicScale)
+            .filter((x) => x.active)
+            .map((x) => '🔗 ' + x.sourceNameKo + ' · ' + x.detailTextKo);
           const specNote =
             ownedScale > siteTierScale
               ? ['※ 출력 제한 중 (' + formatCosmicMult(cosmicScale) + ') · 과잉 철거 방지 조례']
