@@ -94,48 +94,48 @@ export const UPGRADE_COSTS: Readonly<Record<string, UpgradeCostCurve>> = {
 
   // ── 드릴 ──
   drill_power: {
-    baseCredits: 150,
+    baseCredits: 95,
     creditGrowth: 1.64,
-    resource: { category: 'silicate', fromLevel: 3, base: 15, growth: 1.1 },
+    resource: { category: 'silicate', fromLevel: 3, base: 14, growth: 1.1 },
   },
   drill_radius: {
-    baseCredits: 800,
-    creditGrowth: 4.5,
-    resource: { category: 'carbon', fromLevel: 1, base: 30, growth: 1.75 },
+    baseCredits: 580,
+    creditGrowth: 4.2,
+    resource: { category: 'carbon', fromLevel: 1, base: 26, growth: 1.68 },
   },
   drill_depth: {
-    baseCredits: 400,
-    creditGrowth: 2.9,
-    resource: { category: 'metal', fromLevel: 1, base: 20, growth: 1.42 },
+    baseCredits: 300,
+    creditGrowth: 2.8,
+    resource: { category: 'metal', fromLevel: 1, base: 18, growth: 1.4 },
   },
   drill_cooldown: {
-    baseCredits: 350,
-    creditGrowth: 2.75,
-    resource: { category: 'ice', fromLevel: 2, base: 20, growth: 1.4 },
+    baseCredits: 260,
+    creditGrowth: 2.68,
+    resource: { category: 'ice', fromLevel: 2, base: 18, growth: 1.38 },
   },
 
   // ── 산업용 폭탄 ──
   bomb_power: {
-    baseCredits: 51,
+    baseCredits: 42,
     creditGrowth: 1.63,
     resource: { category: 'volatile', fromLevel: 8, base: 8, growth: 1.1 },
   },
   bomb_radius: {
-    baseCredits: 200,
-    creditGrowth: 3.5,
-    resource: { category: 'carbon', fromLevel: 2, base: 25, growth: 1.42 },
+    baseCredits: 170,
+    creditGrowth: 3.35,
+    resource: { category: 'carbon', fromLevel: 2, base: 22, growth: 1.4 },
   },
   bomb_max_armed: {
-    baseCredits: 320,
-    creditGrowth: 4.2,
-    resource: { category: 'metal', fromLevel: 1, base: 30, growth: 1.45 },
+    baseCredits: 250,
+    creditGrowth: 3.95,
+    resource: { category: 'metal', fromLevel: 1, base: 26, growth: 1.42 },
   },
   bomb_chain: {
-    baseCredits: 250,
-    creditGrowth: 2.85,
-    resource: { category: 'volatile', fromLevel: 2, base: 20, growth: 1.4 },
+    baseCredits: 195,
+    creditGrowth: 2.78,
+    resource: { category: 'volatile', fromLevel: 2, base: 18, growth: 1.38 },
   },
-  bomb_discount: { baseCredits: 80, creditGrowth: 2.85 },
+  bomb_discount: { baseCredits: 70, creditGrowth: 2.8 },
 
   // ── 노예 로봇 ──
   robot_swing: {
@@ -671,6 +671,48 @@ export function getUpgradeCost(id: string, currentLevel: number): UpgradeCost | 
   return { credits, resource };
 }
 
+/**
+ * 장비 간 업그레이드 연동 시너지 (곡괭이→로봇처럼 드릴·폭탄 개조가 후속 동계 장비에도 보너스를 준다).
+ * - mode 'mul_pct': 스탯에 `1 + perLevel × levelOf(sourceUpgradeId)` 배율을 곱한다.
+ * - mode 'add'    : 스탯에 `perLevel × levelOf(sourceUpgradeId)` 를 더한다.
+ */
+export interface ToolSynergyDef {
+  sourceTool: ToolId;
+  sourceUpgradeId: string;
+  targetTool: ToolId;
+  stat: ToolStatKey;
+  mode: 'mul_pct' | 'add';
+  perLevel: number;
+  labelKo: string;
+}
+
+export const TOOL_SYNERGIES: readonly ToolSynergyDef[] = [
+  // 드릴(초경 비트) → 굴착·관통·충격 계통 후속 장비
+  { sourceTool: 'drill', sourceUpgradeId: 'drill_power', targetTool: 'seismic_thumper', stat: 'power', mode: 'mul_pct', perLevel: 0.05, labelKo: '드릴 초경 비트 연동' },
+  { sourceTool: 'drill', sourceUpgradeId: 'drill_power', targetTool: 'orbital_laser', stat: 'power', mode: 'mul_pct', perLevel: 0.05, labelKo: '드릴 초경 비트 연동' },
+  { sourceTool: 'drill', sourceUpgradeId: 'drill_power', targetTool: 'dimensional_slicer', stat: 'power', mode: 'mul_pct', perLevel: 0.05, labelKo: '드릴 초경 비트 연동' },
+  // 산업용 폭탄(고성능 장약 · 유폭 유도 배선) → 폭파·내파 계통 후속 장비
+  { sourceTool: 'bomb', sourceUpgradeId: 'bomb_power', targetTool: 'cryo_bomb', stat: 'power', mode: 'mul_pct', perLevel: 0.05, labelKo: '폭탄 고성능 장약 연동' },
+  { sourceTool: 'bomb', sourceUpgradeId: 'bomb_chain', targetTool: 'cryo_bomb', stat: 'chainBonusPct', mode: 'add', perLevel: 0.12, labelKo: '폭탄 유폭 배선 연동' },
+  { sourceTool: 'bomb', sourceUpgradeId: 'bomb_power', targetTool: 'singularity_crusher', stat: 'power', mode: 'mul_pct', perLevel: 0.05, labelKo: '폭탄 고성능 장약 연동' },
+  { sourceTool: 'bomb', sourceUpgradeId: 'bomb_power', targetTool: 'hyperspace_bypass', stat: 'power', mode: 'mul_pct', perLevel: 0.05, labelKo: '폭탄 고성능 장약 연동' },
+] as const;
+
+export function getToolSynergiesFor(toolId: ToolId, levels: UpgradeLevels): Array<{
+  def: ToolSynergyDef;
+  sourceLevel: number;
+  bonusTextKo: string;
+}> {
+  return TOOL_SYNERGIES.filter((s) => s.targetTool === toolId).map((def) => {
+    const sourceLevel = levelOf(levels, def.sourceUpgradeId);
+    const bonusTextKo =
+      def.mode === 'mul_pct'
+        ? `${def.labelKo} (Lv.${sourceLevel}): 위력 +${Math.round(def.perLevel * sourceLevel * 100)}%`
+        : `${def.labelKo} (Lv.${sourceLevel}): 연쇄 +${Math.round(def.perLevel * sourceLevel * 100)}%p`;
+    return { def, sourceLevel, bonusTextKo };
+  });
+}
+
 /** 장비의 현재 수치. 그 장비에 없는 스탯이면 undefined */
 export function getToolStat(toolId: ToolId, stat: ToolStatKey, levels: UpgradeLevels): number | undefined {
   const tool = TOOL_BY_ID[toolId];
@@ -679,6 +721,13 @@ export function getToolStat(toolId: ToolId, stat: ToolStatKey, levels: UpgradeLe
   let value = base;
   for (const up of tool.upgrades) {
     if (up.stat === stat) value = applyLevel(value, up.mode, up.perLevel, levelOf(levels, up.id));
+  }
+  for (const syn of TOOL_SYNERGIES) {
+    if (syn.targetTool !== toolId || syn.stat !== stat) continue;
+    const lv = levelOf(levels, syn.sourceUpgradeId);
+    if (lv <= 0) continue;
+    if (syn.mode === 'mul_pct') value *= 1 + syn.perLevel * lv;
+    else value += syn.perLevel * lv;
   }
   return value;
 }

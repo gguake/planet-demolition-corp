@@ -131,6 +131,7 @@ export function uiSnapshot(
             return {
               kind: 'voxel' as const,
               targetKey: 'v:' + i,
+              materialId: m.id,
               nameKo: name ?? m.nameKo,
               formula: m.formula,
               hp: Math.max(0, s.grid.hp[i]),

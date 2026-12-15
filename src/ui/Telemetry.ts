@@ -3,6 +3,7 @@ import { CELESTIAL_BODY_BY_ID, COSMIC_TIERS, MATERIALS, UI_TEXT, resolvePhase, p
 import type { MaterialId, MaterialState } from '../data/index.ts';
 import type { UiState } from './UiStore.ts';
 import { el, hook, metric, put } from './dom.ts';
+import { moleculeThumb } from './media.ts';
 
 function scientific(value: number) {
   const [mantissa, exponent] = value.toExponential(2).split('e');
@@ -43,7 +44,12 @@ export function makeTelemetry(s: UiState) {
     const segment = el('i', 'seg');
     segment.style.background = m.colorHex;
     composition.append(segment);
-    const line = metric(m.nameKo + ' · ' + m.formula, '');
+    const line = el('div', 'metric telemetry-mat');
+    const label = el('span', 'telemetry-mat-label');
+    const thumb = moleculeThumb(m.id, 'mol-mini-img');
+    label.append(thumb, m.nameKo);
+    setTooltip(label, m.nameKo + ' (' + m.nameEn + ')\n조성: ' + m.formula, m.nameKo);
+    line.append(label, el('strong', '', ''));
     table.append(line);
     return { m, segment, line };
   });

@@ -2,17 +2,22 @@ import { setTooltip } from './Tooltip.ts';
 import {
   COSMIC_TIERS, LICENSE_LEVELS, CELESTIAL_BODY_BY_ID,
   CATEGORY_INFO,
+  MATERIAL_CATEGORIES,
   RANK_BY_ID,
   MATERIALS,
+  RESOURCE_RESALE_MULT,
   UI_TEXT,
   formatCredits,
   formatTemp,
+  getPriceIndexForLicense,
+  getResourceExchangePrice,
   MIN_TEMPERATURE_K,
   THAW_HYSTERESIS,
 } from '../data/index.ts';
 import { siteKey, type UiState } from './UiStore.ts';
-import { el, hook, button, put, readout, modifierChip, picture, meter, seconds } from './dom.ts';
+import { el, hook, button, put, readout, modifierChip, picture, meter, priceLabel, seconds } from './dom.ts';
 import { icon } from './icons.ts';
+import { resourceIcon } from './media.ts';
 
 export function makeHud(logo: string, open: (name: string) => void) {
   const root = el('header', 'hud glass'),
@@ -78,12 +83,53 @@ export function makeHud(logo: string, open: (name: string) => void) {
   mute.append(icon('sound'), icon('mute'));
   nav.append(prestige, mute);
   root.append(brand, progressBox, heatBox, account, nav);
+  const resourceBar = hook(el('aside', 'resource-bar glass'), 'hud-resources');
+  resourceBar.setAttribute('aria-label', '보유 특수 자원 현황');
+  const resourceItems = MATERIAL_CATEGORIES.map((category) => {
+    const info = CATEGORY_INFO[category];
+    const pill = button('', () => open('market'), 'res-pill');
+    pill.dataset.category = category;
+    pill.style.setProperty('--res-color', info.colorHex);
+    const amount = el('b', 'res-qty', '0');
+    const surgeMark = el('i', 'res-surge-dot', '×1.5');
+    surgeMark.hidden = true;
+    pill.append(resourceIcon(category, 'res-icon'), el('span', 'res-name', info.nameKo.split(' ')[0]), amount, surgeMark);
+    resourceBar.append(pill);
+    return { category, info, pill, amount, surgeMark };
+  });
   let lastId = '';
   let tickPassed: boolean[] = [];
   return {
     root,
+    resourceBar,
     guidance,
     update(s: UiState) {
+      const priceIndex = getPriceIndexForLicense(s.license.level);
+      for (const item of resourceItems) {
+        const owned = Math.floor(s.resources[item.category]);
+        const surging = s.market.category === item.category;
+        const buyPrice = Math.round(getResourceExchangePrice(item.category, priceIndex) * (surging ? 1.5 : 1));
+        const sellPrice = buyPrice * RESOURCE_RESALE_MULT;
+        item.pill.dataset.empty = String(owned === 0);
+        item.pill.dataset.surge = String(surging);
+        item.surgeMark.hidden = !surging;
+        readout(item.amount, owned, formatCredits(owned));
+        setTooltip(
+          item.pill,
+          item.info.descKo +
+            '\n보유량: ' +
+            owned.toLocaleString('ko-KR') +
+            '개' +
+            '\n거래소 시세: 구매 ' +
+            priceLabel(buyPrice) +
+            ' Cr / 매각 ' +
+            priceLabel(sellPrice) +
+            ' Cr' +
+            (surging ? '\n※ 현재 시세 ×1.5 급등 중! (' + Math.ceil(s.market.remainingSec) + '초 남음)' : '') +
+            '\n클릭하면 자원 시장을 엽니다.',
+          item.info.nameKo,
+        );
+      }
       const site = s.site;
       root.hidden = !site;
       if (!site) {

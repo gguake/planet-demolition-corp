@@ -2,6 +2,7 @@ import { setTooltip } from './Tooltip.ts';
 import {
   ALL_UPGRADES,
   CATEGORY_INFO,
+  GLOBAL_UPGRADES,
   GLOBAL_UPGRADE_BY_ID,
   MATERIAL_CATEGORIES,
   MATERIALS,
@@ -9,28 +10,32 @@ import {
   UI_TEXT,
   getGlobalStat,
   getTool,
+  getToolSynergiesFor,
   formatTemp,
   getUpgradeCost,
   previewToolUpgrade,
 } from '../data/index.ts';
 import type { ToolId } from '../data/index.ts';
 import { icon } from './icons.ts';
+import { hqIcon, moleculeThumb, resourceIcon, upgradeIcon } from './media.ts';
 import type { Game } from '../core/Game.ts';
 import type { UiState } from './UiStore.ts';
 import { meter, el, button, chip, hook, put, readout, priceLabel, stateButton } from './dom.ts';
 import { statNames } from './Toolbar.ts';
 
+export type ShopOwner = ToolId | 'global';
+
 const statValue = (key: string, value: number) => key === 'floorTempK' ? formatTemp(value) : Number(value.toPrecision(3));
 export function makeShop(
   game: Game,
   s: UiState,
-  selected: ToolId,
-  browse: (id: ToolId) => void,
+  selected: ShopOwner,
+  browse: (id: ShopOwner) => void,
   refresh: () => void,
 ) {
   const root = hook(el('section', 'drawer-body'), 'shop');
   const tabs = el('nav', 'shop-tools');
-  tabs.setAttribute('aria-label', '개조 장비 선택');
+  tabs.setAttribute('aria-label', '개조 장비 및 본사 지원 선택');
   for (const tool of s.tools.filter((t) => t.unlocked)) {
     const tab = button('', () => browse(tool.id));
     const def = getTool(tool.id);
@@ -43,87 +48,124 @@ export function makeShop(
     stateButton(tab, selected === tool.id);
     tabs.append(tab);
   }
+  const hqTab = button('', () => browse('global'), 'shop-tab-hq');
+  const hqBought = GLOBAL_UPGRADES.reduce((n, u) => n + (s.upgradeLevels[u.id] ?? 0), 0);
+  const hqTotal = GLOBAL_UPGRADES.reduce((n, u) => n + u.maxLevel, 0);
+  setTooltip(
+    hqTab,
+    '화물 자석·광석 순도·격리 수용소·시장 협상술 등 본사 전역 지원 설비를 개조합니다.\n개조 진척도: ' +
+      hqBought +
+      ' / ' +
+      hqTotal +
+      '단계',
+    UI_TEXT.shopGlobal + ' (전역 개조)',
+  );
+  hqTab.setAttribute('aria-label', UI_TEXT.shopGlobal);
+  hqTab.dataset.owner = 'global';
+  hqTab.append(hqIcon('hq-tab-icon'));
+  stateButton(hqTab, selected === 'global');
+  tabs.append(hqTab);
   root.append(tabs);
+
   const updates: Array<(s: UiState) => void> = [];
-  for (const owner of [selected, 'global'] as const) {
-    root.append(
-      el('h3', 'section-title', owner === 'global' ? UI_TEXT.shopGlobal : getTool(owner).nameKo + ' 개조'),
-    );
-    for (const u of ALL_UPGRADES.filter((u) => u.owner === owner)) {
-      const level = s.upgradeLevels[u.id] ?? 0,
-        cost = getUpgradeCost(u.id, level);
-      const row = hook(el('article', 'inventory-card'), 'upgrade');
-      row.dataset.id = u.id;
-      const head = el('div', 'spread');
-      head.append(el('b', '', u.nameKo), chip(level + ' / ' + u.maxLevel));
-      row.append(head);
-      if (u.maxLevel > 20) {
-        const progress = meter('upgrade-progress');
-        progress.set(level / u.maxLevel);
-        row.append(progress.track);
-      } else {
-        const pips = el('div', 'pips');
-        for (let i = 0; i < u.maxLevel; i++) pips.append(el('i', i < level ? 'on' : ''));
-        row.append(pips);
+  const owner = selected;
+  const heading = el('h3', 'section-title shop-heading');
+  if (owner === 'global') {
+    heading.append(hqIcon('hq-heading-icon'), UI_TEXT.shopGlobal + ' 개조');
+  } else {
+    heading.append(icon(owner), getTool(owner).nameKo + ' 개조');
+  }
+  root.append(heading);
+
+  if (owner !== 'global') {
+    const synergies = getToolSynergiesFor(owner, s.upgradeLevels);
+    if (synergies.length) {
+      const box = el('div', 'synergy-box');
+      for (const syn of synergies) {
+        box.append(el('small', 'synergy-line', '🔗 ' + syn.bonusTextKo));
       }
-      row.append(el('p', 'muted', u.descKo));
-      const preview =
-        owner === 'global'
-          ? GLOBAL_UPGRADE_BY_ID[u.id].effects.map((e) => ({
-              key: e.stat, label: statNames[e.stat],
-              current: getGlobalStat(e.stat, s.upgradeLevels),
-              next: cost ? getGlobalStat(e.stat, { ...s.upgradeLevels, [u.id]: level + 1 }) : null,
-            }))
-          : getTool(owner)
-              .upgrades.filter((v) => v.id === u.id)
-              .map((v) => ({ key: v.stat, label: statNames[v.stat], ...previewToolUpgrade(owner, v, s.upgradeLevels) }));
-      for (const v of preview)
-        row.append(
-          el(
-            'small',
-            'cyan',
-            v.label + ' ' + statValue(v.key, v.current) + (v.next == null ? '' : ' → ' + statValue(v.key, v.next)),
-          ),
-        );
-      if (cost) {
-        const res = cost.resource,
-          charges = el('div', 'chips');
-        charges.append(chip(priceLabel(cost.credits) + ' Cr', '#f5b700'));
-        if (res)
-          charges.append(
-            chip(CATEGORY_INFO[res.category].nameKo + ' ' + res.amount, CATEGORY_INFO[res.category].colorHex),
-          );
-        const buy = button(UI_TEXT.buy, () => game.buyUpgrade(u.id), 'minor', 'upgrade-buy');
-        buy.dataset.id = u.id;
-        const missing = button(
-          '',
-          () => {
-            if (res && game.buyResource(res.category, Math.ceil(res.amount - game.state.resources[res.category])))
-              refresh();
-          },
-          'minor',
-        );
-        charges.append(buy);
-        row.append(charges, missing);
-        updates.push((st) => {
-          const short = res ? Math.max(0, Math.ceil(res.amount - st.resources[res.category])) : 0;
-          const required = Math.max(
-            u.unlockLicenseLevel,
-            owner === 'global' ? 0 : getTool(owner).unlockLicenseLevel,
-          );
-          const locked = required > st.license.level;
-          buy.disabled = locked || short > 0 || st.credits < cost.credits;
-          put(buy, locked ? '면허 ' + required + '급' : UI_TEXT.buy);
-          missing.hidden = !short || locked;
-          if (short && res) {
-            const price = game.exchangePrice(res.category) * short;
-            put(missing, '부족 자원 즉시 구매 · ' + short + '개 / ' + priceLabel(price) + ' Cr');
-            missing.disabled = price > st.credits;
-          }
-        });
-      } else row.append(chip(UI_TEXT.maxLevel));
-      root.append(row);
+      root.append(box);
     }
+  }
+
+  for (const u of ALL_UPGRADES.filter((u) => u.owner === owner)) {
+    const level = s.upgradeLevels[u.id] ?? 0,
+      cost = getUpgradeCost(u.id, level);
+    const row = hook(el('article', 'inventory-card upgrade-card'), 'upgrade');
+    row.dataset.id = u.id;
+    const head = el('div', 'spread upgrade-head');
+    const titleWrap = el('div', 'upgrade-title-wrap');
+    titleWrap.append(upgradeIcon(owner, u.id, 'upgrade-icon'), el('b', '', u.nameKo));
+    head.append(titleWrap, chip(level + ' / ' + u.maxLevel));
+    row.append(head);
+    if (u.maxLevel > 20) {
+      const progress = meter('upgrade-progress');
+      progress.set(level / u.maxLevel);
+      row.append(progress.track);
+    } else {
+      const pips = el('div', 'pips');
+      for (let i = 0; i < u.maxLevel; i++) pips.append(el('i', i < level ? 'on' : ''));
+      row.append(pips);
+    }
+    row.append(el('p', 'muted', u.descKo));
+    const preview =
+      owner === 'global'
+        ? GLOBAL_UPGRADE_BY_ID[u.id].effects.map((e) => ({
+            key: e.stat, label: statNames[e.stat],
+            current: getGlobalStat(e.stat, s.upgradeLevels),
+            next: cost ? getGlobalStat(e.stat, { ...s.upgradeLevels, [u.id]: level + 1 }) : null,
+          }))
+        : getTool(owner)
+            .upgrades.filter((v) => v.id === u.id)
+            .map((v) => ({ key: v.stat, label: statNames[v.stat], ...previewToolUpgrade(owner, v, s.upgradeLevels) }));
+    for (const v of preview)
+      row.append(
+        el(
+          'small',
+          'cyan',
+          v.label + ' ' + statValue(v.key, v.current) + (v.next == null ? '' : ' → ' + statValue(v.key, v.next)),
+        ),
+      );
+    if (cost) {
+      const res = cost.resource,
+        charges = el('div', 'chips');
+      charges.append(chip(priceLabel(cost.credits) + ' Cr', '#f5b700'));
+      if (res) {
+        const resChip = chip(CATEGORY_INFO[res.category].nameKo + ' ' + res.amount, CATEGORY_INFO[res.category].colorHex);
+        resChip.classList.add('res-chip');
+        resChip.prepend(resourceIcon(res.category, 'res-chip-icon'));
+        charges.append(resChip);
+      }
+      const buy = button(UI_TEXT.buy, () => game.buyUpgrade(u.id), 'minor', 'upgrade-buy');
+      buy.dataset.id = u.id;
+      const missing = button(
+        '',
+        () => {
+          if (res && game.buyResource(res.category, Math.ceil(res.amount - game.state.resources[res.category])))
+            refresh();
+        },
+        'minor',
+      );
+      charges.append(buy);
+      row.append(charges, missing);
+      updates.push((st) => {
+        const short = res ? Math.max(0, Math.ceil(res.amount - st.resources[res.category])) : 0;
+        const required = Math.max(
+          u.unlockLicenseLevel,
+          owner === 'global' ? 0 : getTool(owner).unlockLicenseLevel,
+        );
+        const locked = required > st.license.level;
+        buy.disabled = locked || short > 0 || st.credits < cost.credits;
+        put(buy, locked ? '면허 ' + required + '급' : UI_TEXT.buy);
+        missing.hidden = !short || locked;
+        if (short && res) {
+          const price = game.exchangePrice(res.category) * short;
+          put(missing, '부족 자원 즉시 구매 · ' + short + '개 / ' + priceLabel(price) + ' Cr');
+          missing.disabled = price > st.credits;
+        }
+      });
+    } else row.append(chip(UI_TEXT.maxLevel));
+    root.append(row);
   }
   return { root, update: (st: UiState) => updates.forEach((fn) => fn(st)) };
 }
@@ -188,7 +230,10 @@ export function makeMarket(game: Game, refresh: () => void) {
       balance = hook(el('b'), 'resource');
     balance.dataset.category = c;
     surgeTag.hidden = true;
-    tagWrap.append(chip(CATEGORY_INFO[c].nameKo, CATEGORY_INFO[c].colorHex), surgeTag);
+    const catChip = chip(CATEGORY_INFO[c].nameKo, CATEGORY_INFO[c].colorHex);
+    catChip.classList.add('res-chip');
+    catChip.prepend(resourceIcon(c, 'res-chip-icon'));
+    tagWrap.append(catChip, surgeTag);
     head.append(tagWrap, balance);
     const buy = button(
       '',
@@ -214,17 +259,14 @@ export function makeMarket(game: Game, refresh: () => void) {
       actions = el('div', 'chips');
     sell.dataset.category = c;
     actions.append(buy, sell);
-    row.append(
-      head,
-      el(
-        'small',
-        'muted',
-        MATERIALS.filter((m) => m.category === c)
-          .map((m) => m.formula)
-          .join(' · '),
-      ),
-      actions,
-    );
+    const molStrip = el('div', 'market-mols');
+    for (const m of MATERIALS.filter((mat) => mat.category === c)) {
+      const tile = el('span', 'mol-mini-tile');
+      tile.append(moleculeThumb(m.id, 'mol-mini-img'));
+      setTooltip(tile, m.nameKo + ' (' + m.nameEn + ')\n분자·조성 표기: ' + m.formula, m.nameKo);
+      molStrip.append(tile);
+    }
+    row.append(head, molStrip, actions);
     root.append(row);
     return { c, row, surgeTag, balance, buy, sell };
   });

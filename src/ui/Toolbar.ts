@@ -1,6 +1,6 @@
 import { setTooltip } from './Tooltip.ts';
 import { relocatable } from '../tools/ToolSystem.ts';
-import { UI_TEXT, TOOLS, formatTemp, getAlienTrait, getToolStat, getToolStats, speciesStackKey } from '../data/index.ts';
+import { UI_TEXT, TOOLS, formatTemp, getAlienTrait, getToolStat, getToolStats, getToolSynergiesFor, speciesStackKey } from '../data/index.ts';
 import type { GlobalStatKey, ToolId, ToolStatKey } from '../data/index.ts';
 import type { Game } from '../core/Game.ts';
 import type { UiState } from './UiStore.ts';
@@ -109,7 +109,10 @@ export function makeToolbar(game: Game) {
           const stats = Object.entries(getToolStats(t.id, s.upgradeLevels))
             .map(([k, v]) => statNames[k] + ' ' + (k === 'floorTempK' ? formatTemp(v) : Number(v.toPrecision(3))))
             .join(' · ');
-          setTooltip(b, [tool.taglineKo, ...tool.mechanicsKo, stats].join('\n'), tool.nameKo);
+          const syns = getToolSynergiesFor(t.id, s.upgradeLevels)
+            .filter((x) => x.sourceLevel > 0)
+            .map((x) => '🔗 ' + x.bonusTextKo);
+          setTooltip(b, [tool.taglineKo, ...tool.mechanicsKo, ...syns, stats].join('\n'), tool.nameKo);
         }
         b.dataset.selected = String(t.selected);
         b.dataset.locked = locked;

@@ -508,8 +508,9 @@ function computeDps(levels: Levels, license: number, body: CelestialBodyTemplate
     const maxArmed = st('bomb', 'maxArmed', levels);
     const chain = 1 + (st('bomb', 'chainBonusPct', levels) + policy.chainBonusAdd) * Math.min(maxArmed - 1, 4) * 0.5;
     const cd = Math.max(st('bomb', 'cooldownSec', levels), (st('bomb', 'fuseSec', levels) + 1.8) / maxArmed + 0.3);
+    const bombHit = (st('bomb', 'power', levels) * gm + V * (getToolStat('bomb', 'armorPiercePct', levels) ?? 0)) * falloff * chain;
     bomb = {
-      dps: (n * Math.min(st('bomb', 'power', levels) * gm * falloff * chain, V)) / cd,
+      dps: (n * Math.min(bombHit, V)) / cd,
       costPerSec: getToolUsageCost('bomb', levels, site) / cd,
       yieldMult: 1,
     };

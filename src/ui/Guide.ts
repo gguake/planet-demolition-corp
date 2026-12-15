@@ -1,6 +1,10 @@
 import { icon } from './icons.ts';
+import { moleculeThumb, resourceIcon } from './media.ts';
+import { setTooltip } from './Tooltip.ts';
 import {
   ACHIEVEMENTS,
+  CATEGORY_INFO,
+  COSMIC_TIERS,
   MATERIALS,
   CELESTIAL_BODIES,
   ALIEN_TRAITS,
@@ -9,20 +13,44 @@ import {
   formatCredits,
   formatTemp,
 } from '../data/index.ts';
-import type { MaterialDef } from '../data/index.ts';
+import type { MaterialCategory, MaterialDef, MaterialId } from '../data/index.ts';
 import type { Game } from '../core/Game.ts';
 import type { UiState } from './UiStore.ts';
 import { el, button, chip, meter, sheet, stateButton } from './dom.ts';
+
+function formatDensity(d: number): string {
+  if (d < 0) return '음의 밀도 (' + d + ' g/cm³)';
+  if (d >= 1e5 || (d > 0 && d < 1e-3)) {
+    const [m, e] = d.toExponential(1).split('e');
+    const sup = String(Number(e)).replace(/[-0-9]/g, (c) => (c === '-' ? '⁻' : '⁰¹²³⁴⁵⁶⁷⁸⁹'[Number(c)]));
+    return m + ' × 10' + sup + ' g/cm³';
+  }
+  return d.toLocaleString('ko-KR', { maximumFractionDigits: 4 }) + ' g/cm³';
+}
+
 function materialStat(m: MaterialDef): string {
-  if (m.freezingPointK === null) return '고체 · ' + m.densityGcm3 + ' g/cm³';
-  const freeze = '동결 ' + formatTemp(m.freezingPointK) + ' (' + m.frozenNameKo + ')';
+  if (m.freezingPointK === null) return '상시 고체 · 밀도 ' + formatDensity(m.densityGcm3);
+  const freeze = '동결점 ' + formatTemp(m.freezingPointK) + ' (' + m.frozenNameKo + ')';
   if (m.boilingPointK != null) {
     const bp = formatTemp(m.boilingPointK);
     return m.state === 'gas'
-      ? '액화 ' + bp + ' (' + m.liquidNameKo + ') · ' + freeze
+      ? '액화점 ' + bp + ' (' + m.liquidNameKo + ') · ' + freeze
       : freeze + ' · 끓는점 ' + bp + ' (' + m.gasNameKo + ')';
   }
   return m.id === 'carbon_dioxide' || m.id === 'nebula_gas' ? freeze + ' · 직접 승화' : freeze;
+}
+
+interface CatalogItem {
+  specimenNo: number;
+  id: string;
+  materialId?: MaterialId;
+  category?: MaterialCategory;
+  name: string;
+  tag: string;
+  detail: string;
+  stat: string;
+  color: string;
+  hint: string;
 }
 
 export function guide(
@@ -34,21 +62,32 @@ export function guide(
   const root = sheet('은하 도감', '은하 건설교통부  /  표본 기록실', 'guide-sheet'),
     nav = el('nav', 'chips'),
     list = el('div', 'catalog');
-  const groups = [
+  const groups: Array<{
+    scope: 'materials' | 'bodies' | 'traits';
+    label: string;
+    seen: readonly string[];
+    unclaimed: number;
+    items: CatalogItem[];
+  }> = [
     {
       scope: 'materials' as const,
-      label: '재질/원소',
+      label: '재질 · 원소',
       seen: s.discovered.materials as readonly string[],
       unclaimed: s.unclaimedStipends.materials,
       items: MATERIALS.map((m, idx) => ({
         specimenNo: idx + 1,
         id: m.id,
+        materialId: m.id,
+        category: m.category,
         name: m.nameKo,
         tag: m.formula,
         detail: m.triviaKo,
         stat: materialStat(m),
         color: m.colorHex,
-        hint: m.freezingPointK === null ? '첫 표본 한 삽 채취 시 열람 허가.' : formatTemp(m.freezingPointK) + ' 이하로 냉각해 제출하십시오.',
+        hint:
+          m.freezingPointK === null
+            ? '현장에서 첫 표본을 한 삽이라도 채취하면 열람 인가가 발급됩니다.'
+            : '현장 온도를 ' + formatTemp(m.freezingPointK) + ' 이하로 낮춰 동결 시료를 채취해야 열람할 수 있습니다.',
       })),
     },
     {
@@ -62,9 +101,9 @@ export function guide(
         name: t.nameKo,
         tag: t.spectralCode,
         detail: t.blurbKo,
-        stat: 'T' + t.tier + ' · ' + t.compositionSummaryKo,
-        color: '#f5b700',
-        hint: 'T' + t.tier + ' 준공 도장을 받으면 봉인이 해제됩니다.',
+        stat: '등급 T' + t.tier + ' (' + COSMIC_TIERS[t.tier - 1].nameKo + ') · ' + t.compositionSummaryKo,
+        color: COSMIC_TIERS[t.tier - 1].accentHex,
+        hint: '등급 T' + t.tier + '에서 해당 천체 철거를 완수해 준공 도장을 받으면 기록실 봉인이 해제됩니다.',
       })),
     },
     {
@@ -78,9 +117,9 @@ export function guide(
         name: t.nameKo,
         tag: t.epithetKo,
         detail: t.triviaKo,
-        stat: t.utilityKo + ' · 적정 온도 ' + formatTemp(t.comfortTempK.minK) + ' ~ ' + formatTemp(t.comfortTempK.maxK),
+        stat: t.utilityKo + ' (적정 온도 ' + formatTemp(t.comfortTempK.minK) + ' ~ ' + formatTemp(t.comfortTempK.maxK) + ')',
         color: t.colorHex,
-        hint: '현장 조우 기록 대기 중 · 생물 면담 후 열람.',
+        hint: '현장 조우 기록 대기 중입니다. 해당 특성의 외계 생명체를 직접 대면하면 열람할 수 있습니다.',
       })),
     },
   ];
@@ -97,11 +136,11 @@ export function guide(
     groups.forEach((g, j) => {
       const text =
         g.label +
-        '  ' +
+        ' ' +
         g.seen.length +
         '/' +
         g.items.length +
-        (g.unclaimed > 0 ? ' · 대기 ' + g.unclaimed : '');
+        (g.unclaimed > 0 ? ' · 미수령 ' + g.unclaimed : '');
       const b = button(
         text,
         () => {
@@ -116,7 +155,11 @@ export function guide(
       nav.append(b);
     });
     const medals = button(
-      '공로 훈장 · 대기 ' + s.unclaimedAchievementsCount + ' · ' + s.claimedAchievements.length + '/' + ACHIEVEMENTS.length,
+      '공로 훈장 ' +
+        s.claimedAchievements.length +
+        '/' +
+        ACHIEVEMENTS.length +
+        (s.unclaimedAchievementsCount > 0 ? ' · 미수령 ' + s.unclaimedAchievementsCount : ''),
       () => {
         if (game.overlay === 'medals') show(3, true);
         else {
@@ -136,7 +179,7 @@ export function guide(
       const actions = el('div', 'medal-actions');
       actions.append(all);
       list.append(actions);
-      const buffs = { damageMult: '위력', creditMult: '수입', xpMult: '면허 경험' };
+      const buffs = { damageMult: '전 장비 위력', creditMult: '수입 배율', xpMult: '면허 경험치' };
       const metrics = game.state.metrics;
       const ready = new Set(s.unlockedAchievements);
       const ordered = [...ACHIEVEMENTS].sort((a, b) => Number(ready.has(b.id)) - Number(ready.has(a.id)));
@@ -205,12 +248,34 @@ export function guide(
           claimable ? 'primary' : 'minor',
         );
         b.disabled = claimed;
-        const formula = chip(item.tag);
-        formula.classList.add('formula');
-        const swatch = el('i', 'voxel-swatch');
-        swatch.style.backgroundColor = item.color;
-        formula.prepend(swatch);
-        card.append(formula, el('p', '', item.detail), el('small', 'muted', item.stat), b);
+        if (item.materialId) {
+          const visual = el('div', 'mol-showcase');
+          const stage = el('div', 'mol-stage');
+          stage.append(moleculeThumb(item.materialId, 'mol-card-img'));
+          setTooltip(stage, '3D 분자·결정 구조 모형\n분류 표기: ' + item.tag, item.name);
+          const meta = el('div', 'mol-meta');
+          if (item.category) {
+            const cat = CATEGORY_INFO[item.category];
+            const catChip = chip(cat.nameKo, cat.colorHex);
+            catChip.classList.add('res-chip');
+            catChip.prepend(resourceIcon(item.category, 'res-chip-icon'));
+            meta.append(catChip);
+          }
+          const swatchRow = el('span', 'mol-swatch-row');
+          const swatch = el('i', 'voxel-swatch');
+          swatch.style.backgroundColor = item.color;
+          swatchRow.append(swatch, el('small', 'muted', '3D 분자 구조'));
+          meta.append(swatchRow);
+          visual.append(stage, meta);
+          card.append(visual, el('p', '', item.detail), el('small', 'muted', item.stat), b);
+        } else {
+          const tagChip = chip(item.tag);
+          tagChip.classList.add('formula');
+          const swatch = el('i', 'voxel-swatch');
+          swatch.style.backgroundColor = item.color;
+          tagChip.prepend(swatch);
+          card.append(tagChip, el('p', '', item.detail), el('small', 'muted', item.stat), b);
+        }
       } else card.append(el('p', 'muted', item.hint));
       list.append(card);
     }

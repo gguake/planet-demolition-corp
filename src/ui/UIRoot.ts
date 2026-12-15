@@ -9,7 +9,8 @@ import { HOVER_MINE_TOOLS } from '../tools/ToolSystem.ts';
 import { UiStore, siteKey, type UiState } from './UiStore.ts';
 import { makeHud } from './Hud.ts';
 import { makeToolbar } from './Toolbar.ts';
-import { makeMarket, makeShop } from './Shop.ts';
+import { makeMarket, makeShop, type ShopOwner } from './Shop.ts';
+import { moleculeThumb } from './media.ts';
 import { makePolicies } from './Policies.ts';
 import { prestige } from './Prestige.ts';
 import { makeBay } from './Bay.ts';
@@ -41,11 +42,15 @@ export function mountUi(
   const logo = assets.imageUrl('logo_emblem'),
     seal = assets.imageUrl('bureaucracy_seal');
   let previousVolume = game.state.settings.sfxVolume || 0.5;
-  let shopTool: ToolId | null = null;
+  let shopTool: ShopOwner | null = null;
   const hud = makeHud(logo, (name) => {
     if (name === 'dyson') {
       shopTool = 'dyson_cooler';
       game.openModal('shop');
+      return;
+    }
+    if (name === 'market') {
+      game.openModal(game.overlay === 'market' ? null : 'market');
       return;
     }
     if (name === 'mute') {
@@ -85,18 +90,19 @@ export function mountUi(
   const targetPlate = hook(el('aside', 'target-plate glass'), 'target-hp'),
     targetHead = el('div', 'target-head'),
     targetSwatch = el('i', 'voxel-swatch'),
+    targetMol = el('span', 'target-mol'),
     targetName = el('b', 'target-name'),
     targetFormula = el('small', 'target-formula'),
     targetHpText = el('span', 'target-hp-text'),
     targetBar = meter('target-hp-bar'),
     targetWarn = el('small', 'target-warn');
-  targetHead.append(targetSwatch, targetName, targetFormula, targetHpText);
+  targetHead.append(targetSwatch, targetMol, targetName, targetFormula, targetHpText);
   targetPlate.append(targetHead, targetBar.track, targetWarn);
   targetPlate.hidden = true;
   const banner = el('aside', 'relocate-banner glass');
   banner.setAttribute('role', 'status');
   topStack.append(banner, targetPlate, hud.guidance, toasts.chain);
-  hudStack.append(hud.root, topStack);
+  hudStack.append(hud.root, hud.resourceBar, topStack);
   const fieldDock = el('div', 'field-dock'),
     hoverToggle = button(
       '',
@@ -152,7 +158,9 @@ export function mountUi(
     const tab = isTab(s.overlay) ? s.overlay : null;
     if (s.phase !== 'board' || !tab) {
       if (drawer.parentElement !== field) field.append(drawer);
+      if (hud.resourceBar.parentElement !== hudStack) hudStack.insertBefore(hud.resourceBar, topStack);
     }
+    hud.resourceBar.hidden = !s.site && !(s.phase === 'board' && tab);
     drawer.hidden = !s.site && !(s.phase === 'board' && tab);
     drawer.dataset.open = String(!!tab);
     handle.setAttribute('aria-expanded', String(!!tab));
@@ -160,9 +168,12 @@ export function mountUi(
     renderer.effects.drawerInset = tab && s.site ? drawer.offsetWidth + 12 : 0;
     if (tab) lastTab = tab;
     const inspectingHorizon = shopTool === 'dyson_cooler' && !!s.site?.eventHorizonRemaining;
-    if (tab !== 'shop' || (!inspectingHorizon && !s.tools.some((t) => t.id === shopTool && t.unlocked)))
+    if (
+      tab !== 'shop' ||
+      (shopTool !== 'global' && !inspectingHorizon && !s.tools.some((t) => t.id === shopTool && t.unlocked))
+    )
       shopTool = null;
-    const selected = shopTool ?? s.tools.find((t) => t.selected)!.id;
+    const selected: ShopOwner = shopTool ?? s.tools.find((t) => t.selected)!.id;
     const key =
       tab +
       '|' +
@@ -210,7 +221,18 @@ export function mountUi(
       lastTargetKey = sample.targetKey;
       targetSwatch.style.backgroundColor = sample.colorHex;
       put(targetName, sample.nameKo);
-      put(targetFormula, sample.formula);
+      if (sample.kind === 'voxel') {
+        targetMol.hidden = false;
+        targetFormula.hidden = true;
+        if (targetMol.dataset.material !== sample.materialId) {
+          targetMol.dataset.material = sample.materialId;
+          targetMol.replaceChildren(moleculeThumb(sample.materialId, 'target-mol-img'));
+        }
+      } else {
+        targetMol.hidden = true;
+        targetFormula.hidden = false;
+        put(targetFormula, sample.formula);
+      }
       const pct = sample.hp > 0 ? Math.max(1, Math.min(100, Math.round(100 * sample.hpRatio))) : 0;
       put(targetHpText, formatHp(sample.hp) + ' / ' + formatHp(sample.maxHp) + ' (' + pct + '%)');
       const tone =
@@ -320,7 +342,8 @@ export function mountUi(
         break;
       case 'terminal':
         content = sheet('현장 단말기', '행성철거공사  /  자재과', 'board-terminal');
-        content.append(terminalAccount, drawer);
+        content.append(terminalAccount, hud.resourceBar, drawer);
+        hud.resourceBar.hidden = false;
         drawer.hidden = false;
         content.append(button('계약 게시판으로', () => game.openModal(null), 'primary'));
         break;

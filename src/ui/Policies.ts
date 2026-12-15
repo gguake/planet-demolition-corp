@@ -2,6 +2,7 @@ import type { Game } from '../core/Game.ts';
 import { CORPORATE_POLICIES, CATEGORY_INFO, POLICY_CATEGORY_META, formatCredits, getPolicyStats } from '../data/index.ts';
 import type { PolicyCategory, PolicyStats } from '../data/index.ts';
 import { button, chip, el, hook, put, stateButton } from './dom.ts';
+import { resourceIcon } from './media.ts';
 import type { UiState } from './UiStore.ts';
 
 const baseline = getPolicyStats([]);
@@ -49,7 +50,12 @@ export function makePolicies(game: Game) {
     const costs = el('div', 'chips');
     costs.append(chip('면허 ' + policy.unlockLicenseLevel + '급'), chip(formatCredits(policy.creditCost) + ' Cr'));
     const resource = policy.resourceCost;
-    if (resource) costs.append(chip(CATEGORY_INFO[resource.category].nameKo + ' ' + resource.amount));
+    if (resource) {
+      const resChip = chip(CATEGORY_INFO[resource.category].nameKo + ' ' + resource.amount, CATEGORY_INFO[resource.category].colorHex);
+      resChip.classList.add('res-chip');
+      resChip.prepend(resourceIcon(resource.category, 'res-chip-icon'));
+      costs.append(resChip);
+    }
     costs.append(buy);
     card.append(el('b', '', policy.glyph + ' ' + policy.nameKo), costs, el('p', '', policy.descKo),
       el('small', 'muted', policy.flavorKo));

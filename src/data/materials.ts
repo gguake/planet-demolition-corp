@@ -993,7 +993,8 @@ export const MATERIALS: readonly MaterialDef[] = [
     freezingPointK: 12, frozenNameKo: '은하단 서리', frozenColorHex: '#9fcfff',
     durability: 380, frozenDurability: 180, densityGcm3: 1e-26, basePrice: 38,
     colorHex: '#ed79a6', opacity: 0.7,
-    triviaKo: '은하 사이 빈칸에도 뜨거운 기체가 차 있다. 측량반이 엑스선 사진으로만 잡히는 이 기체를 공실로 신고했다가 난방비를 소급 청구받았다.',
+    triviaKo:
+      '은하와 은하 사이의 텅 빈 공간처럼 보이지만 실은 수천만 도의 희박한 플라스마가 가득 차 있다. 광학 망원경으로는 보이지 않아 측량반이 공실로 신고했다가, 은하단 관리사무소로부터 130억 년 치 공동 난방비를 소급 청구받았다.',
   },
   {
     id: 'carbon_diamond_core', nameKo: '탄소 다이아몬드 핵', nameEn: 'Carbon Diamond Core',
@@ -1001,7 +1002,8 @@ export const MATERIALS: readonly MaterialDef[] = [
     freezingPointK: null, frozenNameKo: null, frozenColorHex: null,
     durability: 520, frozenDurability: null, densityGcm3: 3.52, basePrice: 65,
     colorHex: '#99d5ce', opacity: 1,
-    triviaKo: '탄소가 격자를 이루어 빛을 사방으로 돌려보낸다. 감정사가 창고에 반사된 허상까지 전부 세었다가 재고 대장을 세 번이나 다시 썼다.',
+    triviaKo:
+      '수명을 다한 별의 중심에서 탄소 원자가 초고압 결정 격자로 굳어 형성된 천체 규모의 다이아몬드. 굴절률이 지나치게 높아 감정사가 창고 벽에 비친 반사상까지 재고로 잡는 바람에 결산 장부를 세 번이나 다시 썼다.',
   },
   {
     id: 'dyson_panel', nameKo: '다이슨 집광판', nameEn: 'Dyson Panel',
@@ -1009,7 +1011,8 @@ export const MATERIALS: readonly MaterialDef[] = [
     freezingPointK: null, frozenNameKo: null, frozenColorHex: null,
     durability: 420, frozenDurability: null, densityGcm3: 2.4, basePrice: 90,
     colorHex: '#d69e48', opacity: 1,
-    triviaKo: '별빛을 모으던 집광판 뒷면에는 설치 업체의 보증 스티커가 남아 있다. 별을 먼저 철거하면 무상 수리 기간도 그 자리에서 끝난다.',
+    triviaKo:
+      '항성을 에워싸고 빛을 거둬들이던 초대형 집광 패널. 뒷면에는 원 시공사가 붙여 둔 정품 보증 스티커가 아직 멀쩡하지만, 약관 제9조에 따라 모항성을 먼저 철거하면 무상 A/S 기간도 즉시 소멸한다.',
   },
   {
     id: 'cosmic_web_strand', nameKo: '우주 그물 가닥', nameEn: 'Cosmic Web Strand',
@@ -1018,7 +1021,8 @@ export const MATERIALS: readonly MaterialDef[] = [
     freezingPointK: 4, frozenNameKo: '그물 서리', frozenColorHex: '#c7bffa',
     durability: 850, frozenDurability: 420, densityGcm3: 1e-29, basePrice: 115,
     colorHex: '#a88dea', opacity: 0.7,
-    triviaKo: '은하들을 잇는 가느다란 가스 길이다. 얼린 뒤 당겨 보니 다른 관할 구역의 은하까지 따라와서 경계 말뚝부터 다시 박기로 했다.',
+    triviaKo:
+      '수억 광년에 걸쳐 은하와 은하단을 거미줄처럼 이어 주는 거대 플라스마 필라멘트. 얼린 뒤 한쪽 끝을 살짝 당겼더니 인접 관할 구역의 은하까지 딸려 오는 바람에 경계 측량 말뚝부터 다시 박기로 했다.',
   },
   {
     id: 'axion_mist', nameKo: '액시온 안개', nameEn: 'Axion Mist',
@@ -1027,7 +1031,8 @@ export const MATERIALS: readonly MaterialDef[] = [
     freezingPointK: 0.005, frozenNameKo: '액시온 성에', frozenColorHex: '#cad2ff',
     durability: 1100, frozenDurability: 520, densityGcm3: 1e-25, basePrice: 150,
     colorHex: '#8178c8', opacity: 0.7, requiresFreeze: true,
-    triviaKo: '질량 대장에는 잡히지만 검침원 눈에는 보이지 않는 안개다. 동결 검침을 실시한 날부터 안개 낀 날에도 정상 근무 수당만 나온다.',
+    triviaKo:
+      '중력 저울에는 묵직하게 잡히지만 광학 검침기에는 전혀 포착되지 않는 극미량 소립자 안개. 육안 확인이 불가능하다는 이유로 한때 시야 불량 위험 수당이 지급되었으나, 동결 검침 공법이 도입된 날부로 수당은 칼같이 폐지되었다.',
   },
   {
     id: 'exotic_negative_matter', nameKo: '음질량 광석', nameEn: 'Exotic Negative Matter',
@@ -1035,7 +1040,8 @@ export const MATERIALS: readonly MaterialDef[] = [
     freezingPointK: null, frozenNameKo: null, frozenColorHex: null,
     durability: 1400, frozenDurability: null, densityGcm3: -1, basePrice: 220,
     colorHex: '#449292', opacity: 1,
-    triviaKo: '들어 올리는 쪽으로 힘을 주면 발등 쪽으로 내려앉는 음질량 광석. 창고 저울이 음수를 인쇄하자 관청은 반출증 대신 납품증을 발급했다.',
+    triviaKo:
+      '밀면 다가오고 들어 올리려 하면 오히려 발등을 향해 내려앉는 음의 질량 광석. 물류 창고 계근대에 올리자 영수증에 마이너스 중량이 찍혀 나왔고, 당황한 관세청은 반출 승인서 대신 납품 확인서를 발급해 주었다.',
   },
   {
     id: 'higgs_condensate', nameKo: '힉스 응축액', nameEn: 'Higgs Condensate',
@@ -1044,7 +1050,8 @@ export const MATERIALS: readonly MaterialDef[] = [
     freezingPointK: 0.0005, frozenNameKo: '힉스 응축 결정', frozenColorHex: '#fde2f9',
     durability: 2600, frozenDurability: 1100, densityGcm3: 6, basePrice: 340,
     colorHex: '#db9ee0', opacity: 0.7, requiresFreeze: true,
-    triviaKo: '현장에서는 질량 배정 절차를 마치지 못한 액체로 취급한다. 얼기 전에 떠낸 시료는 무게가 확정되지 않아 화물 보험 가입이 반려되었다.',
+    triviaKo:
+      '우주의 모든 소립자에게 질량을 배정해 주는 힉스장이 농축된 미결 상태의 액체. 얼리기 전에 떠낸 시료는 저울에 올릴 때마다 무게가 제멋대로 바뀌는 탓에 화물 운송 보험 가입이 세 차례 연속 반려되었다.',
   },
   {
     id: 'topological_defect', nameKo: '위상 결함', nameEn: 'Topological Defect',
@@ -1052,7 +1059,8 @@ export const MATERIALS: readonly MaterialDef[] = [
     freezingPointK: null, frozenNameKo: null, frozenColorHex: null,
     durability: 3400, frozenDurability: null, densityGcm3: 12, basePrice: 460,
     colorHex: '#de6973', opacity: 1,
-    triviaKo: '공간을 이어 붙인 자리에서 풀리지 않은 매듭이다. 준공 검사표에는 흠집으로 기록되어 있으며 우주 전체의 하자 보수 기한은 이미 지났다.',
+    triviaKo:
+      '초기 우주가 급격히 식으며 시공간을 이어 붙이던 과정에서 풀리지 않고 남은 거대한 위상 매듭. 준공 검사표에는 "마감 불량(경미)"으로 기재되어 있으나, 우주 전체의 하자 보수 보증 기간은 이미 138억 년 전에 만료되었다.',
   },
   {
     id: 'cmb_fossil_crust', nameKo: '배경복사 화석각', nameEn: 'CMB Fossil Crust',
@@ -1060,7 +1068,8 @@ export const MATERIALS: readonly MaterialDef[] = [
     freezingPointK: null, frozenNameKo: null, frozenColorHex: null,
     durability: 1800, frozenDurability: null, densityGcm3: 2.8, basePrice: 280,
     colorHex: '#cbbb83', opacity: 1,
-    triviaKo: '초기 우주의 온도 무늬가 표면에 남아 있는 가상의 광물이다. 현장 인부가 얼룩을 닦아 내자 보존 등급과 감정가가 동시에 떨어졌다.',
+    triviaKo:
+      '빅뱅 직후 38만 년 무렵의 우주배경복사 온도 요동이 그대로 얼룩처럼 각인된 화석 광물. 성실한 신입 인부가 걸레로 표면 얼룩을 말끔히 닦아 내는 바람에 유물 보존 등급과 경매 감정가가 동시에 바닥을 쳤다.',
   },
   {
     id: 'chronon_lattice', nameKo: '시간자 격자', nameEn: 'Chronon Lattice',
@@ -1069,7 +1078,8 @@ export const MATERIALS: readonly MaterialDef[] = [
     freezingPointK: 0.00015, frozenNameKo: '시간자 얼음', frozenColorHex: '#cbfff6',
     durability: 5200, frozenDurability: 2200, densityGcm3: 0.1, basePrice: 680,
     colorHex: '#67cad1', opacity: 0.7, requiresFreeze: true,
-    triviaKo: '냉각 전에는 서로 다른 시각에 도착하는 시간 입자들이다. 얼린 화물 한 상자는 어제 발행된 운송장으로만 창고에 입고할 수 있다.',
+    triviaKo:
+      '시간의 최소 단위가 격자 형태로 얽혀 있어, 냉각 전에는 화물 한 덩어리의 앞면과 뒷면이 서로 다른 날짜에 도착한다. 극저온으로 얼려 입고한 상자조차 어제 날짜로 발행된 운송장을 붙여야 창고 전산망이 받아 준다.',
   },
   {
     id: 'bureaucratic_paperwork', nameKo: '결재 서류층', nameEn: 'Bureaucratic Paperwork',
@@ -1077,7 +1087,8 @@ export const MATERIALS: readonly MaterialDef[] = [
     freezingPointK: null, frozenNameKo: null, frozenColorHex: null,
     durability: 6500, frozenDurability: null, densityGcm3: 1.1, basePrice: 920,
     colorHex: '#eee1b0', opacity: 1,
-    triviaKo: '반려와 재상신을 거듭하며 원본보다 두꺼워진 공문 지층. 복셀 하나를 분쇄할 때마다 보존 기간 경과 여부를 확인하는 별지가 한 장씩 늘어난다.',
+    triviaKo:
+      '보완 요구와 반려, 재상신을 억겁 동안 거듭하며 원안보다 수만 배 두꺼워진 순수 셀룰로스 공문 지층. 복셀 한 칸을 파쇄할 때마다 보존 기한 경과 여부를 확인하는 별지 서식이 두 장씩 새로 발행된다.',
   },
   {
     id: 'primordial_singularity', nameKo: '원시 특이점', nameEn: 'Primordial Singularity',
@@ -1086,7 +1097,8 @@ export const MATERIALS: readonly MaterialDef[] = [
     freezingPointK: 0.00005, frozenNameKo: '기원 결정', frozenColorHex: '#f4d3ff',
     durability: 9500, frozenDurability: 4000, densityGcm3: 100000000000000000000, basePrice: 1500,
     colorHex: '#66418c', opacity: 0.7, requiresFreeze: true,
-    triviaKo: '우주 한 곳의 개장 시각이 작은 점 안에 접혀 있다. 출고 뒤 새 우주가 멋대로 열리지 않도록 검수 도장을 찍을 때까지 냉각기를 돌린다.',
+    triviaKo:
+      '우주 하나의 개장 시각과 물리 법칙 일체가 바늘끝보다 작은 한 점에 압축되어 있다. 출고 도중에 새 우주가 멋대로 개업하지 못하도록 검수 필증이 날인될 때까지 극저온 냉각기를 끄지 않는 것이 사내 안전 수칙이다.',
   },
 ] as const;
 

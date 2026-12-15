@@ -606,7 +606,7 @@ kbd {
   pointer-events: auto;
   position: absolute;
   right: 12px;
-  top: 88px;
+  top: 118px;
   width: min(292px, 24vw);
   padding: 0;
   border-radius: 9px;
@@ -1112,13 +1112,13 @@ kbd {
   pointer-events: auto;
   position: absolute;
   left: 12px;
-  top: 88px;
+  top: 118px;
   width: min(265px, 24vw);
   padding: 14px;
   display: grid;
   gap: 8px;
   border-left: 3px solid var(--yellow);
-  max-height: calc(100% - 205px);
+  max-height: calc(100% - 235px);
   overflow: auto;
 }
 .popup .eyebrow {
@@ -1592,3 +1592,238 @@ body[data-reduced-motion='true'] *::after {
 .target-plate[data-kind='device'] .target-formula { white-space: normal; }
 .meter.upgrade-progress { height: 6px; margin-block: 5px; border-radius: 4px; }
 .upgrade-progress > i { background: linear-gradient(90deg, #48afbe, #9ef0ff); }
+
+/* ── 보유 특수 자원 바 (상단 HUD 범례) ── */
+.resource-bar {
+  pointer-events: auto;
+  align-self: center;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 9px;
+  max-width: 100%;
+}
+.res-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px 2px 5px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: #121730b8;
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.res-pill[data-empty='true'] {
+  opacity: 0.62;
+}
+.res-pill[data-surge='true'] {
+  border-color: var(--mint);
+  background: #13313ad9;
+  box-shadow: 0 0 8px #3fe0a533;
+}
+.res-icon {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+  flex: none;
+}
+.res-name {
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 10.5px;
+}
+.res-qty {
+  color: var(--res-color, var(--paper));
+  font-weight: 760;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.res-surge-dot {
+  font-style: normal;
+  font-size: 9.5px;
+  font-weight: 800;
+  color: var(--ink);
+  background: var(--mint);
+  border-radius: 4px;
+  padding: 0 3px;
+}
+
+/* ── 업그레이드 · 자원 · 본사 지원 아이콘 ── */
+.res-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.res-chip-icon {
+  width: 15px;
+  height: 15px;
+  object-fit: contain;
+  flex: none;
+}
+.shop-tab-hq {
+  margin-left: auto;
+  border-color: #f5b70055;
+  background: #272235;
+}
+.hq-tab-icon {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+  display: block;
+}
+.shop-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.hq-heading-icon {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+  flex: none;
+}
+.upgrade-head {
+  align-items: center;
+  gap: 6px;
+}
+.upgrade-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.upgrade-icon {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+  flex: none;
+  border-radius: 5px;
+  background: #14182d99;
+  padding: 2px;
+  border: 1px solid #ffffff14;
+}
+.synergy-box {
+  display: grid;
+  gap: 2px;
+  padding: 6px 8px;
+  margin-bottom: 6px;
+  border-radius: 6px;
+  border: 1px solid #3fe0a544;
+  background: #13283388;
+}
+.synergy-line {
+  color: var(--mint);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+/* ── 3D 분자 구조 표시 (도감 · 호버 타깃 · 천문 분석 · 거래소) ── */
+.mol-showcase {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 2px 0 4px;
+}
+.mol-stage {
+  width: 68px;
+  height: 68px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  background: radial-gradient(circle at 50% 45%, #263156, #11162c 88%);
+  border: 1px solid #8fa8d838;
+  box-shadow: inset 0 1px 6px #070a1899;
+  padding: 4px;
+}
+.mol-card-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  filter: drop-shadow(0 2px 4px #050816aa);
+}
+.mol-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+}
+.mol-swatch-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.target-mol {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  background: radial-gradient(circle, #253054, #10152a);
+  border: 1px solid #96b0e038;
+  padding: 2px;
+}
+.target-mol-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.telemetry-mat-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.mol-mini-img {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+  flex: none;
+  border-radius: 4px;
+  background: #11162d;
+  padding: 1px;
+  border: 1px solid #ffffff16;
+}
+.market-mols {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 2px 0;
+}
+.mol-mini-tile {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 5px;
+  background: radial-gradient(circle, #242f52, #10152b);
+  border: 1px solid #8fa8d830;
+  padding: 2px;
+  cursor: help;
+}
+.mol-mini-tile .mol-mini-img {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: none;
+  padding: 0;
+}
+
+@media (max-width: 1100px) {
+  .res-name { display: none; }
+  .res-pill { padding: 2px 5px; gap: 3px; }
+}
+@media (max-width: 780px) {
+  .resource-bar { gap: 3px; padding: 3px 5px; }
+  .res-icon { width: 15px; height: 15px; }
+  .res-qty { font-size: 10px; }
+  .drawer, .popup { top: 140px; }
+}

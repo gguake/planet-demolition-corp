@@ -491,7 +491,7 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
       '감람석 44% · 현무암질 휘석 30% · 레골리스 14% · 철-니켈 알갱이 12%. 소행성대 안쪽을 차지하는 돌덩이로 이토카와·에로스가 이 유형이다.',
     demolitionOrderReasonKo:
       '초공간 급행열차 42호선 톨게이트 신설 부지. 하이패스 차로 폭 3.5 m를 침범함.',
-    blurbKo: '연두색 감람석이 박힌 단단한 돌. 일반 콘드라이트 운석의 고향이다.',
+    blurbKo: '연두색 감람석이 촘촘히 박힌 단단한 돌덩이. 일반 콘드라이트 운석의 고향이지만 본 공사는 출생지 증명서를 따로 떼어 주지 않는다.',
     structure: {
       kind: 'single',
       shape: 'potato',
@@ -1889,7 +1889,7 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
       '흑요석 유리 껍질 아래 황철석(FeS₂)이 듬뿍 박혀 있어 멀리서 보면 황금 소행성처럼 빛난다. 곳곳에 비스무트 계단 결정 광맥이 숨어 있다.',
     demolitionOrderReasonKo:
       '야간 비행을 하던 화물선 조종사들이 금맥으로 착각해 무단 정차하는 사고가 월 18건 발생함.',
-    blurbKo: '겉보기는 노다지인데 정산서는 황철석 시세로 나온다. 그래도 계단 결정은 쏠쏠하다.',
+    blurbKo: '겉보기는 눈부신 황금 노다지인데 정산서는 냉정한 황철석 시세로 찍혀 나온다. 그나마 틈새의 비스무트 계단 결정이 위안거리다.',
     structure: {
       kind: 'single',
       shape: 'potato',
@@ -1953,7 +1953,7 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
       '검은 현무암과 흑요석 섬 사이로 460 K의 뜨거운 용융 유황 바다가 출렁이는 위성. 388 K 아래로만 식혀도 바다가 통째로 노란 유황 결정으로 굳는다.',
     demolitionOrderReasonKo:
       '모행성 기조력에 의한 유황 냄새가 성간 항로 2 AU까지 퍼져 환경 민원이 폭주함.',
-    blurbKo: '달걀 썩은 냄새 나는 유황 천국. 온도를 조금만 내려도 샛노란 고체 사탕처럼 굳는다.',
+    blurbKo: '유황 냄새가 궤도 너머까지 진동하는 화산 위성. 온도를 조금만 내려도 펄펄 끓던 유황 바다가 샛노란 고체 사탕처럼 굳어 곡괭이질이 수월해진다.',
     structure: {
       kind: 'single',
       shape: 'sphere',
@@ -2026,7 +2026,7 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
       '상온에서도 녹지 않는 고압 얼음 VII 지각과 탄화규소·다이아몬드 맨틀, 그리고 곳곳에 박힌 1:4:9 비율의 미확인 검은 석판으로 이루어진 보석 행성.',
     demolitionOrderReasonKo:
       '무단 설치된 정체불명 검은 석판에서 440 Hz 라(A)음이 끊임없이 울려 인접 별자리 수면권을 침해함.',
-    blurbKo: '전부 고체라 냉각 없이도 부술 수 있지만 결정 경도가 높다. 검은 석판은 아주 비싸게 팔린다.',
+    blurbKo: '전 구역이 단단한 결정질 고체라 냉각기 없이 곧바로 착공할 수 있다. 곳곳에 박힌 미확인 검은 석판은 고고학회 대신 고철 경매장으로 직행한다.',
     structure: {
       kind: 'single',
       shape: 'sphere',
@@ -2102,7 +2102,7 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
       '수소 외피 아래 2.17 K에서 점성 0이 되는 초유체 헬륨 바다와 고압 얼음 VII 핵을 품은 거대 행성. 서리 진드기나 다이슨 계열 냉각 없이는 헬륨이 벽을 타고 탈출한다.',
     demolitionOrderReasonKo:
       '성간 파이프라인에서 누설된 헬륨 구름이 뭉쳐 불법 무허가 가스 행성으로 자체 등재됨.',
-    blurbKo: '2.17 K 이하 극저온 동결이 핵심인 거인. 냉각만 끝내면 고가 헬륨이 쏟아진다.',
+    blurbKo: '2.17 K 아래로 얼려야 겨우 얌전해지는 초유체 거인. 냉각을 미루면 헬륨이 현장 바지선 벽면을 타고 탈출하므로 냉방비보다 경비비가 더 든다.',
     structure: {
       kind: 'single',
       shape: 'oblate',
@@ -2188,7 +2188,7 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
       '초신성 폭발 뒤 남은 초고밀도 잔해. 외피는 핵파스타 지각(고체), 중간층은 순수 뉴트로늄, 중심부는 극저온 동결이 필요한 고에너지 노심 플라스마다.',
     demolitionOrderReasonKo:
       '초당 716회 회전하는 펄스 빔이 인접 우주 고속도로의 레이저 과속 단속 카메라를 오작동시킴.',
-    blurbKo: '겉껍질만 파내고 나면 핵융합 노심이 드러난다. 지름은 작지만 밀도는 끔찍하다.',
+    blurbKo: '도심 크기만 한 공에 태양보다 무거운 질량을 욱여넣은 초고밀도 잔해. 지름이 작아 금방 끝날 것 같지만, 측량반 저울이 세 대째 박살 났다.',
     structure: {
       kind: 'single',
       shape: 'sphere',
@@ -2255,7 +2255,7 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
       '쌍성계 중심별과 동반성 적색 왜성, 용융 유황 위성, 검은 석판 도시를 세운 거주 행성, 그리고 비스무트 소행성대가 얽힌 복합 사업 지구.',
     demolitionOrderReasonKo:
       '쌍성이 서로를 돌며 궤도 권리금을 이중 청구해 은하 등기소가 통폐합 철거를 결정함.',
-    blurbKo: '별이 둘이라 두 배로 뜨겁다. 문명 행성에는 검은 석판 고층 빌딩이 솟아 있다.',
+    blurbKo: '항성이 둘이라 난방은 두 배로 과하고, 문명 행성에는 정체불명의 검은 석판 빌딩이 즐비하다. 일조권 분쟁은 쌍성을 함께 치워 해결한다.',
     structure: {
       kind: 'star_system',
       planeTiltDeg: [10, 26],
@@ -2434,7 +2434,7 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
       '거대 활동성 블랙홀이 강착 원반과 양극 상대론적 제트를 뿜어내는 퀘이사 은하. 핵파스타 팽대부와 초유체 헬륨·암흑 물질 고리를 전부 동결해 철거해야 한다.',
     demolitionOrderReasonKo:
       '상대론적 제트 광량이 은하 옥외광고 조도 상한치의 40억 배를 초과해 강제 소등 조치됨.',
-    blurbKo: '우주에서 제일 눈부신 민폐 은하. 제트와 강착 원반부터 얼려 끄는 것이 요령이다.',
+    blurbKo: '우주에서 가장 눈부신 민폐 은하. 이웃 은하단까지 눈뽕을 쏘아 대는 상대론적 제트와 강착 원반부터 얼려 끄는 것이 현장 매뉴얼 1항이다.',
     structure: {
       kind: 'galaxy',
       morphology: 'ring',
@@ -2544,7 +2544,7 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
     hpScale: 9500, valueScale: 4, siteCostMult: 260, targetClearSec: 170,
     alienChance: 0.36, allowedAlienTraits: ['entropy_eater', 'thermovore', 'void_leech'], alienCount: [1, 3],
     hasCitiesChance: 0, hasRingsChance: 0,
-    compositionSummaryKo: '초고압으로 굳은 다이아몬드 탄소 핵을 얇은 항성 플라스마 외피가 감싼다. 표면 7,500 K.', demolitionOrderReasonKo: '폐열 배출 허가가 만료된 뒤에도 수십억 년째 잔광이 검출되어 강제 소등 명령이 발부됨.',
+    compositionSummaryKo: '초고압으로 결정화된 다이아몬드 탄소 핵을 얇은 항성 플라스마 외피가 감싸고 있다. 표면 온도는 약 7,500 K이며, 48 K 아래로 식히면 외피까지 깔끔하게 회수된다.', demolitionOrderReasonKo: '폐열 배출 허가가 만료된 뒤에도 수십억 년째 잔광이 검출되어 강제 소등 명령이 발부됨.',
     blurbKo: '핵융합 연료를 다 쓰고도 퇴근하지 않은 별의 잔해. 겉만 식히면 속은 통째로 다이아몬드다.',
     structure: {
       kind: 'single', shape: 'sphere', radiusFrac: 0.59, lumpiness: 0.04,
@@ -2630,7 +2630,7 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
     hpScale: 1000000, valueScale: 540, siteCostMult: 38000, targetClearSec: 175,
     alienChance: 0.36, allowedAlienTraits: ['void_leech', 'bureaucrat_crab', 'thermovore', 'predator'], alienCount: [1, 3],
     hasCitiesChance: 0, hasRingsChance: 0,
-    compositionSummaryKo: '여섯 은하의 성단 외피가 고온 은하단 내 플라스마에 잠겨 있고, 사이를 집광판 다리가 잇는다.', demolitionOrderReasonKo: '은하단 공동 난방 배관의 관리 주체가 불명확해 안전 점검 대신 일괄 폐쇄함.',
+    compositionSummaryKo: '여섯 은하의 성단 외피가 뜨거운 은하단 내 플라스마에 잠겨 있고, 그 사이를 다이슨 집광판 잔해가 다리처럼 이어 주고 있다.', demolitionOrderReasonKo: '은하단 공동 난방 배관의 관리 주체가 불명확해 안전 점검 대신 일괄 폐쇄함.',
     blurbKo: '은하 본체보다 은하 사이의 가스가 훨씬 뜨거운 곳. 냉각 설비 없이 들어가면 장부만 탄다.',
     structure: {
       kind: 'cluster', nodeCount: 6, nodeRadiusRange: [2.7, 3.5], spreadRadiusVoxels: 11.2,
@@ -2647,7 +2647,7 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
     hpScale: 1200000, valueScale: 540, siteCostMult: 38000, targetClearSec: 175,
     alienChance: 0.36, allowedAlienTraits: ['boomer', 'void_leech', 'quantum_slime', 'predator'], alienCount: [1, 3],
     hasCitiesChance: 0, hasRingsChance: 0,
-    compositionSummaryKo: '은하단 충돌 뒤 엇갈린 은하단 내 플라스마 다리와 탄소 다이아몬드 핵이 뒤엉켜 있다.', demolitionOrderReasonKo: '대형 은하단 추돌 사고 현장의 통행 재개를 위해 잔해를 긴급 견인·철거함.',
+    compositionSummaryKo: '두 은하단이 정면충돌하며 떨어져 나온 플라스마 다리와 탄소 다이아몬드 핵이 사방으로 뒤엉켜 있다.', demolitionOrderReasonKo: '대형 은하단 추돌 사고 현장의 통행 재개를 위해 잔해를 긴급 견인·철거함.',
     blurbKo: '은하와 가스가 제각각 흩어진 대형 사고 현장. 양측 과실 비율은 아직 합의되지 않았다.',
     structure: {
       kind: 'cluster', nodeCount: 5, nodeRadiusRange: [3.8, 4.8], spreadRadiusVoxels: 9,
@@ -2714,7 +2714,7 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
     hpScale: 2850000, valueScale: 690, siteCostMult: 125000, targetClearSec: 180,
     alienChance: 0.36, allowedAlienTraits: ['chrono_turtle', 'quantum_slime', 'bureaucrat_crab'], alienCount: [1, 3],
     hasCitiesChance: 0, hasRingsChance: 0,
-    compositionSummaryKo: '위상 결함과 배경복사 화석각으로 엮인 양쪽 개구부 안쪽에 힉스 응축액 띠가 겹쳐 있다.', demolitionOrderReasonKo: '초공간 본선 요금소를 무단 우회하는 미인가 지름길로 판정되어 폐쇄 명령이 내려짐.',
+    compositionSummaryKo: '위상 결함과 배경복사 화석각으로 엮인 양쪽 통로 입구 안쪽에 힉스 응축액 고리가 겹겹이 둘러쳐져 있다.', demolitionOrderReasonKo: '초공간 본선 요금소를 무단 우회하는 미인가 지름길로 판정되어 폐쇄 명령이 내려짐.',
     blurbKo: '입구 너머 출구가 눈앞에 비치는 단축 통로. 통행료 미납 구간은 원칙대로 메워 버린다.',
     structure: {
       kind: 'shell_anomaly', style: 'wormhole', outerRadiusFrac: 0.73, shellThicknessVoxels: 2.1, coreRadiusFrac: 0.19,
@@ -2764,7 +2764,7 @@ export const CELESTIAL_BODIES: readonly CelestialBodyTemplate[] = [
     hpScale: 15500000, valueScale: 760, siteCostMult: 210000, targetClearSec: 190,
     alienChance: 0.36, allowedAlienTraits: ['chrono_turtle', 'breeder', 'quantum_slime'], alienCount: [1, 3],
     hasCitiesChance: 0, hasRingsChance: 0,
-    compositionSummaryKo: '얇은 시간자 격자 막이 아직 식지 않은 원시 특이점을 감싸고 있다.', demolitionOrderReasonKo: '분기 우주의 출생 신고 기한이 모우주 표준시 기준으로 경과해 미등록 우주 정리 대상에 오름.',
+    compositionSummaryKo: '얇은 시간자 격자 막과 배경복사 화석각이 아직 식지 않은 원시 특이점을 조심스럽게 감싸고 있다. 극저온 동결 후 해체해야 안전하다.', demolitionOrderReasonKo: '분기 우주의 출생 신고 기한이 모우주 표준시 기준으로 경과해 미등록 우주 정리 대상에 오름.',
     blurbKo: '시간이 막 흐르기 시작한 신생 현장. 빅뱅 축하 화환 대신 철거 공고문이 먼저 도착했다.',
     structure: {
       kind: 'shell_anomaly', style: 'vacuum_bubble', outerRadiusFrac: 0.78, shellThicknessVoxels: 2, coreRadiusFrac: 0.25,
