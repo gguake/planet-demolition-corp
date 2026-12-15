@@ -21,7 +21,13 @@ import { meter, el, button, chip, hook, put, readout, priceLabel, stateButton } 
 import { statNames } from './Toolbar.ts';
 
 const statValue = (key: string, value: number) => key === 'floorTempK' ? formatTemp(value) : Number(value.toPrecision(3));
-export function makeShop(game: Game, s: UiState, selected: ToolId, browse: (id: ToolId) => void) {
+export function makeShop(
+  game: Game,
+  s: UiState,
+  selected: ToolId,
+  browse: (id: ToolId) => void,
+  refresh: () => void,
+) {
   const root = hook(el('section', 'drawer-body'), 'shop');
   const tabs = el('nav', 'shop-tools');
   tabs.setAttribute('aria-label', '개조 장비 선택');
@@ -92,8 +98,8 @@ export function makeShop(game: Game, s: UiState, selected: ToolId, browse: (id: 
         const missing = button(
           '',
           () => {
-            if (res)
-              game.buyResource(res.category, Math.ceil(res.amount - game.state.resources[res.category]));
+            if (res && game.buyResource(res.category, Math.ceil(res.amount - game.state.resources[res.category])))
+              refresh();
           },
           'minor',
         );

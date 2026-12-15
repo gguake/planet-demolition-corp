@@ -4,7 +4,7 @@ import type { AudioManager } from '../audio/AudioManager.ts';
 import type { AssetLoader } from '../render/AssetLoader.ts';
 import type { Renderer } from '../render/Renderer.ts';
 import type { ToolId } from '../data/index.ts';
-import { UI_TEXT, ACHIEVEMENT_BY_ID, formatHp, getToolByHotkeyCode } from '../data/index.ts';
+import { UI_TEXT, ACHIEVEMENT_BY_ID, formatCredits, formatHp, getToolByHotkeyCode } from '../data/index.ts';
 import { HOVER_MINE_TOOLS } from '../tools/ToolSystem.ts';
 import { UiStore, siteKey, type UiState } from './UiStore.ts';
 import { makeHud } from './Hud.ts';
@@ -22,7 +22,7 @@ import { settings } from './Settings.ts';
 import { makeEventPopup } from './EventPopup.ts';
 import { speechBubbles } from './SpeechBubbles.ts';
 import { makeToasts } from './Toast.ts';
-import { button, el, hook, meter, put, sheet, stateButton } from './dom.ts';
+import { button, el, hook, meter, put, readout, sheet, stateButton } from './dom.ts';
 import { icon } from './icons.ts';
 
 const tabs = { shop: '업그레이드', bay: '생물 보관함', market: '자원 시장', telemetry: '천문 분석', policies: '사내 규정' } as const;
@@ -65,6 +65,9 @@ export function mountUi(
   const drawer = el('aside', 'drawer glass'),
     nav = el('nav', 'drawer-tabs'),
     pane = el('div', 'drawer-pane');
+  const terminalAccount = hook(el('div', 'terminal-account'), 'terminal-account'),
+    terminalCredits = hook(el('b', 'money'), 'terminal-credits');
+  terminalAccount.append(el('span', '', '보유 크레딧'), terminalCredits);
   let lastTab: Tab = 'shop';
   const toggle = () => game.openModal(isTab(game.overlay) ? null : lastTab);
   const handle = button('현장 단말기', toggle, 'drawer-handle', 'shop-open');
@@ -143,6 +146,7 @@ export function mountUi(
     document.body.dataset.phase = s.phase;
     document.body.dataset.reducedMotion = String(s.settings.reducedMotion);
     hud.update(s);
+    readout(terminalCredits, s.credits, formatCredits(s.credits) + ' Cr');
     toolbar.update(s);
     popup.update(s);
     const tab = isTab(s.overlay) ? s.overlay : null;
@@ -179,7 +183,7 @@ export function mountUi(
               shopTool = id;
               pane.scrollTop = 0;
               store.refresh();
-            })
+            }, refreshModal)
           : tab === 'market'
             ? makeMarket(game, refreshModal)
             : tab === 'policies' ? makePolicies(game)
@@ -316,7 +320,7 @@ export function mountUi(
         break;
       case 'terminal':
         content = sheet('현장 단말기', '행성철거공사  /  자재과', 'board-terminal');
-        content.append(drawer);
+        content.append(terminalAccount, drawer);
         drawer.hidden = false;
         content.append(button('계약 게시판으로', () => game.openModal(null), 'primary'));
         break;

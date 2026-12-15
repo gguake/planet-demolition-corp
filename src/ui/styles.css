@@ -1365,10 +1365,29 @@ body[data-reduced-motion='true'] *::after {
   margin: 5px 9px;
   box-shadow: none;
 }
+.board-terminal .terminal-account {
+  display: flex;
+  flex-shrink: 0;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #10152c66;
+}
+.board-terminal .terminal-account > span {
+  font-size: 12px;
+  color: var(--muted);
+}
+.board-terminal .terminal-account > .money {
+  white-space: nowrap;
+}
 .board-terminal .drawer {
   position: relative;
   inset: auto;
   width: 100%;
+  flex-shrink: 0;
   pointer-events: auto;
 }
 .board-terminal .drawer-pane {
