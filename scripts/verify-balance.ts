@@ -817,12 +817,18 @@ function buyPolicies(state: SimState) {
   }
 }
 
+// Only post-approval income funds cosmic upgrades, starting with the Lv11 promotion.
+function creditIncome(state: SimState, amount: number) {
+  state.credits += amount;
+  if (state.stage === 4) state.budget += 0.6 * amount;
+}
+
 function settleXp(state: SimState, xp: number) {
   state.xp = Math.min(state.stage === 4 ? Infinity : getLicenseLevelDef(12).xpRequired - 1, state.xp + xp);
   const level = Math.min(state.stage === 4 ? 20 : 10, getLicenseLevelForXp(state.xp));
   while (state.license < level) {
     const bonus = getLicenseLevelDef(++state.license).promotionBonusCredits;
-    state.credits += bonus;
+    creditIncome(state, bonus);
     state.promotionsPaid += bonus;
   }
   state.metrics.maxLicenseLevel = level;
@@ -835,10 +841,22 @@ function claimMedals(state: SimState) {
     reached = ACHIEVEMENTS.filter(a => !state.claimed.includes(a.id) && isAchievementReached(a, state.metrics));
     for (const medal of reached) {
       state.claimed.push(medal.id);
-      state.credits += medal.rewardCredits;
+      creditIncome(state, medal.rewardCredits);
       settleXp(state, medal.rewardXp);
     }
   } while (reached.length);
+}
+
+function finishContract(state: SimState, body: CelestialBodyTemplate, est: BodyEstimate, xp: number, critChance: number) {
+  state.bodies.add(body.id);
+  for (const id of Object.keys(est.byMaterial)) state.materials.add(id);
+  state.metrics.contractsCompleted = (state.metrics.contractsCompleted ?? 0) + 1;
+  state.metrics.bodiesCompleted = state.bodies.size;
+  state.metrics.materialsDiscovered = state.materials.size;
+  state.metrics.voxelsDestroyed = (state.metrics.voxelsDestroyed ?? 0) + Math.round(est.voxelCount);
+  state.metrics.criticalHits = (state.metrics.criticalHits ?? 0) + Math.round(critChance * est.voxelCount * SKILL);
+  settleXp(state, Math.round(xp));
+  claimMedals(state);
 }
 
 function payMaterials(state: SimState, credits: number, resources: Requirements) {
@@ -880,6 +898,7 @@ function approval(state: SimState) {
 // Analytical route, independent of the real-action reachability runs. One hybrid,
 // 60% reinvestment, one cooler when affordable. Count discrete hits per material.
 function cosmicContract(state: SimState, body: CelestialBodyTemplate): ContractResult {
+  claimMedals(state);
   const id = state.starter, power = powerId(id), est = estimateBody(body);
   const policy = getPolicyStats(state.policies), medals = getAchievementBuffs(state.claimed);
   const cooler = developCost('heat_death_executor', [id])!;
@@ -931,20 +950,18 @@ function cosmicContract(state: SimState, body: CelestialBodyTemplate): ContractR
       income += n * getVoxelCredits(m, body.valueScale, mult, recovered) / 10;
       state.resources[m.category] += n * body.resourceScale * recovered * getGlobalStat('resourceYieldMult', state.levels) / 10;
     }
-    state.credits += income;
+    creditIncome(state, income);
     voxelIncome += income;
-    state.budget += .6 * income;
     shop();
   }
   const speedBonus = seconds <= body.targetClearSec;
   const reward = Math.round(body.baseRewardCredits * policy.contractRewardMult * medals.creditMult *
     getGlobalStat('contractRewardMult',state.levels) * (speedBonus ? SPEED_BONUS_MULT : 1));
-  state.credits += reward;
-  state.budget += .6 * reward;
+  creditIncome(state, reward);
   state.earnedRewards += reward;
   state.earnedVoxels += voxelIncome;
   state.timeSec += seconds + BETWEEN_CONTRACT_SEC;
-  settleXp(state, Math.round(body.licenseXp * policy.xpMult * medals.xpMult));
+  finishContract(state, body, est, body.licenseXp * policy.xpMult * medals.xpMult, isCosmicDevice(id) ? 0 : policy.critChance);
   const avgDps = est.totalHp / seconds;
   return { body, est, seconds, coolWaitSec: 0, avgDps, endDps: avgDps, manualTool: id,
     voxelIncome, reward, consumables: 0, speedBonus, licenseAfter: state.license, creditsAfter: state.credits,
@@ -1155,15 +1172,7 @@ function runContract(state: SimState, template: CelestialBodyTemplate): Contract
   state.earnedRewards += reward;
   const before = state.license;
   if (complete()) {
-    state.bodies.add(body.id);
-    for (const id of Object.keys(est.byMaterial)) state.materials.add(id);
-    state.metrics.contractsCompleted = sequence + 1;
-    state.metrics.bodiesCompleted = state.bodies.size;
-    state.metrics.materialsDiscovered = state.materials.size;
-    state.metrics.voxelsDestroyed = (state.metrics.voxelsDestroyed ?? 0) + Math.round(est.voxelCount);
-    state.metrics.criticalHits = (state.metrics.criticalHits ?? 0) + Math.round(policy.critChance * est.voxelCount * SKILL);
-    settleXp(state, Math.round(body.licenseXp * mods.xpMult * policy.xpMult * medals.xpMult));
-    claimMedals(state);
+    finishContract(state, body, est, body.licenseXp * mods.xpMult * policy.xpMult * medals.xpMult, policy.critChance);
   }
   state.timeSec += t + BETWEEN_CONTRACT_SEC;
   if (state.license === 10) {
@@ -1400,11 +1409,15 @@ function runRoute(title: string, route: string[], starter: GateToolId) {
   if (!prev || !curr) throw Error(title + ' gate failed ' + state.stage);
   const hp = (curr.hp / curr.n) / (prev.hp / prev.n);
   const income = (curr.income / curr.n) / (prev.income / prev.n);
-  console.log('ROUTE', starter, 'gate', gate.toFixed(2), 'entry',entry.toFixed(2), 'Lv20', (license20Sec/60).toFixed(2), 'HP', hp.toFixed(1), 'income',income.toFixed(1));
+  const t3 = perTier.get(3)!;
+  console.log('ROUTE', title, 'gate', gate.toFixed(2), 'entry',entry.toFixed(2), 'Lv20', (license20Sec/60).toFixed(2),
+    'HP', hp.toFixed(1), 'income', income.toFixed(1), 'T3', t3.n, mmss(t3.sec));
   if (SKILL === 1) {
-    check(gate >= 13 && gate <= 17, title + ' gate time');
-    check(entry >= 80 && entry <= 90, title + ' T6 entry');
-    check(hp >= 300 && hp <= 1000 && income >= 150 && income <= 400, title + ' T5 → T6 scale');
+    check(t3.n <= 12, title + ' T3 contracts');
+    check(t3.sec <= 22 * 60, title + ' T3 time');
+    check(gate >= 9 && gate <= 13, title + ' gate time');
+    check(entry >= 60 && entry <= 78, title + ' T6 entry');
+    check(hp >= 400 && hp <= 1000 && income >= 200 && income <= 400, title + ' T5 → T6 scale');
     check(license20Sec / 60 >= 145 && license20Sec / 60 <= 175, title + ' Lv20 time');
   }
   return license20Sec;

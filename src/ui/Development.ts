@@ -52,7 +52,8 @@ export function development(game: Game, s: UiState, refresh: () => void, updates
     }
     root.append(targets);
     if (!p) return root;
-    root.append(el('p', '', getTool(p.target).descKo), chip('납부 연구비 ' + priceLabel(p.paidCredits) + ' / 9억 Cr'));
+    const total = PROJECT_PAYMENTS.reduce<number>((a, b) => a + b, 0);
+    root.append(el('p', '', getTool(p.target).descKo), chip('납부 연구비 ' + priceLabel(p.paidCredits) + ' / ' + priceLabel(total) + ' Cr'));
     const branches = gateBranches(p.target);
     for (const branch of branches) {
       const list = branchUpgrades(branch), done = list.filter(u => (s.upgradeLevels[u.id] ?? 0) >= u.maxLevel);

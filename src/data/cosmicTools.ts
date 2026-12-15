@@ -29,7 +29,7 @@ export const COSMIC_TOOLS: readonly ToolDef[] = [
     mechanicsKo: ["버튼을 누르고 있으면 조준면에 평행한 원판 범위의 블록을 연속 절삭한다. 사용료 없음.", "같은 구역(반경 8칸 이내)을 계속 깎으면 천공 가속이 누적되어 타격 속도가 최대 +80%까지 빨라진다.", "특1종 중장비 특례로 얼지 않은 유체와 동결 필수 재질에도 감쇠된 피해와 보상이 적용된다."],
     unlockLicenseLevel: 11, unlockTier: 6, inputMode: 'hold', costKind: 'free', usageCostCredits: 0,
     fluid: { damageMult: .4, yieldMult: .45 },
-    baseStats: { power: 2.5e15, armorPiercePct: .06, unfrozenBonus: 0, brittlePct: .2, aoeRadius: 5.5, sliceThickness: 3, swingsPerSec: 2, spinupMaxPct: .8 },
+    baseStats: { power: 3.5e15, armorPiercePct: .06, unfrozenBonus: 0, brittlePct: .2, aoeRadius: 5.5, sliceThickness: 3, swingsPerSec: 2, spinupMaxPct: .8 },
     upgrades: [
       { id: 'excavator_power', nameKo: "표준 절삭날 규격 확대", descKo: "절삭 위력 ×2.6.", stat: 'power', mode: 'mul', perLevel: 2.6, maxLevel: 40 },
       { id: 'excavator_reach', nameKo: "회전 원판 직경 증설", descKo: "절삭 반경 +0.28칸.", stat: 'aoeRadius', mode: 'add', perLevel: 0.28, maxLevel: 8 },
@@ -48,7 +48,7 @@ export const COSMIC_TOOLS: readonly ToolDef[] = [
     mechanicsKo: ["시선 방향으로 장거리 관통 갱을 뚫고, 관통한 물질을 따라 최대 3개 지점에서 연쇄 폭발한다. 사용료 없음.", "서로 다른 구조 노드를 관통할 때마다 마지막 폭발의 위력이 +35%씩 증폭된다.", "폭발 0.4초 뒤 같은 범위에 잔류 폭압 피해가 한 차례 더 들어간다."],
     unlockLicenseLevel: 11, unlockTier: 6, inputMode: 'click', costKind: 'free', usageCostCredits: 0,
     fluid: { damageMult: .4, yieldMult: .45 },
-    baseStats: { power: 2.5e15, armorPiercePct: .06, unfrozenBonus: 0, brittlePct: .2, aftershockPct: .2, cooldownSec: 2.2, beamRadius: 2, depth: 48, detonations: 3, yieldMult: .8 },
+    baseStats: { power: 3.5e15, armorPiercePct: .06, unfrozenBonus: 0, brittlePct: .2, aftershockPct: .2, cooldownSec: 2.2, beamRadius: 2, depth: 48, detonations: 3, yieldMult: .8 },
     upgrades: [
       { id: 'lance_power', nameKo: "철 노심 임계 질량 증대", descKo: "관통·폭발 위력 ×2.6.", stat: 'power', mode: 'mul', perLevel: 2.6, maxLevel: 40 },
       { id: 'lance_reach', nameKo: "가속 총열 연장", descKo: "관통 반경 +0.12칸, 사거리 +4칸.", stat: 'beamRadius', mode: 'add', perLevel: 0.12, maxLevel: 8 },
@@ -67,7 +67,7 @@ export const COSMIC_TOOLS: readonly ToolDef[] = [
     mechanicsKo: ["버튼을 누르고 있으면 공간이 안쪽으로 구겨지며 충전되고, 손을 떼거나 최대 충전에 도달하면 광역 강타한다. 사용료 없음.", "충전 완료 시점 ±0.18초 이내에 손을 떼면 정박자 강타가 발동해 피해 +40%, 거대존재 기절 +2초가 적용된다.", "부수고 남은 초과 피해는 바깥 2칸 껍질로 관성 전달되며, 0.4초 뒤 잔류 폭압이 뒤따른다."],
     unlockLicenseLevel: 11, unlockTier: 6, inputMode: 'hold', costKind: 'free', usageCostCredits: 0,
     fluid: { damageMult: .4, yieldMult: .45 },
-    baseStats: { power: 2.5e15, armorPiercePct: .06, unfrozenBonus: 0, brittlePct: .2, aftershockPct: .2, chargeSec: 1.6, aoeRadius: 6, perfectBonusPct: .4, carryShell: 2 },
+    baseStats: { power: 3.5e15, armorPiercePct: .06, unfrozenBonus: 0, brittlePct: .2, aftershockPct: .2, chargeSec: 1.6, aoeRadius: 6, perfectBonusPct: .4, carryShell: 2 },
     upgrades: [
       { id: 'hammer_power', nameKo: "국소 중력 상수 인상", descKo: "압착 위력 ×2.6.", stat: 'power', mode: 'mul', perLevel: 2.6, maxLevel: 40 },
       { id: 'hammer_reach', nameKo: "수축 반경 확장 인가", descKo: "타격 반경 +0.3칸.", stat: 'aoeRadius', mode: 'add', perLevel: 0.3, maxLevel: 8 },
@@ -86,7 +86,7 @@ export const COSMIC_TOOLS: readonly ToolDef[] = [
     mechanicsKo: ["첫 1대는 설치와 재배치가 영구 무료이며 파괴되지 않는다. 2대째부터 추가 설치비가 든다.", "본부에서 파견된 드론이 0.5초마다 가까운 표면을 자동 채굴하며, 구역이 비면 다음 노드로 알아서 이동한다.", "블록 400칸을 부술 때마다 임시 드론 1기가 증원된다 (현장당 최대 +10기). 배치 한도에서 클릭하면 지정 구역에 4초간 2배속 집중 지시를 내린다."],
     unlockLicenseLevel: 11, unlockTier: 6, inputMode: 'place', costKind: 'per_unit', usageCostCredits: 900,
     fluid: { damageMult: .4, yieldMult: .45 },
-    baseStats: { power: 2.5e15, armorPiercePct: .06, unfrozenBonus: 0, brittlePct: .2, droneCount: 10, pulseIntervalSec: .5, aoeRadius: 1.75, maxUnits: 1 },
+    baseStats: { power: 3.5e15, armorPiercePct: .06, unfrozenBonus: 0, brittlePct: .2, droneCount: 10, pulseIntervalSec: .5, aoeRadius: 1.75, maxUnits: 1 },
     upgrades: [
       { id: 'union_power', nameKo: "표준 조합 곡괭이 지급", descKo: "드론 위력 ×2.6.", stat: 'power', mode: 'mul', perLevel: 2.6, maxLevel: 40 },
       { id: 'union_reach', nameKo: "작업 반경 확장 협약", descKo: "드론 절삭 반경 +0.15칸.", stat: 'aoeRadius', mode: 'add', perLevel: 0.15, maxLevel: 8 },
@@ -105,7 +105,7 @@ export const COSMIC_TOOLS: readonly ToolDef[] = [
     mechanicsKo: ["첫 1대는 설치와 재배치가 영구 무료이며 파괴되지 않는다. 2대째부터 추가 설치비가 든다.", "1.5초마다 수직갱을 파고들며, 4번째 파동마다 갱 끝에서 반경 6 광역 폭발을 일으킨다.", "같은 갱에서 파동이 누적될수록 유정 압력이 쌓여 폭발 피해가 최대 +100%까지 증가한다. 한도에서 클릭하면 누적 압력을 즉시 기폭하고 재배치한다."],
     unlockLicenseLevel: 11, unlockTier: 6, inputMode: 'place', costKind: 'per_unit', usageCostCredits: 900,
     fluid: { damageMult: .4, yieldMult: .45 },
-    baseStats: { power: 2.5e15, armorPiercePct: .06, unfrozenBonus: 0, brittlePct: .2, aftershockPct: .2, pulseIntervalSec: 1.5, shaftRadius: 3.5, advance: 10, pressureMaxPct: 1, maxUnits: 1 },
+    baseStats: { power: 3.5e15, armorPiercePct: .06, unfrozenBonus: 0, brittlePct: .2, aftershockPct: .2, pulseIntervalSec: 1.5, shaftRadius: 3.5, advance: 10, pressureMaxPct: 1, maxUnits: 1 },
     upgrades: [
       { id: 'rig_power', nameKo: "강착원반 가압 펌프", descKo: "시추·폭발 위력 ×2.6.", stat: 'power', mode: 'mul', perLevel: 2.6, maxLevel: 40 },
       { id: 'rig_reach', nameKo: "광폭 제트 노즐", descKo: "갱 반경 +0.25칸, 전진 거리 +1칸.", stat: 'shaftRadius', mode: 'add', perLevel: 0.25, maxLevel: 8 },
@@ -124,7 +124,7 @@ export const COSMIC_TOOLS: readonly ToolDef[] = [
     mechanicsKo: ["첫 1대는 설치와 재배치가 영구 무료이며 파괴되지 않는다. 2대째부터 추가 설치비가 든다.", "5초마다 반경 9 구면 파동이 퍼지며 범위 내 블록에 피해를 주고 거대존재를 0.8초 기절시킨다.", "두 관리소의 파동이 같은 블록에 1초 이내로 겹치면 두 번째 파동 피해가 +50% 증폭된다. 한도에서 클릭하면 4초간 2배속 집중 지시를 내린다."],
     unlockLicenseLevel: 11, unlockTier: 6, inputMode: 'place', costKind: 'per_unit', usageCostCredits: 900,
     fluid: { damageMult: .4, yieldMult: .45 },
-    baseStats: { power: 2.5e15, armorPiercePct: .06, unfrozenBonus: 0, brittlePct: .2, aftershockPct: .2, pulseIntervalSec: 5, aoeRadius: 9, stunSec: .8, maxUnits: 1 },
+    baseStats: { power: 3.5e15, armorPiercePct: .06, unfrozenBonus: 0, brittlePct: .2, aftershockPct: .2, pulseIntervalSec: 5, aoeRadius: 9, stunSec: .8, maxUnits: 1 },
     upgrades: [
       { id: 'post_power', nameKo: "진공 전위차 증폭기", descKo: "파동 위력 ×2.6.", stat: 'power', mode: 'mul', perLevel: 2.6, maxLevel: 40 },
       { id: 'post_reach', nameKo: "허가 반경 변경 고시", descKo: "파동 반경 +0.35칸.", stat: 'aoeRadius', mode: 'add', perLevel: 0.35, maxLevel: 8 },
@@ -172,7 +172,7 @@ export const COSMIC_TOOLS: readonly ToolDef[] = [
 ];
 
 export const COSMIC_BY_ID = Object.fromEntries(COSMIC_TOOLS.map(t => [t.id,t])) as Record<CosmicToolId,ToolDef>;
-export const PROJECT_PAYMENTS = [45e6, 180e6, 225e6, 450e6] as const;
+export const PROJECT_PAYMENTS = [30e6, 120e6, 150e6, 300e6] as const;
 export type Requirements = Partial<Record<MaterialCategory, number>>;
 const BRANCH_COSTS: Record<Branch, Requirements> = {
   pickaxe: { metal: 4000, civilization: 900 },
@@ -205,7 +205,7 @@ export function transferLevel(id: GateToolId, owned: readonly CosmicToolId[], le
 export const COSMIC_COSTS: Record<string, UpgradeCostCurve> = {};
 for (const t of COSMIC_TOOLS) for (const u of t.upgrades) {
   const kind = u.id.split('_')[1];
-  const [baseCredits, creditGrowth] = kind === 'power' ? [5e9,1.75] : kind === 'reach' ? [10e9,3.2]
+  const [baseCredits, creditGrowth] = kind === 'power' ? [6e9,1.75] : kind === 'reach' ? [10e9,3.2]
     : kind === 'tempo' ? [8e9,2.8] : kind === 'bore' ? [12e9,3] : kind === 'aftershock' ? [9e9,2.8]
     : u.stat === 'maxUnits' ? [20e9,6] : [6e9,2.6];
   const category = kind === 'tempo' ? 'civilization' : kind === 'bore' ? 'plasma' : kind === 'aftershock' ? 'exotic' : 'metal';

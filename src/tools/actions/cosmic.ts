@@ -69,7 +69,7 @@ function strike(ctx: ToolContext, id: GateToolId, strength = 1) {
       if (g.flags[i] & FLAG_EXPOSED) near.push(i);
     });
     if (!near.length) return;
-    const scale = Math.min(id === 'vacuum_collapse_post' ? 24 : 12, (capacity - used) / near.length);
+    const scale = Math.min(id === 'vacuum_collapse_post' ? 25 : 12, (capacity - used) / near.length);
     for (const i of near) hit(i, scale);
   };
   return { stat, hit, pulse, blast, g, src, sweep };

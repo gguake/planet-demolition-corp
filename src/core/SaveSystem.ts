@@ -258,9 +258,27 @@ function parseSavedSite(value: unknown): SavedSite | null {
     entities,
   };
 }
+
+const LICENSE_CURVE = 3;
+const V1_XP = [0, 200, 500, 940, 1600, 2440, 3700, 5100, 7200, 9400, 12700, 15900,
+  20700, 25200, 31950, 38050, 47200, 55200, 67200, 77600];
+// Curves 2 and 3 are identical from Lv11 onward.
+const V2_XP = [0, 200, 500, 940, 1600, 2440, 10200, 14400, 20400, 26900, 36300];
+
+function migrateLicenseXp(xp: number, curve: number) {
+  if (curve >= LICENSE_CURVE) return xp;
+  const old = curve === 2 ? V2_XP : V1_XP;
+  const level = old.filter(start => xp >= start).length;
+  const base = getLicenseLevelDef(level).xpRequired;
+  const progress = xp - old[level - 1];
+  if (level === old.length) return base + progress;
+  const span = getLicenseLevelDef(level + 1).xpRequired - base;
+  return base + Math.floor(progress * span / (old[level] - old[level - 1]));
+}
+
 export class SaveSystem {
   static export(state: GameState) {
-    return JSON.stringify({ ...state, licenseCurve: 2, cosmicScaleRev: 6, version: 1, savedAt: Date.now() });
+    return JSON.stringify({ ...state, licenseCurve: LICENSE_CURVE, cosmicScaleRev: 6, version: 1, savedAt: Date.now() });
   }
   static parse(json: string): GameState | null {
     try {
@@ -275,19 +293,9 @@ export class SaveSystem {
       }
       const state = new GameState();
       state.credits = positive(raw.credits);
-      state.licenseXp = positive(raw.licenseXp);
-      if (raw.licenseCurve !== 2) {
-        // Preserve the old level and fractional progress when upgrading the XP curve.
-        const old = [0, 200, 500, 940, 1600, 2440, 3700, 5100, 7200, 9400, 12700, 15900,
-          20700, 25200, 31950, 38050, 47200, 55200, 67200, 77600];
-        const xp = state.licenseXp;
-        const index = old.filter(start => xp >= start).length - 1;
-        const base = getLicenseLevelDef(index + 1).xpRequired;
-        const fraction = old[index + 1] === undefined ? 0 : (xp - old[index]) / (old[index + 1] - old[index]);
-        state.licenseXp = base + (index === old.length - 1 ? xp - old[index] :
-          Math.floor(fraction * (getLicenseLevelDef(index + 2).xpRequired - base)));
-      }
-      if (!Object.hasOwn(raw, 'claimedAchievements')) state.licenseXp = Math.min(state.licenseXp, getLicenseLevelDef(12).xpRequired);
+      const curve = positive(raw.licenseCurve, 1);
+      state.licenseXp = migrateLicenseXp(positive(raw.licenseXp), curve);
+      if (curve < 2 && !Object.hasOwn(raw, 'claimedAchievements')) state.licenseXp = Math.min(state.licenseXp, getLicenseLevelDef(12).xpRequired);
       if (cosmicRev === 6) {
         state.cosmicVouchers = Math.floor(positive(raw.cosmicVouchers));
         state.seenCosmicEntities = ids(raw.seenCosmicEntities,COSMIC_ENTITY_IDS);

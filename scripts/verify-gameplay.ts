@@ -1387,6 +1387,30 @@ test('pre-expansion v1 offer and active-site saves retain XP and default every n
   equal(parsed.prestigeShares, 0);
 });
 
+test('license curves 1 and 2 retain level and progress on curve 3 without remapping on reload', () => {
+  const raw = JSON.parse(SaveSystem.export(new GameState()));
+  equal(raw.licenseCurve, 3);
+  for (const [licenseCurve, level, licenseXp, expected] of [
+    [1, 6, 3070, 5320],     // Halfway from 2440 to 3700
+    [2, 6, 6320, 5320],     // Halfway from 2440 to 10200
+    [2, 6, 10199, 8199],
+    [2, 7, 10200, 8200],
+    [2, 8, 17400, 15400],
+    [2, 9, 23650, 21650],
+    [2, 10, 31600, 30600],
+    [2, 11, 36300, 36300],
+    [2, 15, 107123, 107123],
+    [2, 20, 325123, 325123],
+  ]) {
+    const cosmicTools = level >= 11 ? ['stellar_excavator'] : [];
+    const parsed = SaveSystem.parse(JSON.stringify({ ...raw, licenseCurve, licenseXp, cosmicTools }));
+    ok(parsed);
+    equal(new Game(parsed).licenseLevel, level);
+    equal(parsed.licenseXp, expected);
+    equal(SaveSystem.parse(SaveSystem.export(parsed))?.licenseXp, expected);
+  }
+});
+
 test('license 20 triggers a distinct multiverse ending after the level 12 ending and survives reload', () => {
   const { game } = fixture();
   game.setLicenseLevel(19);
@@ -3176,11 +3200,11 @@ test('XP escrow, four payments, retargeting, transfer, era checks and resale pro
     for (const b of ['pickaxe','drill'] as const) for (const u of branchUpgrades(b)) game.setUpgradeLevel(u.id,u.maxLevel);
     ok(game.advanceCosmicProject() && game.advanceCosmicProject());
     ok(game.retargetCosmicProject('nova_lance') && !game.advanceCosmicProject());
-    equal(reload(game).state.cosmicProject?.paidCredits,450e6);
+    equal(reload(game).state.cosmicProject?.paidCredits,300e6);
     ok(game.retargetCosmicProject('stellar_excavator') && game.advanceCosmicProject());
     equal(game.licenseLevel,11);
     equal(s.licenseXp,bank ? 44799 : 36300);
-    equal(s.credits, before - 900e6 + getLicenseLevelDef(11).promotionBonusCredits);
+    equal(s.credits, before - 600e6 + getLicenseLevelDef(11).promotionBonusCredits);
     ok(!game.startContract('star_system') && !game.selectTool('pickaxe'));
     ok(reload(game).resaleValue('carbon',100) <= old * 100);
     game.setLicenseLevel(12);
