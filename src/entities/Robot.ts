@@ -180,7 +180,7 @@ export function updateRobot(
   }
 
   if (ready && t >= e.nextSwing) {
-    swing(site, e.target, requireToolStat('slave_robot', 'powerMult', levels), 'slave_robot');
+    swing(site, e.target, 1, 'slave_robot');
     e.nextSwing =
       t +
       requireToolStat('slave_robot', 'swingIntervalSec', levels) /

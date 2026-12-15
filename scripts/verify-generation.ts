@@ -1,4 +1,4 @@
-import { CELESTIAL_BODIES, estimateBody, createExpansionSampler, getVoxelMaxHp } from '../src/data/index.ts';
+import { CELESTIAL_BODIES, estimateBody, createExpansionSampler, getBodyHpScale, getVoxelMaxHp } from '../src/data/index.ts';
 import { generateBody } from '../src/world/BodyGenerator.ts';
 
 const args = (globalThis as { process?: { argv: string[] } }).process?.argv ?? [];
@@ -18,7 +18,7 @@ for (const seed of seeds) {
         const { x, y, z } = grid.worldOf(i), cell = sample(x, y, z), m = grid.materialDef(i);
         if ((!m && cell?.coverage === 1) || (m && !cell?.materials.some(entry => entry.material === m.id)))
           throw new Error(template.id + ': invalid placement at ' + [x, y, z]);
-        if (m) frozenHp += getVoxelMaxHp(m, true, template.hpScale);
+        if (m) frozenHp += getVoxelMaxHp(m, true, getBodyHpScale(template));
       }
       if (Math.abs(frozenHp / estimate.totalHp - 1) > 0.15) throw new Error(template.id + ': frozen HP');
       if (structure.kind === 'cluster') {

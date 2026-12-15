@@ -1,15 +1,22 @@
 import { setTooltip } from './Tooltip.ts';
-import { CELESTIAL_BODY_BY_ID, COSMIC_TIERS, MATERIALS, UI_TEXT, resolvePhase, phaseColorHex, formatTemp, getAlienTrait } from '../data/index.ts';
+import {
+  CELESTIAL_BODY_BY_ID,
+  COSMIC_TIERS,
+  MATERIALS,
+  UI_TEXT,
+  combineModifierEffects,
+  estimateBody,
+  formatHp,
+  formatScientific,
+  formatTemp,
+  getAlienTrait,
+  phaseColorHex,
+  resolvePhase,
+} from '../data/index.ts';
 import type { MaterialId, MaterialState } from '../data/index.ts';
 import type { UiState } from './UiStore.ts';
 import { el, hook, metric, put } from './dom.ts';
 import { moleculeThumb } from './media.ts';
-
-function scientific(value: number) {
-  const [mantissa, exponent] = value.toExponential(2).split('e');
-  const power = String(Number(exponent)).replace(/[-0-9]/g, ch => ch === '-' ? '⁻' : '⁰¹²³⁴⁵⁶⁷⁸⁹'[Number(ch)]);
-  return mantissa + ' ×10' + power;
-}
 
 export function makeTelemetry(s: UiState) {
   const root = hook(el('section', 'drawer-body'), 'telemetry'),
@@ -19,8 +26,12 @@ export function makeTelemetry(s: UiState) {
     return { root, update: () => {} };
   }
   const t = CELESTIAL_BODY_BY_ID[site.templateId],
-    tier = COSMIC_TIERS[t.tier - 1];
+    tier = COSMIC_TIERS[t.tier - 1],
+    est = estimateBody(t),
+    estTotalHp = est.totalHp * combineModifierEffects(site.modifiers).hpMult;
   const temperature = metric('현장 온도', formatTemp(site.tempK));
+  const totalHpRow = metric('예상 총 내구도 (동결 기준)', formatHp(estTotalHp));
+  if (estTotalHp >= 1e12) setTooltip(totalHpRow, '과학 표기: ' + formatScientific(estTotalHp), '천체 예상 총 내구도');
   const mass = metric('잔존 질량 추정', ''),
     density = metric(t.tier >= 5 ? '평균 밀도 (성간 포함)' : '평균 밀도', ''),
     report = el('p', '');
@@ -30,7 +41,8 @@ export function makeTelemetry(s: UiState) {
     el('h3', '', t.nameKo),
     metric('분광 분류', t.spectralCode),
     metric('모형 축척', tier.voxelScaleKo),
-    metric('천체 반경', scientific(t.realRadiusKm) + ' km'),
+    metric('천체 반경', formatScientific(t.realRadiusKm) + ' km'),
+    totalHpRow,
     mass,
     density,
     temperature,
@@ -108,10 +120,10 @@ export function makeTelemetry(s: UiState) {
           put(line.lastElementChild as HTMLElement, display.toFixed(1) + '%');
         }
         const massKg = t.realMassKg * densitySum / Math.max(Number.MIN_VALUE, initialDensitySum);
-        put(mass.lastElementChild as HTMLElement, scientific(massKg) + ' kg');
+        put(mass.lastElementChild as HTMLElement, formatScientific(massKg) + ' kg');
         put(
           density.lastElementChild as HTMLElement,
-          scientific((massKg / (((4 * Math.PI) / 3) * (t.realRadiusKm * 1e5) ** 3)) * 1000) + ' g/cm³',
+          formatScientific((massKg / (((4 * Math.PI) / 3) * (t.realRadiusKm * 1e5) ** 3)) * 1000) + ' g/cm³',
         );
       }
       for (const { m, line } of ladder) {

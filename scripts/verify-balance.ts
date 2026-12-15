@@ -34,6 +34,8 @@ import {
   CONTRACT_MODIFIERS,
   CONTRACT_MODIFIER_BY_ID,
   CORPORATE_POLICIES,
+  COSMIC_OUTPUT_SPEC_ID,
+  COSMIC_SPEC_STEPS,
   COSMIC_TIERS,
   GLOBAL_UPGRADES,
   LICENSE_LEVELS,
@@ -45,13 +47,17 @@ import {
   START_CREDITS,
   TOOLS,
   TOOL_BY_ID,
+  UNDER_SPEC_PIERCE_MULT,
   UPGRADE_BY_ID,
   UPGRADE_COSTS,
   createExpansionSampler,
   estimateBody,
   estimateCoolTimeSec,
   formatCredits,
+  formatHp,
   generateTargetName,
+  getBodyHpScale,
+  getEffectiveDamageMult,
   getGasOverheadDamageMult, getLocalAuraTemp, getGlobalStat,
   getLicenseLevelDef,
   getLicenseLevelForXp,
@@ -62,6 +68,8 @@ import {
   getToolStat,
   getToolUsageCost,
   getUpgradeCost,
+  getUpgradeRequiredLicense,
+  isUnderSpecForTier,
   stepTemperature,
 } from '../src/data/index.ts';
 import { generateBody } from '../src/world/BodyGenerator.ts';
@@ -134,7 +142,7 @@ function validateExpansionGeometry(): void {
           if (ticket >= 0) continue;
           const m = MATERIAL_BY_ID[entry.material];
           count++;
-          hp += (m.frozenDurability ?? m.durability) * body.hpScale;
+          hp += (m.frozenDurability ?? m.durability) * getBodyHpScale(body);
           break;
         }
       }
@@ -455,7 +463,8 @@ const ZERO: DpsPart = { dps: 0, costPerSec: 0, yieldMult: 1 };
 
 function computeDps(levels: Levels, license: number, body: CelestialBodyTemplate, est: BodyEstimate, damageMult: number, policy: ReturnType<typeof getPolicyStats>): DpsBreakdown {
   const V = est.avgVoxelHp;
-  const gm = getLicenseLevelDef(license).globalDamageMult * damageMult;
+  const gm = getEffectiveDamageMult(license, levels, body.tier) * damageMult;
+  const pierceMult = isUnderSpecForTier(levels, body.tier) ? UNDER_SPEC_PIERCE_MULT : 1;
   const site = body.siteCostMult;
   const aoeCap = est.voxelCount * 0.12;
   // Aimed attacks hit one known voxel. Nearby positions on fragmented sites can be empty.
@@ -479,7 +488,7 @@ function computeDps(levels: Levels, license: number, body: CelestialBodyTemplate
   // 드릴
   if (unlocked('drill')) {
     const n = Math.min(aoeCap, crossSection(st('drill', 'aoeRadius', levels)) * st('drill', 'depth', levels));
-    const dps = (n * Math.min(st('drill', 'power', levels) * gm + V * st('drill', 'armorPiercePct', levels), V) * AIM.drill) / st('drill', 'cooldownSec', levels);
+    const dps = (n * Math.min(st('drill', 'power', levels) * gm + V * st('drill', 'armorPiercePct', levels) * pierceMult, V) * AIM.drill) / st('drill', 'cooldownSec', levels);
     drill = { dps, costPerSec: 0, yieldMult: 1 };
     if (dps > manual.dps) {
       manual = drill;
@@ -493,7 +502,7 @@ function computeDps(levels: Levels, license: number, body: CelestialBodyTemplate
     const ticks = st('orbital_laser', 'ticksPerSec', levels);
     const n = Math.min(aoeCap, st('orbital_laser', 'pierceDepth', levels) * crossSection(st('orbital_laser', 'beamRadius', levels)));
     laser = {
-      dps: ticks * occupied(n) * Math.min(st('orbital_laser', 'power', levels) * gm + st('orbital_laser', 'armorPiercePct', levels) * V, V) * AIM.laser,
+      dps: ticks * occupied(n) * Math.min(st('orbital_laser', 'power', levels) * gm + st('orbital_laser', 'armorPiercePct', levels) * pierceMult * V, V) * AIM.laser,
       costPerSec: ticks * getToolUsageCost('orbital_laser', levels, site),
       yieldMult: 1,
     };
@@ -508,7 +517,7 @@ function computeDps(levels: Levels, license: number, body: CelestialBodyTemplate
     const maxArmed = st('bomb', 'maxArmed', levels);
     const chain = 1 + (st('bomb', 'chainBonusPct', levels) + policy.chainBonusAdd) * Math.min(maxArmed - 1, 4) * 0.5;
     const cd = Math.max(st('bomb', 'cooldownSec', levels), (st('bomb', 'fuseSec', levels) + 1.8) / maxArmed + 0.3);
-    const bombHit = (st('bomb', 'power', levels) * gm + V * (getToolStat('bomb', 'armorPiercePct', levels) ?? 0)) * falloff * chain;
+    const bombHit = (st('bomb', 'power', levels) * gm + V * (getToolStat('bomb', 'armorPiercePct', levels) ?? 0) * pierceMult) * falloff * chain;
     bomb = {
       dps: (n * Math.min(bombHit, V)) / cd,
       costPerSec: getToolUsageCost('bomb', levels, site) / cd,
@@ -550,7 +559,7 @@ function computeDps(levels: Levels, license: number, body: CelestialBodyTemplate
   if (unlocked('singularity_crusher')) {
     const r = st('singularity_crusher', 'aoeRadius', levels);
     const n = occupied(Math.min(aoeCap, (4 / 3) * Math.PI * r ** 3)) * AIM.crusher;
-    const dmg = Math.min(st('singularity_crusher', 'power', levels) * gm + st('singularity_crusher', 'armorPiercePct', levels) * V, V);
+    const dmg = Math.min(st('singularity_crusher', 'power', levels) * gm + st('singularity_crusher', 'armorPiercePct', levels) * pierceMult * V, V);
     const cd = st('singularity_crusher', 'cooldownSec', levels);
     crusher = { dps: (n * dmg) / cd, costPerSec: getToolUsageCost('singularity_crusher', levels, site) / cd, yieldMult: 1 };
   }
@@ -560,7 +569,7 @@ function computeDps(levels: Levels, license: number, body: CelestialBodyTemplate
   if (unlocked('hyperspace_bypass')) {
     const w = st('hyperspace_bypass', 'corridorHalfWidth', levels);
     const n = Math.min(est.voxelCount * 0.25, (2 * w + 1) * (2 * w + 1) * body.gridSize * 0.4);
-    const dmg = Math.min(st('hyperspace_bypass', 'power', levels) * gm + st('hyperspace_bypass', 'armorPiercePct', levels) * V, V);
+    const dmg = Math.min(st('hyperspace_bypass', 'power', levels) * gm + st('hyperspace_bypass', 'armorPiercePct', levels) * pierceMult * V, V);
     const cd = st('hyperspace_bypass', 'cooldownSec', levels);
     bypass = {
       dps: (occupied(n) * dmg * SKILL) / cd,
@@ -572,7 +581,7 @@ function computeDps(levels: Levels, license: number, body: CelestialBodyTemplate
   const pulse = (id: 'seismic_thumper' | 'nanite_swarm'): DpsPart => {
     if (!unlocked(id)) return ZERO;
     const n = Math.min(aoeCap, (2 / 3) * Math.PI * st(id, 'aoeRadius', levels) ** 3);
-    const perUnit = occupied(n) * Math.min(V, gm * st(id, 'power', levels) + V * (getToolStat(id, 'armorPiercePct', levels) ?? 0)) / st(id, 'pulseIntervalSec', levels);
+    const perUnit = occupied(n) * Math.min(V, gm * st(id, 'power', levels) + V * (getToolStat(id, 'armorPiercePct', levels) ?? 0) * pierceMult) / st(id, 'pulseIntervalSec', levels);
     return { dps: perUnit * st(id, 'maxUnits', levels) * 0.72, costPerSec: 0, yieldMult: 1 };
   };
 
@@ -581,7 +590,7 @@ function computeDps(levels: Levels, license: number, body: CelestialBodyTemplate
     const id = 'dimensional_slicer';
     const cd = st(id, 'cooldownSec', levels);
     const area = Math.min(aoeCap, est.voxelCount / body.gridSize * st(id, 'sliceThickness', levels));
-    const damage = Math.min(V, gm * st(id, 'power', levels) + V * st(id, 'armorPiercePct', levels));
+    const damage = Math.min(V, gm * st(id, 'power', levels) + V * st(id, 'armorPiercePct', levels) * pierceMult);
     slicer = { dps: area * damage * AIM.drill / cd, costPerSec: getToolUsageCost(id, levels, site) / cd,
       yieldMult: st(id, 'yieldMult', levels) };
   }
@@ -590,7 +599,7 @@ function computeDps(levels: Levels, license: number, body: CelestialBodyTemplate
   if (unlocked('reality_shredder')) {
     const id = 'reality_shredder', ticks = st(id, 'ticksPerSec', levels);
     const n = Math.min(aoeCap, (2 / 3) * Math.PI * st(id, 'aoeRadius', levels) ** 3);
-    const damage = Math.min(V, gm * st(id, 'power', levels) + V * st(id, 'armorPiercePct', levels));
+    const damage = Math.min(V, gm * st(id, 'power', levels) + V * st(id, 'armorPiercePct', levels) * pierceMult);
     shredder = { dps: ticks * occupied(n) * damage * AIM.laser, costPerSec: ticks * getToolUsageCost(id, levels, site),
       yieldMult: st(id, 'yieldMult', levels) };
   }
@@ -692,6 +701,16 @@ function shop(
     const budget = state.credits - reserve;
     if (budget <= 0) return;
 
+    const specLv = state.levels[COSMIC_OUTPUT_SPEC_ID] ?? 0;
+    if (specLv < COSMIC_SPEC_STEPS.length && getUpgradeRequiredLicense(COSMIC_OUTPUT_SPEC_ID, specLv) <= state.license) {
+      const specCost = totalCost(state, COSMIC_OUTPUT_SPEC_ID);
+      if (specCost !== null && specCost <= state.credits) {
+        buy(state, COSMIC_OUTPUT_SPEC_ID);
+        continue;
+      }
+      if (isUnderSpecForTier(state.levels, body.tier)) return;
+    }
+
     const needHelium = state.license >= 6 && est.lowestFreezePointK !== null && est.lowestFreezePointK < 8;
     if (needHelium && !state.levels.cryo_helium && (totalCost(state, 'cryo_helium') ?? Infinity) <= budget) {
       buy(state, 'cryo_helium');
@@ -710,9 +729,10 @@ function shop(
     let bestScore = 0;
 
     for (const u of ALL_UPGRADES) {
-      if (u.unlockLicenseLevel > state.license) continue;
       const lv = state.levels[u.id] ?? 0;
       if (lv >= u.maxLevel) continue;
+      if (getUpgradeRequiredLicense(u.id, lv) > state.license) continue;
+      if (u.id === COSMIC_OUTPUT_SPEC_ID) continue;
       const price = totalCost(state, u.id);
       if (price === null || price > budget) continue;
 
@@ -843,13 +863,14 @@ function runContract(state: SimState, template: CelestialBodyTemplate): Contract
   // 냉각 단계: 어는점이 초기 온도보다 낮은 유체들의 체력 묶음
   const gasShells: { gasPointK: number; count: number }[] = [];
   const stages: { fp: number; hp: number; requiresFreeze: boolean }[] = [];
+  const effectiveHpScale = getBodyHpScale(body);
   for (const [id, count] of Object.entries(est.byMaterial) as [MaterialId, number][]) {
     const m = MATERIAL_BY_ID[id];
     const gasPointK = m.boilingPointK ?? m.freezingPointK;
     if (!m.requiresFreeze && gasPointK !== null && (m.boilingPointK != null || m.state === 'gas'))
       gasShells.push({ gasPointK, count });
     if (m.freezingPointK !== null && m.freezingPointK < body.initialTempK) {
-      const hp = count * (m.frozenDurability ?? m.durability) * body.hpScale;
+      const hp = count * (m.frozenDurability ?? m.durability) * effectiveHpScale;
       const s = stages.find((x) => x.fp === m.freezingPointK && x.requiresFreeze === !!m.requiresFreeze);
       if (s) s.hp += hp;
       else stages.push({ fp: m.freezingPointK, hp, requiresFreeze: !!m.requiresFreeze });
@@ -865,7 +886,7 @@ function runContract(state: SimState, template: CelestialBodyTemplate): Contract
   let temp = body.initialTempK;
   let mined = 0;
   let horizonHp = isGalaxy
-    ? (est.byMaterial.event_horizon ?? 0) * (MATERIAL_BY_ID.event_horizon.frozenDurability ?? 0) * body.hpScale
+    ? (est.byMaterial.event_horizon ?? 0) * (MATERIAL_BY_ID.event_horizon.frozenDurability ?? 0) * effectiveHpScale
     : 0;
   const horizonFp = MATERIAL_BY_ID.event_horizon.freezingPointK ?? 0;
   const complete = () => mined >= goalHp && horizonHp <= 0;
@@ -1028,10 +1049,10 @@ function runContract(state: SimState, template: CelestialBodyTemplate): Contract
   const avgDps = activeSec > 0 ? dpsIntegral / activeSec : 0;
   const fb = computeDps(state.levels, before, body, est, damageMult, policy);
   const breakdown =
-    `곡괭이 ${num(fb.pick.dps)} · 드릴 ${num(fb.drill.dps)} · 레이저 ${num(fb.laser.dps)}` +
-    ` · 폭탄 ${num(fb.bomb.dps)} · 냉동탄 ${num(fb.cryoBomb.dps)} · 로봇 ${num(fb.robots.dps)}` +
-    ` · 파쇄기 ${num(fb.crusher.dps)} · 우회도로 ${num(fb.bypass.dps)} · 진동기 ${num(fb.seismic.dps)} · 나노봇 ${num(fb.nanites.dps)}` +
-    ` · 절단기 ${num(fb.slicer.dps)} · 현실분쇄기 ${num(fb.shredder.dps)} · 역전기 ${units.entropy_inverter}대`;
+    `곡괭이 ${hpNum(fb.pick.dps)} · 드릴 ${hpNum(fb.drill.dps)} · 레이저 ${hpNum(fb.laser.dps)}` +
+    ` · 폭탄 ${hpNum(fb.bomb.dps)} · 냉동탄 ${hpNum(fb.cryoBomb.dps)} · 로봇 ${hpNum(fb.robots.dps)}` +
+    ` · 파쇄기 ${hpNum(fb.crusher.dps)} · 우회도로 ${hpNum(fb.bypass.dps)} · 진동기 ${hpNum(fb.seismic.dps)} · 나노봇 ${hpNum(fb.nanites.dps)}` +
+    ` · 절단기 ${hpNum(fb.slicer.dps)} · 현실분쇄기 ${hpNum(fb.shredder.dps)} · 역전기 ${units.entropy_inverter}대`;
   return {
     body,
     est,
@@ -1142,6 +1163,9 @@ function pad(s: string, w: number): string {
 function num(n: number): string {
   return formatCredits(n);
 }
+function hpNum(n: number): string {
+  return formatHp(n);
+}
 function mmss(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = sec % 60;
@@ -1157,8 +1181,8 @@ function printBodyTable(): void {
   for (const b of CELESTIAL_BODIES) {
     const e = estimateBody(b);
     console.log(
-      pad(`T${b.tier} ${b.nameKo}`, 34) + pad(String(b.gridSize), 6) + pad(String(e.voxelCount), 8) + pad(num(e.totalHp), 12) +
-        pad(num(e.avgVoxelHp), 10) + pad(num(e.maxVoxelHp), 10) + pad(num(e.totalVoxelCredits), 12) +
+      pad(`T${b.tier} ${b.nameKo}`, 34) + pad(String(b.gridSize), 6) + pad(String(e.voxelCount), 8) + pad(hpNum(e.totalHp), 12) +
+        pad(hpNum(e.avgVoxelHp), 10) + pad(hpNum(e.maxVoxelHp), 10) + pad(num(e.totalVoxelCredits), 12) +
         pad(num(b.baseRewardCredits), 12) + (e.freezeStagesK.length ? `${b.initialTempK} → ${e.freezeStagesK.join(' → ')}` : '-'),
     );
   }
@@ -1190,7 +1214,7 @@ function runRoute(title: string, route: string[]): { totalSec: number; softlock:
     const income = r.voxelIncome + r.reward - r.consumables;
     console.log(
       pad(String(i + 1), 4) + pad(`T${body.tier} ${body.nameKo}`, 34) + pad(mmss(r.seconds), 7) + pad(mmss(body.targetClearSec), 6) +
-        pad(`${Math.round(r.coolWaitSec)}s`, 9) + pad(num(r.avgDps), 10) + pad(num(r.endDps), 10) + pad(r.manualTool, 18) +
+        pad(`${Math.round(r.coolWaitSec)}s`, 9) + pad(hpNum(r.avgDps), 10) + pad(hpNum(r.endDps), 10) + pad(r.manualTool, 18) +
         pad(num(r.voxelIncome), 11) + pad(num(r.reward) + (r.speedBonus ? '*' : ''), 11) + pad(num(r.consumables), 11) +
         pad(num((income / r.seconds) * 60), 11) + pad(String(r.licenseAfter), 5) + mmss(state.timeSec) +
         (r.bruteForced ? '  (!) 미동결 강행' : '') +
@@ -1212,8 +1236,8 @@ function runRoute(title: string, route: string[]): { totalSec: number; softlock:
     const a = perTier.get(t.tier);
     if (!a) continue;
     console.log(
-      '  ' + pad(`T${t.tier} ${t.nameKo}`, 25) + pad(String(a.n), 6) + pad(mmss(a.sec), 9) + pad(num(a.hp / a.n), 13) +
-        pad(num(a.dps / a.n), 11) + pad(num(a.income), 12) + num((a.income / a.sec) * 60),
+      '  ' + pad(`T${t.tier} ${t.nameKo}`, 25) + pad(String(a.n), 6) + pad(mmss(a.sec), 9) + pad(hpNum(a.hp / a.n), 13) +
+        pad(hpNum(a.dps / a.n), 11) + pad(num(a.income), 12) + num((a.income / a.sec) * 60),
     );
   }
   const bought = Object.entries(state.levels).filter(([, v]) => v > 0);

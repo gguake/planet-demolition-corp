@@ -21,8 +21,10 @@
  * 최근 실행 결과와 확장 규약은 docs/EXPANSION_SPEC.md 에 있다.
  */
 
+import { COSMIC_TIERS, getTierCosmicScale } from './celestialBodies.ts';
 import type { CosmicTier } from './celestialBodies.ts';
 import type { MaterialCategory } from './materials.ts';
+import { formatHp } from './balance.ts';
 import { TOOLS, TOOL_BY_ID } from './tools.ts';
 import type { ToolId, ToolStatKey, ToolUpgradeDef } from './tools.ts';
 
@@ -41,6 +43,8 @@ export interface ResourceCostCurve {
 export interface UpgradeCostCurve {
   baseCredits: number;
   creditGrowth: number;
+  /** 단계별 고정 크레딧 가격표 (지정 시 baseCredits/creditGrowth 대신 사용) */
+  creditsByLevel?: readonly number[];
   resource?: ResourceCostCurve;
 }
 
@@ -94,48 +98,48 @@ export const UPGRADE_COSTS: Readonly<Record<string, UpgradeCostCurve>> = {
 
   // ── 드릴 ──
   drill_power: {
-    baseCredits: 95,
-    creditGrowth: 1.64,
-    resource: { category: 'silicate', fromLevel: 3, base: 14, growth: 1.1 },
+    baseCredits: 145,
+    creditGrowth: 1.7,
+    resource: { category: 'silicate', fromLevel: 3, base: 15, growth: 1.1 },
   },
   drill_radius: {
-    baseCredits: 580,
-    creditGrowth: 4.2,
-    resource: { category: 'carbon', fromLevel: 1, base: 26, growth: 1.68 },
+    baseCredits: 750,
+    creditGrowth: 4.65,
+    resource: { category: 'carbon', fromLevel: 1, base: 30, growth: 1.75 },
   },
   drill_depth: {
-    baseCredits: 300,
-    creditGrowth: 2.8,
-    resource: { category: 'metal', fromLevel: 1, base: 18, growth: 1.4 },
+    baseCredits: 380,
+    creditGrowth: 3,
+    resource: { category: 'metal', fromLevel: 1, base: 20, growth: 1.42 },
   },
   drill_cooldown: {
-    baseCredits: 260,
-    creditGrowth: 2.68,
-    resource: { category: 'ice', fromLevel: 2, base: 18, growth: 1.38 },
+    baseCredits: 320,
+    creditGrowth: 2.85,
+    resource: { category: 'ice', fromLevel: 2, base: 20, growth: 1.4 },
   },
 
   // ── 산업용 폭탄 ──
   bomb_power: {
-    baseCredits: 42,
-    creditGrowth: 1.63,
+    baseCredits: 49,
+    creditGrowth: 1.71,
     resource: { category: 'volatile', fromLevel: 8, base: 8, growth: 1.1 },
   },
   bomb_radius: {
-    baseCredits: 170,
-    creditGrowth: 3.35,
-    resource: { category: 'carbon', fromLevel: 2, base: 22, growth: 1.4 },
+    baseCredits: 190,
+    creditGrowth: 3.65,
+    resource: { category: 'carbon', fromLevel: 2, base: 25, growth: 1.42 },
   },
   bomb_max_armed: {
-    baseCredits: 250,
-    creditGrowth: 3.95,
-    resource: { category: 'metal', fromLevel: 1, base: 26, growth: 1.42 },
+    baseCredits: 300,
+    creditGrowth: 4.3,
+    resource: { category: 'metal', fromLevel: 1, base: 30, growth: 1.45 },
   },
   bomb_chain: {
-    baseCredits: 195,
-    creditGrowth: 2.78,
-    resource: { category: 'volatile', fromLevel: 2, base: 18, growth: 1.38 },
+    baseCredits: 240,
+    creditGrowth: 3,
+    resource: { category: 'volatile', fromLevel: 2, base: 20, growth: 1.4 },
   },
-  bomb_discount: { baseCredits: 70, creditGrowth: 2.8 },
+  bomb_discount: { baseCredits: 75, creditGrowth: 2.85 },
 
   // ── 노예 로봇 ──
   robot_swing: {
@@ -294,6 +298,35 @@ export interface GlobalUpgradeEffect {
   perLevel: number;
 }
 
+export const COSMIC_OUTPUT_SPEC_ID = 'cosmic_output_spec';
+
+/** 출력 규격이 현장 우주 등급에 미달할 때 장갑 관통률(최대 체력 비례 피해)에 곱해지는 감쇠 배율 */
+export const UNDER_SPEC_PIERCE_MULT = 0.1;
+
+export interface CosmicSpecStep {
+  level: number;
+  tier: CosmicTier;
+  unlockLicenseLevel: number;
+  nameKo: string;
+  scale: number;
+  costCredits: number;
+}
+
+/**
+ * 출력 규격 개조 8단계 (T1 소행성 = 1 기준, T5 항성계는 T4 항성과 규격 공유).
+ * 면허 승급만으로 출력이 자동 도약하지 않고, 플레이어가 자재과에서 직접 개조해 우주 규모 벽을 돌파한다.
+ */
+export const COSMIC_SPEC_STEPS: readonly CosmicSpecStep[] = [
+  { level: 1, tier: 2, unlockLicenseLevel: 3, nameKo: '행성급 출력 규격', scale: 1e11, costCredits: 300 },
+  { level: 2, tier: 3, unlockLicenseLevel: 5, nameKo: '거대 행성급 출력 규격', scale: 1e12, costCredits: 6_000 },
+  { level: 3, tier: 4, unlockLicenseLevel: 7, nameKo: '항성급 출력 규격', scale: 1e14, costCredits: 75_000 },
+  { level: 4, tier: 6, unlockLicenseLevel: 11, nameKo: '은하급 출력 규격', scale: 1e24, costCredits: 6_000_000 },
+  { level: 5, tier: 7, unlockLicenseLevel: 13, nameKo: '은하단급 출력 규격', scale: 1e26, costCredits: 15_000_000 },
+  { level: 6, tier: 8, unlockLicenseLevel: 15, nameKo: '거대 구조급 출력 규격', scale: 1e27, costCredits: 45_000_000 },
+  { level: 7, tier: 9, unlockLicenseLevel: 17, nameKo: '이상체급 출력 규격', scale: 1e28, costCredits: 75_000_000 },
+  { level: 8, tier: 10, unlockLicenseLevel: 19, nameKo: '다중우주급 출력 규격', scale: 1e31, costCredits: 105_000_000 },
+] as const;
+
 export interface GlobalUpgradeDef {
   id: string;
   glyph: string;
@@ -303,11 +336,31 @@ export interface GlobalUpgradeDef {
   flavorKo: string;
   maxLevel: number;
   unlockLicenseLevel: number;
+  /** 단계별 필요 면허 등급 (0-indexed: currentLevel → currentLevel + 1) */
+  licenseByLevel?: readonly number[];
   effects: GlobalUpgradeEffect[];
   cost: UpgradeCostCurve;
 }
 
 export const GLOBAL_UPGRADES: readonly GlobalUpgradeDef[] = [
+  {
+    id: COSMIC_OUTPUT_SPEC_ID,
+    glyph: '⚡',
+    nameKo: '출력 규격 개조',
+    nameEn: 'Cosmic Output Spec',
+    descKo: '전 장비의 우주 규모 출력 규격을 상위 등급으로 끌어올린다. 로봇과 파견 외계인에게도 적용된다.',
+    flavorKo:
+      '곡괭이는 그대로다. 바뀐 것은 곡괭이가 상대해도 된다고 본사가 허가한 대상의 크기다.',
+    maxLevel: COSMIC_SPEC_STEPS.length,
+    unlockLicenseLevel: COSMIC_SPEC_STEPS[0].unlockLicenseLevel,
+    licenseByLevel: COSMIC_SPEC_STEPS.map((s) => s.unlockLicenseLevel),
+    effects: [],
+    cost: {
+      baseCredits: COSMIC_SPEC_STEPS[0].costCredits,
+      creditGrowth: 1,
+      creditsByLevel: COSMIC_SPEC_STEPS.map((s) => s.costCredits),
+    },
+  },
   {
     id: 'cargo_magnet',
     glyph: '🧲',
@@ -560,6 +613,57 @@ export function getLicenseLevelDef(level: number): LicenseLevelDef {
   return LICENSE_LEVELS[clamped - 1] as LicenseLevelDef;
 }
 
+/** 현재 면허 등급으로 해금된 최고 우주 등급의 장비 출력 규격 배율 (상한/참조용) */
+export function getLicenseCosmicScale(licenseLevel: number): number {
+  let scale = 1;
+  for (const tier of COSMIC_TIERS) {
+    if (tier.unlockLicenseLevel <= licenseLevel) scale = tier.cosmicScale;
+  }
+  return scale;
+}
+
+/** 주어진 면허 등급으로 구매할 수 있는 최대 출력 규격 개조 단계 (0..8) */
+export function getCosmicSpecLevelForLicense(licenseLevel: number): number {
+  let lv = 0;
+  for (const step of COSMIC_SPEC_STEPS) {
+    if (step.unlockLicenseLevel <= licenseLevel) lv = step.level;
+  }
+  return lv;
+}
+
+/** 플레이어가 실제로 구매 완료한 출력 규격 배율 (미구매 시 1) */
+export function getOwnedCosmicScale(levels: UpgradeLevels): number {
+  const lv = Math.max(0, Math.min(COSMIC_SPEC_STEPS.length, Math.floor(levels[COSMIC_OUTPUT_SPEC_ID] ?? 0)));
+  return lv === 0 ? 1 : (COSMIC_SPEC_STEPS[lv - 1] as CosmicSpecStep).scale;
+}
+
+/** 현장 우주 등급에서 실제 적용되는 출력 규격 배율 (하위 등급 과잉 철거 방지 조례로 현장 등급 규격이 상한) */
+export function getSiteCosmicScale(levels: UpgradeLevels, siteTier: CosmicTier): number {
+  return Math.min(getOwnedCosmicScale(levels), getTierCosmicScale(siteTier));
+}
+
+/** 해당 우주 등급 천체에 대해 플레이어의 출력 규격 개조가 미달인지 여부 */
+export function isUnderSpecForTier(levels: UpgradeLevels, siteTier: CosmicTier): boolean {
+  return getOwnedCosmicScale(levels) < getTierCosmicScale(siteTier);
+}
+
+/** 해당 우주 등급 천체를 정상 철거하기 위해 필요한 출력 규격 단계 (T1은 null) */
+export function getRequiredCosmicSpecForTier(siteTier: CosmicTier): CosmicSpecStep | null {
+  const needed = getTierCosmicScale(siteTier);
+  if (needed <= 1) return null;
+  return COSMIC_SPEC_STEPS.find((s) => s.scale >= needed) ?? null;
+}
+
+/** 면허 승급 특전(globalDamageMult) × 현장에 적용되는 구매 출력 규격 배율 */
+export function getEffectiveDamageMult(licenseLevel: number, levels: UpgradeLevels, siteTier: CosmicTier): number {
+  return getLicenseLevelDef(licenseLevel).globalDamageMult * getSiteCosmicScale(levels, siteTier);
+}
+
+/** @deprecated 자동 면허 배율 대신 getEffectiveDamageMult 사용. 참조용으로 유지. */
+export function getLicenseEffectiveDamageMult(licenseLevel: number): number {
+  return getLicenseLevelDef(licenseLevel).globalDamageMult * getLicenseCosmicScale(licenseLevel);
+}
+
 /** 누적 경험치 → 면허 등급 */
 export function getLicenseLevelForXp(xp: number): number {
   let level = 1;
@@ -593,6 +697,7 @@ export interface UpgradeEntry {
   descKo: string;
   maxLevel: number;
   unlockLicenseLevel: number;
+  licenseByLevel?: readonly number[];
   cost: UpgradeCostCurve;
 }
 
@@ -621,6 +726,7 @@ function buildUpgradeEntries(): UpgradeEntry[] {
       descKo: g.descKo,
       maxLevel: g.maxLevel,
       unlockLicenseLevel: g.unlockLicenseLevel,
+      licenseByLevel: g.licenseByLevel,
       cost: g.cost,
     });
   }
@@ -654,13 +760,25 @@ export interface UpgradeCost {
   resource: { category: MaterialCategory; amount: number } | null;
 }
 
+/** 현재 레벨에서 다음 단계를 구매하는 데 필요한 면허 등급 */
+export function getUpgradeRequiredLicense(id: string, currentLevel: number): number {
+  const entry = UPGRADE_BY_ID[id];
+  if (!entry) throw new Error(`[upgrades] 알 수 없는 업그레이드: ${id}`);
+  if (entry.licenseByLevel && currentLevel < entry.licenseByLevel.length) {
+    return entry.licenseByLevel[currentLevel] as number;
+  }
+  return entry.unlockLicenseLevel;
+}
+
 /** 현재 레벨에서 다음 레벨로 올리는 가격. 이미 최고 레벨이면 null */
 export function getUpgradeCost(id: string, currentLevel: number): UpgradeCost | null {
   const entry = UPGRADE_BY_ID[id];
   if (!entry) throw new Error(`[upgrades] 알 수 없는 업그레이드: ${id}`);
   if (currentLevel >= entry.maxLevel) return null;
   const c = entry.cost;
-  const credits = round2(c.baseCredits * Math.pow(c.creditGrowth, currentLevel));
+  const credits = c.creditsByLevel
+    ? (c.creditsByLevel[currentLevel] as number)
+    : round2(c.baseCredits * Math.pow(c.creditGrowth, currentLevel));
   let resource: UpgradeCost['resource'] = null;
   if (c.resource && currentLevel >= c.resource.fromLevel) {
     resource = {
@@ -672,45 +790,156 @@ export function getUpgradeCost(id: string, currentLevel: number): UpgradeCost | 
 }
 
 /**
- * 장비 간 업그레이드 연동 시너지 (곡괭이→로봇처럼 드릴·폭탄 개조가 후속 동계 장비에도 보너스를 준다).
- * - mode 'mul_pct': 스탯에 `1 + perLevel × levelOf(sourceUpgradeId)` 배율을 곱한다.
- * - mode 'add'    : 스탯에 `perLevel × levelOf(sourceUpgradeId)` 를 더한다.
+ * 장비 간 업그레이드 연동 시너지 (곡괭이·드릴·폭탄·노예 로봇의 다양한 개조가 후속 동계 장비에 승계된다).
+ * - mode 'mul_pct'      : 스탯에 `1 + perLevel × levelOf(sourceUpgradeId)` 배율을 곱한다.
+ * - mode 'mul_factor'   : 스탯에 `perLevel ^ levelOf(sourceUpgradeId)` 배율을 곱한다 (주기·대기·비용 단축용).
+ * - mode 'add'          : 스탯에 `perLevel × levelOf(sourceUpgradeId)` 를 더한다.
+ * - mode 'inherit_power': 대상 장비가 원본 장비의 현재 `power` 스탯을 그대로 물려받아 `powerMult` 배율로 사용한다.
+ * - mode 'inherit_carry': 대상 장비가 원본 장비의 현재 `carryVoxels` 스탯을 그대로 물려받는다.
  */
 export interface ToolSynergyDef {
   sourceTool: ToolId;
   sourceUpgradeId: string;
   targetTool: ToolId;
   stat: ToolStatKey;
-  mode: 'mul_pct' | 'add';
+  mode: 'mul_pct' | 'mul_factor' | 'add' | 'inherit_power' | 'inherit_carry';
   perLevel: number;
   labelKo: string;
 }
 
 export const TOOL_SYNERGIES: readonly ToolSynergyDef[] = [
-  // 드릴(초경 비트) → 굴착·관통·충격 계통 후속 장비
-  { sourceTool: 'drill', sourceUpgradeId: 'drill_power', targetTool: 'seismic_thumper', stat: 'power', mode: 'mul_pct', perLevel: 0.05, labelKo: '드릴 초경 비트 연동' },
-  { sourceTool: 'drill', sourceUpgradeId: 'drill_power', targetTool: 'orbital_laser', stat: 'power', mode: 'mul_pct', perLevel: 0.05, labelKo: '드릴 초경 비트 연동' },
-  { sourceTool: 'drill', sourceUpgradeId: 'drill_power', targetTool: 'dimensional_slicer', stat: 'power', mode: 'mul_pct', perLevel: 0.05, labelKo: '드릴 초경 비트 연동' },
-  // 산업용 폭탄(고성능 장약 · 유폭 유도 배선) → 폭파·내파 계통 후속 장비
-  { sourceTool: 'bomb', sourceUpgradeId: 'bomb_power', targetTool: 'cryo_bomb', stat: 'power', mode: 'mul_pct', perLevel: 0.05, labelKo: '폭탄 고성능 장약 연동' },
-  { sourceTool: 'bomb', sourceUpgradeId: 'bomb_chain', targetTool: 'cryo_bomb', stat: 'chainBonusPct', mode: 'add', perLevel: 0.12, labelKo: '폭탄 유폭 배선 연동' },
-  { sourceTool: 'bomb', sourceUpgradeId: 'bomb_power', targetTool: 'singularity_crusher', stat: 'power', mode: 'mul_pct', perLevel: 0.05, labelKo: '폭탄 고성능 장약 연동' },
-  { sourceTool: 'bomb', sourceUpgradeId: 'bomb_power', targetTool: 'hyperspace_bypass', stat: 'power', mode: 'mul_pct', perLevel: 0.05, labelKo: '폭탄 고성능 장약 연동' },
+  // 곡괭이 → 외계인 노예 로봇 (위력·관통 직접 계승 + 타격 간격·이동 속도 부분 승계)
+  { sourceTool: 'pickaxe', sourceUpgradeId: 'pickaxe_power', targetTool: 'slave_robot', stat: 'powerMult', mode: 'inherit_power', perLevel: 1, labelKo: '곡괭이 날 재연마 연동' },
+  { sourceTool: 'pickaxe', sourceUpgradeId: 'pickaxe_carry', targetTool: 'slave_robot', stat: 'carryVoxels', mode: 'inherit_carry', perLevel: 1, labelKo: '곡괭이 관성 전달 연동' },
+  { sourceTool: 'pickaxe', sourceUpgradeId: 'pickaxe_speed', targetTool: 'slave_robot', stat: 'swingIntervalSec', mode: 'mul_factor', perLevel: 0.997, labelKo: '곡괭이 손목 보호대 연동' },
+  { sourceTool: 'pickaxe', sourceUpgradeId: 'pickaxe_speed', targetTool: 'slave_robot', stat: 'moveSpeed', mode: 'add', perLevel: 0.04, labelKo: '곡괭이 손목 보호대 연동' },
+  // 노예 로봇 → 나노봇 군집 (위력·작동 주기·선별 수당·설치비 부분 승계)
+  { sourceTool: 'slave_robot', sourceUpgradeId: 'robot_overclock', targetTool: 'nanite_swarm', stat: 'power', mode: 'mul_pct', perLevel: 0.006, labelKo: '로봇 동기 부여 회로 연동' },
+  { sourceTool: 'slave_robot', sourceUpgradeId: 'robot_swing', targetTool: 'nanite_swarm', stat: 'pulseIntervalSec', mode: 'mul_factor', perLevel: 0.996, labelKo: '로봇 관절 윤활유 연동' },
+  { sourceTool: 'slave_robot', sourceUpgradeId: 'robot_move', targetTool: 'nanite_swarm', stat: 'creditSharePct', mode: 'add', perLevel: 0.005, labelKo: '로봇 무한궤도 교체 연동' },
+  { sourceTool: 'slave_robot', sourceUpgradeId: 'robot_discount', targetTool: 'nanite_swarm', stat: 'costMult', mode: 'mul_factor', perLevel: 0.985, labelKo: '로봇 파견 수수료 인하 연동' },
+  // 드릴 → 지진파 타격기 · 차원 절단기 (궤도 레이저 제외, 위력·반경·기절·두께·회수·주기/대기 승계)
+  { sourceTool: 'drill', sourceUpgradeId: 'drill_power', targetTool: 'seismic_thumper', stat: 'power', mode: 'mul_pct', perLevel: 0.0025, labelKo: '드릴 초경 비트 연동' },
+  { sourceTool: 'drill', sourceUpgradeId: 'drill_radius', targetTool: 'seismic_thumper', stat: 'aoeRadius', mode: 'add', perLevel: 0.01, labelKo: '드릴 광폭 헤드 연동' },
+  { sourceTool: 'drill', sourceUpgradeId: 'drill_depth', targetTool: 'seismic_thumper', stat: 'stunSec', mode: 'add', perLevel: 0.05, labelKo: '드릴 연장 로드 연동' },
+  { sourceTool: 'drill', sourceUpgradeId: 'drill_cooldown', targetTool: 'seismic_thumper', stat: 'pulseIntervalSec', mode: 'mul_factor', perLevel: 0.999, labelKo: '드릴 고회전 모터 연동' },
+  { sourceTool: 'drill', sourceUpgradeId: 'drill_power', targetTool: 'dimensional_slicer', stat: 'power', mode: 'mul_pct', perLevel: 0.0025, labelKo: '드릴 초경 비트 연동' },
+  { sourceTool: 'drill', sourceUpgradeId: 'drill_depth', targetTool: 'dimensional_slicer', stat: 'sliceThickness', mode: 'add', perLevel: 0.03, labelKo: '드릴 연장 로드 연동' },
+  { sourceTool: 'drill', sourceUpgradeId: 'drill_depth', targetTool: 'dimensional_slicer', stat: 'yieldMult', mode: 'add', perLevel: 0.0015, labelKo: '드릴 연장 로드 연동' },
+  { sourceTool: 'drill', sourceUpgradeId: 'drill_cooldown', targetTool: 'dimensional_slicer', stat: 'cooldownSec', mode: 'mul_factor', perLevel: 0.997, labelKo: '드릴 고회전 모터 연동' },
+  // 산업용 폭탄 → 극저온 폭탄 · 중력 파쇄기 · 초공간 우회도로 (위력·반경·동결·연쇄·사용료 승계)
+  { sourceTool: 'bomb', sourceUpgradeId: 'bomb_power', targetTool: 'cryo_bomb', stat: 'power', mode: 'mul_pct', perLevel: 0.0025, labelKo: '폭탄 고성능 장약 연동' },
+  { sourceTool: 'bomb', sourceUpgradeId: 'bomb_radius', targetTool: 'cryo_bomb', stat: 'aoeRadius', mode: 'add', perLevel: 0.015, labelKo: '폭탄 성형 작약 연동' },
+  { sourceTool: 'bomb', sourceUpgradeId: 'bomb_max_armed', targetTool: 'cryo_bomb', stat: 'freezeDurationSec', mode: 'add', perLevel: 1, labelKo: '폭탄 다연발 기폭기 연동' },
+  { sourceTool: 'bomb', sourceUpgradeId: 'bomb_chain', targetTool: 'cryo_bomb', stat: 'chainBonusPct', mode: 'add', perLevel: 0.01, labelKo: '폭탄 유폭 배선 연동' },
+  { sourceTool: 'bomb', sourceUpgradeId: 'bomb_discount', targetTool: 'cryo_bomb', stat: 'costMult', mode: 'mul_factor', perLevel: 0.985, labelKo: '폭탄 대량 구매 연동' },
+  { sourceTool: 'bomb', sourceUpgradeId: 'bomb_power', targetTool: 'singularity_crusher', stat: 'power', mode: 'mul_pct', perLevel: 0.0025, labelKo: '폭탄 고성능 장약 연동' },
+  { sourceTool: 'bomb', sourceUpgradeId: 'bomb_radius', targetTool: 'singularity_crusher', stat: 'aoeRadius', mode: 'add', perLevel: 0.015, labelKo: '폭탄 성형 작약 연동' },
+  { sourceTool: 'bomb', sourceUpgradeId: 'bomb_discount', targetTool: 'singularity_crusher', stat: 'costMult', mode: 'mul_factor', perLevel: 0.985, labelKo: '폭탄 대량 구매 연동' },
+  { sourceTool: 'bomb', sourceUpgradeId: 'bomb_power', targetTool: 'hyperspace_bypass', stat: 'power', mode: 'mul_pct', perLevel: 0.0025, labelKo: '폭탄 고성능 장약 연동' },
+  { sourceTool: 'bomb', sourceUpgradeId: 'bomb_discount', targetTool: 'hyperspace_bypass', stat: 'costMult', mode: 'mul_factor', perLevel: 0.985, labelKo: '폭탄 대량 구매 연동' },
 ] as const;
 
-export function getToolSynergiesFor(toolId: ToolId, levels: UpgradeLevels): Array<{
+const SYNERGY_STAT_KO: Partial<Record<ToolStatKey, { label: string; unit?: string; isPctPoint?: boolean }>> = {
+  power: { label: '위력' },
+  aoeRadius: { label: '반경', unit: '칸' },
+  sliceThickness: { label: '절단 두께', unit: '칸' },
+  chainBonusPct: { label: '연쇄 가산', isPctPoint: true },
+  swingIntervalSec: { label: '타격 간격' },
+  moveSpeed: { label: '이동 속도', unit: '칸/초' },
+  pulseIntervalSec: { label: '작동 주기' },
+  stunSec: { label: '기절 시간', unit: '초' },
+  creditSharePct: { label: '선별 수당', isPctPoint: true },
+  freezeDurationSec: { label: '급속 동결', unit: '초' },
+  yieldMult: { label: '회수 배율', isPctPoint: true },
+  cooldownSec: { label: '재사용 대기' },
+  costMult: { label: '사용료' },
+};
+
+function fmtNum(n: number): string {
+  return Number(n.toPrecision(3)).toString();
+}
+
+function synergyStepSummary(syn: ToolSynergyDef): string {
+  const meta = SYNERGY_STAT_KO[syn.stat];
+  if (syn.mode === 'inherit_power') return '위력 직접 계승';
+  if (syn.mode === 'inherit_carry') return '관통 칸 직접 계승';
+  if (syn.mode === 'mul_pct') return `단계당 ${meta?.label ?? '위력'} +${fmtNum(syn.perLevel * 100)}%`;
+  if (syn.mode === 'mul_factor') return `단계당 ${meta?.label ?? '수치'} ×${syn.perLevel}`;
+  if (meta?.isPctPoint) return `단계당 ${meta.label} +${fmtNum(syn.perLevel * 100)}%p`;
+  return `단계당 ${meta?.label ?? '수치'} +${fmtNum(syn.perLevel)}${meta?.unit ?? ''}`;
+}
+
+/** 타격형 장비(곡괭이·로봇)의 최종 1타 위력과 관통 칸 수를 TOOL_SYNERGIES 기준으로 계산 */
+export function getToolStrikeStats(toolId: ToolId, levels: UpgradeLevels): { power: number; carryVoxels: number } {
+  const powerSyn = TOOL_SYNERGIES.find((s) => s.targetTool === toolId && s.mode === 'inherit_power');
+  const power = powerSyn
+    ? (getToolStat(powerSyn.sourceTool, 'power', levels) ?? 1) * (getToolStat(toolId, powerSyn.stat, levels) ?? 1)
+    : (getToolStat(toolId, 'power', levels) ?? 1);
+  const carrySyn = TOOL_SYNERGIES.find((s) => s.targetTool === toolId && s.mode === 'inherit_carry');
+  const carryVoxels = carrySyn
+    ? (getToolStat(carrySyn.sourceTool, 'carryVoxels', levels) ?? 0)
+    : (getToolStat(toolId, 'carryVoxels', levels) ?? 0);
+  return { power, carryVoxels };
+}
+
+export function getToolSynergiesFor(toolId: ToolId, levels: UpgradeLevels, cosmicScale = getOwnedCosmicScale(levels)): Array<{
   def: ToolSynergyDef;
   sourceLevel: number;
   bonusTextKo: string;
 }> {
   return TOOL_SYNERGIES.filter((s) => s.targetTool === toolId).map((def) => {
     const sourceLevel = levelOf(levels, def.sourceUpgradeId);
-    const bonusTextKo =
-      def.mode === 'mul_pct'
-        ? `${def.labelKo} (Lv.${sourceLevel}): 위력 +${Math.round(def.perLevel * sourceLevel * 100)}%`
-        : `${def.labelKo} (Lv.${sourceLevel}): 연쇄 +${Math.round(def.perLevel * sourceLevel * 100)}%p`;
+    const meta = SYNERGY_STAT_KO[def.stat];
+    let bonusTextKo: string;
+    if (def.mode === 'inherit_power') {
+      const srcPower = (getToolStat(def.sourceTool, 'power', levels) ?? 1) * cosmicScale;
+      const mult = getToolStat(toolId, def.stat, levels) ?? 1;
+      const totalPower = getToolStrikeStats(toolId, levels).power * cosmicScale;
+      bonusTextKo = `${def.labelKo} (Lv.${sourceLevel}): ${TOOL_BY_ID[def.sourceTool].nameKo} 위력 ${formatHp(srcPower)} × ${fmtNum(mult)}배 = ${formatHp(totalPower)}`;
+    } else if (def.mode === 'inherit_carry') {
+      const carry = getToolStrikeStats(toolId, levels).carryVoxels;
+      bonusTextKo = `${def.labelKo} (Lv.${sourceLevel}): 관통 ${carry}칸 그대로 적용`;
+    } else if (sourceLevel <= 0) {
+      bonusTextKo = `${def.labelKo} (미개조): ${synergyStepSummary(def)}`;
+    } else if (def.mode === 'mul_pct') {
+      bonusTextKo = `${def.labelKo} (Lv.${sourceLevel}): ${meta?.label ?? '위력'} +${fmtNum(def.perLevel * sourceLevel * 100)}%`;
+    } else if (def.mode === 'mul_factor') {
+      const pct = (1 - Math.pow(def.perLevel, sourceLevel)) * 100;
+      bonusTextKo = `${def.labelKo} (Lv.${sourceLevel}): ${meta?.label ?? '수치'} -${fmtNum(pct)}%`;
+    } else if (meta?.isPctPoint) {
+      bonusTextKo = `${def.labelKo} (Lv.${sourceLevel}): ${meta.label} +${fmtNum(def.perLevel * sourceLevel * 100)}%p`;
+    } else {
+      bonusTextKo = `${def.labelKo} (Lv.${sourceLevel}): ${meta?.label ?? '수치'} +${fmtNum(def.perLevel * sourceLevel)}${meta?.unit ?? ''}`;
+    }
     return { def, sourceLevel, bonusTextKo };
   });
+}
+
+export function getOutgoingSynergiesFor(toolId: ToolId, levels: UpgradeLevels): string[] {
+  const byUpgrade = new Map<string, { upgradeName: string; lv: number; targets: Set<string>; summary: string }>();
+  for (const syn of TOOL_SYNERGIES) {
+    if (syn.sourceTool !== toolId) continue;
+    const up = TOOL_BY_ID[toolId].upgrades.find((u) => u.id === syn.sourceUpgradeId);
+    const lv = levelOf(levels, syn.sourceUpgradeId);
+    const targetName = TOOL_BY_ID[syn.targetTool].nameKo;
+    const meta = SYNERGY_STAT_KO[syn.stat];
+    const key = syn.sourceUpgradeId + ':' + syn.mode + ':' + (meta?.label ?? syn.stat) + ':' + syn.perLevel;
+    const existing = byUpgrade.get(key);
+    if (existing) {
+      existing.targets.add(targetName);
+    } else {
+      byUpgrade.set(key, {
+        upgradeName: up?.nameKo ?? syn.labelKo,
+        lv,
+        targets: new Set([targetName]),
+        summary: synergyStepSummary(syn),
+      });
+    }
+  }
+  return [...byUpgrade.values()].map(
+    (e) => `${e.upgradeName} (Lv.${e.lv}) → ${[...e.targets].join(' · ')} (${e.summary})`,
+  );
 }
 
 /** 장비의 현재 수치. 그 장비에 없는 스탯이면 undefined */
@@ -723,13 +952,24 @@ export function getToolStat(toolId: ToolId, stat: ToolStatKey, levels: UpgradeLe
     if (up.stat === stat) value = applyLevel(value, up.mode, up.perLevel, levelOf(levels, up.id));
   }
   for (const syn of TOOL_SYNERGIES) {
-    if (syn.targetTool !== toolId || syn.stat !== stat) continue;
+    if (syn.targetTool !== toolId || syn.stat !== stat || syn.mode === 'inherit_power' || syn.mode === 'inherit_carry')
+      continue;
     const lv = levelOf(levels, syn.sourceUpgradeId);
     if (lv <= 0) continue;
     if (syn.mode === 'mul_pct') value *= 1 + syn.perLevel * lv;
+    else if (syn.mode === 'mul_factor') value *= Math.pow(syn.perLevel, lv);
     else value += syn.perLevel * lv;
   }
+  if (stat === 'yieldMult') value = Math.min(1, value);
   return value;
+}
+
+/** 장비의 우주 규모 규격 배율을 반영한 실질 표기 위력 (UI 표시용) */
+export function getToolEffectivePower(toolId: ToolId, levels: UpgradeLevels, siteTier?: CosmicTier): number | undefined {
+  const power = getToolStat(toolId, 'power', levels);
+  if (power === undefined) return undefined;
+  const scale = siteTier !== undefined ? getSiteCosmicScale(levels, siteTier) : getOwnedCosmicScale(levels);
+  return power * scale;
 }
 
 /** getToolStat 과 같지만 없는 스탯이면 예외를 던진다 (호출부에서 ! 를 쓰지 않도록) */

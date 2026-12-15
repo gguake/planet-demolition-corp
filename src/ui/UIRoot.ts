@@ -4,7 +4,7 @@ import type { AudioManager } from '../audio/AudioManager.ts';
 import type { AssetLoader } from '../render/AssetLoader.ts';
 import type { Renderer } from '../render/Renderer.ts';
 import type { ToolId } from '../data/index.ts';
-import { UI_TEXT, ACHIEVEMENT_BY_ID, formatCredits, formatHp, getToolByHotkeyCode } from '../data/index.ts';
+import { UI_TEXT, ACHIEVEMENT_BY_ID, formatCredits, formatHp, formatScientific, getToolByHotkeyCode } from '../data/index.ts';
 import { HOVER_MINE_TOOLS } from '../tools/ToolSystem.ts';
 import { UiStore, siteKey, type UiState } from './UiStore.ts';
 import { makeHud } from './Hud.ts';
@@ -234,7 +234,8 @@ export function mountUi(
         put(targetFormula, sample.formula);
       }
       const pct = sample.hp > 0 ? Math.max(1, Math.min(100, Math.round(100 * sample.hpRatio))) : 0;
-      put(targetHpText, formatHp(sample.hp) + ' / ' + formatHp(sample.maxHp) + ' (' + pct + '%)');
+      const sciSuffix = sample.maxHp >= 1e12 ? ' · ' + formatScientific(sample.maxHp) : '';
+      put(targetHpText, formatHp(sample.hp) + ' / ' + formatHp(sample.maxHp) + ' (' + pct + '%)' + sciSuffix);
       const tone =
         sample.kind === 'alien'
           ? 'alien'

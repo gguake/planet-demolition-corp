@@ -94,6 +94,9 @@ const STAT_ICON_MAP: Record<ToolStatKey, string> = {
 export function upgradeIcon(owner: string, upgradeId: string, cls = 'upgrade-icon'): HTMLElement {
   const direct = ICONS['upg_' + upgradeId];
   if (direct) return mediaImg(direct, cls, upgradeId);
+  if (upgradeId === 'cosmic_output_spec' && ICONS['upg_power']) {
+    return mediaImg(ICONS['upg_power'], cls, '출력 규격 개조');
+  }
   if (owner !== 'global') {
     const tool = getTool(owner as Parameters<typeof getTool>[0]);
     const def = tool?.upgrades.find((u) => u.id === upgradeId);

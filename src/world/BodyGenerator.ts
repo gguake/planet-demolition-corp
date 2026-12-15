@@ -1,6 +1,6 @@
 import { between, integer, mulberry32, shuffle } from '../core/rng.ts';
 import type { Rng, Vec3 } from '../core/rng.ts';
-import { ALIEN_TRAIT_BY_ID, createExpansionSampler, estimateBody, generateAlienSpecies, getMaterial, getVoxelMaxHp } from '../data/index.ts';
+import { ALIEN_TRAIT_BY_ID, createExpansionSampler, estimateBody, generateAlienSpecies, getBodyHpScale, getMaterial, getVoxelMaxHp } from '../data/index.ts';
 import type {
   AlienSpecies,
   CelestialBodyTemplate,
@@ -54,9 +54,15 @@ function radialAxis(p: Vec3, center: Vec3): Vec3 {
   return Math.abs(x) >= Math.abs(z) ? { x: Math.sign(x), y: 0, z: 0 } : { x: 0, y: 0, z: Math.sign(z) };
 }
 
-export function generateBody(template: CelestialBodyTemplate, seed: number, nativeSpawnMult = 1): { grid: VoxelGrid; meta: SiteMeta } {
+export function generateBody(
+  template: CelestialBodyTemplate,
+  seed: number,
+  nativeSpawnMult = 1,
+  hpScaleOverride?: number,
+): { grid: VoxelGrid; meta: SiteMeta } {
   const rng = mulberry32(seed),
-    grid = new VoxelGrid(template.gridSize);
+    grid = new VoxelGrid(template.gridSize),
+    effectiveHpScale = hpScaleOverride ?? getBodyHpScale(template);
   const meta: SiteMeta = {
     bodies: [],
     hasCities: false,
@@ -74,7 +80,7 @@ export function generateBody(template: CelestialBodyTemplate, seed: number, nati
   }
   function put(i: number, id: MaterialId) {
     const m = getMaterial(id);
-    grid.set(i, id, getVoxelMaxHp(m, m.state === 'solid', template.hpScale));
+    grid.set(i, id, getVoxelMaxHp(m, m.state === 'solid', effectiveHpScale));
   }
   // Stratified material draws preserve the requested mix even in thin shells.
   // Sorting by a seeded spatial field gives high-patchiness layers coherent ore bodies.
@@ -523,7 +529,7 @@ export function generateBody(template: CelestialBodyTemplate, seed: number, nati
     else galaxy(s);
   }
 
-  freezeGrid(grid, template.hpScale, template.initialTempK, 0, undefined, undefined, true);
+  freezeGrid(grid, effectiveHpScale, template.initialTempK, 0, undefined, undefined, true);
   const surface: number[] = [];
   for (let i = 0; i < grid.material.length; i++) {
     const m = grid.materialDef(i);

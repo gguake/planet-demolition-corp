@@ -744,7 +744,9 @@ export function updateAlien(
                       isMeltFood,
                       (i) => {
                         const mat = g.materialDef(i);
-                        return mat ? (mat.id === 'coprolite_slag' ? 1e6 : 0) + getVoxelMaxHp(mat, true, site.hpScale) : -Infinity;
+                        if (!mat) return -Infinity;
+                        const hp = getVoxelMaxHp(mat, true, site.hpScale);
+                        return (mat.id === 'coprolite_slag' ? Math.max(1e6, site.hpScale * 1e6) : 0) + hp;
                       },
                       6,
                       claims,

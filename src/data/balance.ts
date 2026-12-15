@@ -7,7 +7,7 @@
 
 import { MATERIAL_BY_ID, MATERIAL_CATEGORIES } from './materials.ts';
 import type { MaterialCategory, MaterialDef, MaterialId, MaterialState } from './materials.ts';
-import { CELESTIAL_BODIES, COSMIC_TIERS } from './celestialBodies.ts';
+import { CELESTIAL_BODIES, COSMIC_TIERS, getBodyHpScale } from './celestialBodies.ts';
 import type {
   CelestialBodyTemplate,
   CosmicTier,
@@ -551,11 +551,12 @@ export function estimateBody(template: CelestialBodyTemplate): BodyEstimate {
   let credits = 0;
   let maxVoxelHp = 0;
 
+  const effectiveHpScale = getBodyHpScale(template);
   for (const [id, rawCount] of acc) {
     const count = Math.max(0, rawCount);
     if (count < 0.5) continue;
     const m = MATERIAL_BY_ID[id];
-    const hp = getVoxelMaxHp(m, true, template.hpScale);
+    const hp = getVoxelMaxHp(m, true, effectiveHpScale);
     byMaterial[id] = Math.round(count);
     byCategory[m.category] += count;
     voxelCount += count;
@@ -602,15 +603,53 @@ export function formatCredits(n: number): string {
   return `${sign}${trim1(v / 1e16)}경`;
 }
 
-/** 체력 표기: 살아 있는 블럭이 0으로 표시되지 않도록 10 미만은 소수 1자리 올림 */
+const KOREAN_LARGE_UNITS = [
+  '만', '억', '조', '경', '해', '자', '양', '구', '간', '정', '재', '극',
+] as const;
+
+const SUPERSCRIPT_DIGITS = '⁰¹²³⁴⁵⁶⁷⁸⁹';
+
+/** 과학적 표기법: 4.68e34 → "4.68 ×10³⁴" */
+export function formatScientific(value: number, digits = 2): string {
+  if (!Number.isFinite(value) || value === 0) return '0';
+  const [mantissa, exponent] = value.toExponential(digits).split('e');
+  const power = String(Number(exponent)).replace(/[-0-9]/g, (ch) =>
+    ch === '-' ? '⁻' : SUPERSCRIPT_DIGITS[Number(ch)] ?? ch,
+  );
+  return `${mantissa} ×10${power}`;
+}
+
+/** 우주 규모 배율 표기: 1 → "×1", 1e11 → "×1,000억", 1e24 → "×1자", 1e31 → "×1,000양" */
+export function formatCosmicMult(scale: number): string {
+  if (!Number.isFinite(scale) || scale <= 1) return '×1';
+  if (scale < 1e4) return `×${Math.round(scale).toLocaleString('ko-KR')}`;
+  const exp4 = Math.floor(Math.log10(scale) / 4);
+  if (exp4 >= 1 && exp4 <= KOREAN_LARGE_UNITS.length) {
+    const unit = KOREAN_LARGE_UNITS[exp4 - 1] as string;
+    const scaled = scale / Math.pow(10, exp4 * 4);
+    const num = Math.abs(scaled - Math.round(scaled)) < 1e-6
+      ? Math.round(scaled).toLocaleString('ko-KR')
+      : trim1(scaled);
+    return `×${num}${unit}`;
+  }
+  return `×${formatScientific(scale)}`;
+}
+
+/** 체력·위력 표기: 살아 있는 블럭이 0으로 표시되지 않도록 10 미만은 소수 1자리 올림. 만~극(10⁴⁸) 지원 후 과학 표기 전환 */
 export function formatHp(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return '0';
   if (n < 10) return (Math.ceil(n * 10) / 10).toLocaleString('ko-KR', { maximumFractionDigits: 1 });
   if (n < 100000) return Math.ceil(n).toLocaleString('ko-KR');
-  if (n < 1e8) return `${trim1(n / 1e4)}만`;
-  if (n < 1e12) return `${trim1(n / 1e8)}억`;
-  if (n < 1e16) return `${trim1(n / 1e12)}조`;
-  return `${trim1(n / 1e16)}경`;
+  const exp4 = Math.floor(Math.log10(n) / 4);
+  if (exp4 >= 1 && exp4 <= KOREAN_LARGE_UNITS.length) {
+    const unit = KOREAN_LARGE_UNITS[exp4 - 1] as string;
+    const scaled = n / Math.pow(10, exp4 * 4);
+    if (scaled >= 9999.95 && exp4 < KOREAN_LARGE_UNITS.length) {
+      return `1${KOREAN_LARGE_UNITS[exp4] as string}`;
+    }
+    return `${trim1(scaled)}${unit}`;
+  }
+  return formatScientific(n);
 }
 
 function trim1(x: number): string {

@@ -1,4 +1,13 @@
-import { INTRO_NOTICE, ENDING_NOTICE, MULTIVERSE_ENDING_NOTICE, RANK_BY_ID, formatCredits } from '../data/index.ts';
+import {
+  COSMIC_SPEC_STEPS,
+  INTRO_NOTICE,
+  ENDING_NOTICE,
+  MULTIVERSE_ENDING_NOTICE,
+  RANK_BY_ID,
+  formatCosmicMult,
+  formatCredits,
+  formatScientific,
+} from '../data/index.ts';
 import type { Game } from '../core/Game.ts';
 import type { UiState } from './UiStore.ts';
 import { button, el, hook, metric, picture, sheet } from './dom.ts';
@@ -57,10 +66,24 @@ export function promotion(game: Game, s: UiState) {
   const p = s.promotion!,
     r = RANK_BY_ID[p.rank],
     n = sheet('면허 ' + p.level + '급 승급', '행성철거공사 인사팀', 'paper');
+  const unlockedSpec = COSMIC_SPEC_STEPS.find((step) => step.unlockLicenseLevel === p.level) ?? null;
   n.append(
     el('h2', '', r.titleKo),
     el('p', '', p.perkKo),
     el('p', '', r.promotionNoticeKo),
+    ...(unlockedSpec
+      ? [
+          metric(
+            '신규 개조 해금',
+            unlockedSpec.nameKo +
+              ' ' +
+              formatCosmicMult(unlockedSpec.scale) +
+              ' (' +
+              formatScientific(unlockedSpec.scale) +
+              ') · 자재과 개조 가능',
+          ),
+        ]
+      : []),
     metric('승급 격려금', formatCredits(p.promotionBonusCredits) + ' Cr'),
     button('통지 확인', () => game.confirmReceipt(), 'primary', 'modal-confirm'),
   );

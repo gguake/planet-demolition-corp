@@ -11,10 +11,15 @@ import {
   MATERIALS,
   generateNoticeNumber,
   generateTargetName,
-  getLicenseLevelDef,
+  getBodyHpScale,
+  getEffectiveDamageMult,
   getLicenseLevelForXp,
   getMaterial,
+  getOwnedCosmicScale,
+  getSiteCosmicScale,
+  getTierCosmicScale,
   getVoxelMaxHp,
+  isUnderSpecForTier,
 } from '../data/index.ts';
 import type { ContractModifierId, PolicyStats, PrestigeStats, AchievementBuffs, CelestialBodyTemplate, MaterialCategory, MaterialId, UpgradeLevels } from '../data/index.ts';
 import { generateBody } from './BodyGenerator.ts';
@@ -67,7 +72,7 @@ export class Site {
   localYield: (index: number) => { credits: number; units: number } = () => ({ credits: 1, units: 1 });
   disturb: (pos: Vec3) => void = () => {};
   auditDamage: (index: number) => number = () => 1;
-  get hpScale() { return this.template.hpScale * this.modEffects.hpMult; }
+  get hpScale() { return getBodyHpScale(this.template) * this.modEffects.hpMult; }
   get ambientTempK() { return Math.max(0.01, this.template.ambientTempK + this.modEffects.tempOffsetK); }
   get reheatRate() { return this.template.reheatRate * this.modEffects.reheatMult; }
   get effectiveCostMult() {
@@ -108,6 +113,7 @@ export class Site {
   eventDamageMult = 1;
   eventVoxelCreditMult = 1;
   alienCreditMult = 1;
+  underSpecWarned = false;
 
   constructor(template: CelestialBodyTemplate, seed: number, bus = new EventBus(), account?: SiteAccount,
     modifiers: ContractModifierId[] | undefined = undefined, buffs: SiteBuffs = {
@@ -133,8 +139,8 @@ export class Site {
     this.initialTempK = Math.max(MIN_TEMPERATURE_K, template.initialTempK + this.modEffects.tempOffsetK);
     this.tempK = this.initialTempK;
     const { grid, meta } = generateBody({
-      ...template, hpScale: this.hpScale, initialTempK: this.tempK,
-    }, seed, this.modEffects.nativeSpawnMult);
+      ...template, initialTempK: this.tempK,
+    }, seed, this.modEffects.nativeSpawnMult, this.hpScale);
     this.grid = grid;
     this.meta = meta;
     this.initialCivVoxels = MATERIALS.reduce((n, m) =>
@@ -164,8 +170,24 @@ export class Site {
     this.radius = extent;
     this.thermal = new Thermal(this);
   }
+  get ownedCosmicScale() {
+    return getOwnedCosmicScale(this.account.upgradeLevels);
+  }
+  get siteCosmicScale() {
+    return getSiteCosmicScale(this.account.upgradeLevels, this.template.tier);
+  }
+  get isUnderSpec() {
+    return isUnderSpecForTier(this.account.upgradeLevels, this.template.tier);
+  }
+  get isOutputCapped() {
+    return this.ownedCosmicScale > getTierCosmicScale(this.template.tier);
+  }
   private get licenseDamageMult() {
-    return getLicenseLevelDef(getLicenseLevelForXp(this.account.licenseXp)).globalDamageMult;
+    return getEffectiveDamageMult(
+      getLicenseLevelForXp(this.account.licenseXp),
+      this.account.upgradeLevels,
+      this.template.tier,
+    );
   }
   private get baseDamageMult() {
     return this.licenseDamageMult * this.buffs.policyStats.damageMult * this.buffs.prestigeStats.damageMult * this.buffs.achievementBuffs.damageMult;

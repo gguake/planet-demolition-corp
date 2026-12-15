@@ -1721,6 +1721,12 @@ body[data-reduced-motion='true'] *::after {
   font-size: 11px;
   line-height: 1.35;
 }
+.synergy-out {
+  color: #ffdf84;
+}
+.synergy-idle {
+  color: var(--muted);
+}
 
 /* ── 3D 분자 구조 표시 (도감 · 호버 타깃 · 천문 분석 · 거래소) ── */
 .mol-showcase {

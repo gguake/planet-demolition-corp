@@ -302,6 +302,11 @@ export interface CosmicTierInfo {
   nameKo: string;
   nameEn: string;
   unlockLicenseLevel: number;
+  /**
+   * 현실적 우주 질량 규모를 반영하는 등급별 배율 (T1 소행성 = 1 기준).
+   * 천체 체력(getBodyHpScale)과 면허 승급에 따른 장비 출력 규격(getLicenseCosmicScale)에 함께 적용된다.
+   */
+  cosmicScale: number;
   /** 복셀 한 칸이 나타내는 실제 크기 (도감용 허풍) */
   voxelScaleKo: string;
   descKo: string;
@@ -314,6 +319,7 @@ export const COSMIC_TIERS: readonly CosmicTierInfo[] = [
     nameKo: '소행성대',
     nameEn: 'Asteroid Belt',
     unlockLicenseLevel: 1,
+    cosmicScale: 1,
     voxelScaleKo: '복셀 1칸 ≈ 50 m',
     descKo: '태양계가 짓다 만 행성의 건축 폐기물 적치장. 신입 철거원의 수습 현장이다.',
     accentHex: '#b9b3a8',
@@ -323,6 +329,7 @@ export const COSMIC_TIERS: readonly CosmicTierInfo[] = [
     nameKo: '암석 행성',
     nameEn: 'Terrestrial Planets',
     unlockLicenseLevel: 3,
+    cosmicScale: 1e11,
     voxelScaleKo: '복셀 1칸 ≈ 600 km',
     descKo: '지각, 맨틀, 핵을 갖춘 정식 행성. 일부는 주민이 딸려 있으나 철거 범위에 포함된다.',
     accentHex: '#4fb6e8',
@@ -332,6 +339,7 @@ export const COSMIC_TIERS: readonly CosmicTierInfo[] = [
     nameKo: '거대 가스/얼음 행성',
     nameEn: 'Gas & Ice Giants',
     unlockLicenseLevel: 5,
+    cosmicScale: 1e12,
     voxelScaleKo: '복셀 1칸 ≈ 6,000 km',
     descKo: '표면이 없다. 얼리기 전에는 팔 것도 없다. 냉각 설비 없이 입찰하지 말 것.',
     accentHex: '#f2c48d',
@@ -341,6 +349,7 @@ export const COSMIC_TIERS: readonly CosmicTierInfo[] = [
     nameKo: '항성',
     nameEn: 'Stars',
     unlockLicenseLevel: 7,
+    cosmicScale: 1e14,
     voxelScaleKo: '복셀 1칸 ≈ 5만 km',
     descKo: '핵융합로를 가동 중인 상태로 인수한다. 소등 책임은 시공사에 있다.',
     accentHex: '#ffd76a',
@@ -350,6 +359,7 @@ export const COSMIC_TIERS: readonly CosmicTierInfo[] = [
     nameKo: '항성계',
     nameEn: 'Star Systems',
     unlockLicenseLevel: 9,
+    cosmicScale: 1e14,
     voxelScaleKo: '복셀 1칸 ≈ 0.4 AU (축척 무시)',
     descKo: '항성 하나, 행성 두셋, 소행성대 한 줄을 한 번에 치우는 종합 철거. 주민 공청회는 생략되었다.',
     accentHex: '#ff9ec7',
@@ -359,27 +369,38 @@ export const COSMIC_TIERS: readonly CosmicTierInfo[] = [
     nameKo: '은하',
     nameEn: 'Galaxies',
     unlockLicenseLevel: 11,
+    cosmicScale: 1e24,
     voxelScaleKo: '복셀 1칸 ≈ 3,000 광년',
     descKo: '별 수천억 개와 그 한가운데의 초대질량 블랙홀. 초공간 우회도로 본선 구간이다.',
     accentHex: '#9d8cff',
   },
   {
-    tier: 7, nameKo: '은하단', nameEn: 'Galaxy Clusters', unlockLicenseLevel: 13,
+    tier: 7, nameKo: '은하단', nameEn: 'Galaxy Clusters', unlockLicenseLevel: 13, cosmicScale: 1e26,
     voxelScaleKo: '복셀 1칸 ≈ 10만 광년', descKo: '은하 수천 개와 그 사이를 채운 뜨거운 가스까지 일괄 수거한다. 개별 은하에는 별도 송달하지 않는다.', accentHex: '#ec9db8',
   },
   {
-    tier: 8, nameKo: '우주 필라멘트', nameEn: 'Cosmic Filaments', unlockLicenseLevel: 15,
+    tier: 8, nameKo: '우주 필라멘트', nameEn: 'Cosmic Filaments', unlockLicenseLevel: 15, cosmicScale: 1e27,
     voxelScaleKo: '복셀 1칸 ≈ 1천만 광년', descKo: '우주 거대 구조의 교차점과 인접 공동을 하나의 필지로 묶어 철거한다. 측량 말뚝은 광년 단위로 박는다.', accentHex: '#9fcbb9',
   },
   {
-    tier: 9, nameKo: '시공간 이상체', nameEn: 'Spacetime Anomalies', unlockLicenseLevel: 17,
+    tier: 9, nameKo: '시공간 이상체', nameEn: 'Spacetime Anomalies', unlockLicenseLevel: 17, cosmicScale: 1e28,
     voxelScaleKo: '복셀 1칸 ≈ 위상 경계 한 겹', descKo: '안팎과 전후가 뒤바뀐 구역. 준공 검사는 양면과 과거 시점까지 일괄 진행한다.', accentHex: '#c693df',
   },
   {
-    tier: 10, nameKo: '다중우주', nameEn: 'Multiverse', unlockLicenseLevel: 19,
+    tier: 10, nameKo: '다중우주', nameEn: 'Multiverse', unlockLicenseLevel: 19, cosmicScale: 1e31,
     voxelScaleKo: '복셀 1칸 ≈ 분기 우주 한 권', descKo: '분기된 우주와 그 결재 원본을 함께 회수한다. 평행 본사의 이의 제기는 관할 외로 각하한다.', accentHex: '#f0d698',
   },
 ] as const;
+
+/** 우주 등급의 현실 규모 배율 (T1 = 1) */
+export function getTierCosmicScale(tier: CosmicTier): number {
+  return COSMIC_TIERS[tier - 1]?.cosmicScale ?? 1;
+}
+
+/** 천체의 최종 복셀 체력 배율 (기본 hpScale × 등급별 우주 규모 배율) */
+export function getBodyHpScale(template: Pick<CelestialBodyTemplate, 'tier' | 'hpScale'>): number {
+  return template.hpScale * getTierCosmicScale(template.tier);
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 공용 층 조각

@@ -1,3 +1,4 @@
+import { setTooltip } from './Tooltip.ts';
 import { icon } from './icons.ts';
 import {
   CELESTIAL_BODY_BY_ID,
@@ -5,8 +6,12 @@ import {
   RANK_BY_ID,
   SPEED_BONUS_MULT,
   formatCredits,
+  formatHp,
+  formatScientific,
   formatTemp,
   getGlobalStat,
+  getRequiredCosmicSpecForTier,
+  isUnderSpecForTier,
   combineModifierEffects,
   getMaterial,
   getContractReward,
@@ -183,8 +188,30 @@ export function makeBoard(game: Game, s: UiState, logo: string, initialTier = 0,
       );
       if (t.alienChance) risks.append(chip('생물 흔적 ' + Math.round(100 * t.alienChance) + '%'));
       const modifiers = o.modifiers ?? [];
-      risks.append(...modifiers.map(modifierChip));
       const effects = combineModifierEffects(modifiers);
+      const hpChip = chip('규모 ' + formatHp(est.totalHp * effects.hpMult));
+      if (est.totalHp * effects.hpMult >= 1e12) {
+        setTooltip(
+          hpChip,
+          '예상 총 내구도: ' + formatScientific(est.totalHp * effects.hpMult) +
+            '\n실제 질량: ' + formatScientific(t.realMassKg) + ' kg\n' + COSMIC_TIERS[t.tier - 1].voxelScaleKo,
+          '천체 철거 규모',
+        );
+      }
+      const specWarn = isUnderSpecForTier(s.upgradeLevels, t.tier) ? getRequiredCosmicSpecForTier(t.tier) : null;
+      if (specWarn) {
+        const warnChip = chip('규격 미달 · ' + specWarn.nameKo + ' 필요', '#f76b15');
+        setTooltip(
+          warnChip,
+          '현재 장비 출력 규격이 이 천체 규모에 미달합니다.\n자재과(본사 지원)에서 「' +
+            specWarn.nameKo +
+            '」 개조를 완료하면 정상 철거할 수 있습니다.',
+          '출력 규격 미달 주의',
+        );
+        risks.append(hpChip, warnChip, ...modifiers.map(modifierChip));
+      } else {
+        risks.append(hpChip, ...modifiers.map(modifierChip));
+      }
       const { policyStats: p, prestigeStats: h, achievementBuffs: a } = s.buffs;
       const reward = mult * effects.rewardMult * p.contractRewardMult * h.creditMult * a.creditMult;
       const accept = button(

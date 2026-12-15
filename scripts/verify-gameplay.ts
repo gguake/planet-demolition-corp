@@ -10,6 +10,7 @@ import {
   EVENT_AUTO_DISMISS_SEC,
   formatHp,
   getAlienTrait,
+  getBodyHpScale,
   getLicenseLevelDef,
   getMaterial,
   getToolUsageCost,
@@ -1177,10 +1178,10 @@ test('contract modifiers scale initial HP, freeze/thaw HP, native count, tempera
   ok(i >= 0);
   const water = getMaterial('water');
   game.setTemperature(400);
-  near(g.hp[i], getVoxelMaxHp(water, false, body.hpScale) * 1.35);
+  near(g.hp[i], getVoxelMaxHp(water, false, getBodyHpScale(body)) * 1.35);
   g.hp[i] /= 2;
   game.setTemperature(100);
-  near(g.hp[i], getVoxelMaxHp(water, true, body.hpScale) * 1.35 / 2);
+  near(g.hp[i], getVoxelMaxHp(water, true, getBodyHpScale(body)) * 1.35 / 2);
   const loaded = reload(game).site!;
   near(loaded.grid.hp[i], g.hp[i], 1e-5);
   deepEqual(loaded.modifiers, s.modifiers);
@@ -2672,7 +2673,7 @@ test('a heated ice giant starts with equilibrium steam and settlement pays nothi
   const before = g.unfrozenGasCount, credits = site.account.credits, units = site.account.resources.ice;
   let destroyedPhase = '';
   game.bus.on('voxel:destroyed', e => destroyedPhase = e.phase);
-  ok(applyDamage(site, i, 1e10, { ...source(site, 'singularity_crusher'), settlement: true }).destroyed);
+  ok(applyDamage(site, i, Number.MAX_VALUE, { ...source(site, 'singularity_crusher'), settlement: true }).destroyed);
   equal(destroyedPhase, 'gas');
   equal(g.unfrozenGasCount, before - 1);
   equal(g.phaseOf(i), null);

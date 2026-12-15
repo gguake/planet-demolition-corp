@@ -2,17 +2,29 @@ import { setTooltip } from './Tooltip.ts';
 import {
   ALL_UPGRADES,
   CATEGORY_INFO,
+  COSMIC_OUTPUT_SPEC_ID,
+  COSMIC_SPEC_STEPS,
+  COSMIC_TIERS,
   GLOBAL_UPGRADES,
   GLOBAL_UPGRADE_BY_ID,
   MATERIAL_CATEGORIES,
   MATERIALS,
   RESOURCE_RESALE_MULT,
   UI_TEXT,
-  getGlobalStat,
-  getTool,
-  getToolSynergiesFor,
+  formatCosmicMult,
+  formatHp,
+  formatScientific,
   formatTemp,
+  getGlobalStat,
+  getOwnedCosmicScale,
+  getOutgoingSynergiesFor,
+  getSiteCosmicScale,
+  getTierCosmicScale,
+  getTool,
+  getToolStat,
+  getToolSynergiesFor,
   getUpgradeCost,
+  getUpgradeRequiredLicense,
   previewToolUpgrade,
 } from '../data/index.ts';
 import type { ToolId } from '../data/index.ts';
@@ -25,7 +37,11 @@ import { statNames } from './Toolbar.ts';
 
 export type ShopOwner = ToolId | 'global';
 
-const statValue = (key: string, value: number) => key === 'floorTempK' ? formatTemp(value) : Number(value.toPrecision(3));
+const statValue = (key: string, value: number, cosmicScale = 1) => {
+  if (key === 'floorTempK') return formatTemp(value);
+  if (key === 'power') return formatHp(value * cosmicScale);
+  return Math.abs(value) >= 1e5 ? formatHp(value) : String(Number(value.toPrecision(3)));
+};
 export function makeShop(
   game: Game,
   s: UiState,
@@ -77,12 +93,99 @@ export function makeShop(
   }
   root.append(heading);
 
+  const ownedScale = getOwnedCosmicScale(s.upgradeLevels);
+  const activeScale = s.site ? getSiteCosmicScale(s.upgradeLevels, s.site.tier) : ownedScale;
+  const specLevel = s.upgradeLevels[COSMIC_OUTPUT_SPEC_ID] ?? 0;
+  const nextSpec = specLevel < COSMIC_SPEC_STEPS.length ? COSMIC_SPEC_STEPS[specLevel] : null;
   if (owner !== 'global') {
-    const synergies = getToolSynergiesFor(owner, s.upgradeLevels);
-    if (synergies.length) {
+    const capped = !!s.site && ownedScale > getTierCosmicScale(s.site.tier);
+    const underSpec = !!s.site && ownedScale < getTierCosmicScale(s.site.tier);
+    if (ownedScale > 1 || capped || underSpec) {
+      const tier = s.site
+        ? COSMIC_TIERS[s.site.tier - 1]
+        : COSMIC_TIERS.find((t) => t.cosmicScale === ownedScale) ?? COSMIC_TIERS[0];
+      const tagText = capped
+        ? '출력 제한 중 ' + formatCosmicMult(activeScale) + ' (보유 ' + formatCosmicMult(ownedScale) + ')'
+        : underSpec
+          ? '출력 규격 미달 · 보유 ' + formatCosmicMult(ownedScale) + ' / 필요 ' + formatCosmicMult(tier.cosmicScale)
+          : '보유 출력 규격 ' + formatCosmicMult(ownedScale) + ' · T' + tier.tier + ' ' + tier.nameKo;
+      const scaleTag = chip(tagText, underSpec ? '#f76b15' : tier.accentHex);
+      setTooltip(
+        scaleTag,
+        capped
+          ? '과잉 철거 방지 조례에 따라 하위 등급 현장에서는 해당 현장 등급 규격(' +
+              formatCosmicMult(activeScale) +
+              ')까지만 출력이 적용됩니다.\n보유 규격: ' +
+              formatCosmicMult(ownedScale) +
+              ' (' +
+              formatScientific(ownedScale) +
+              ')'
+          : underSpec
+            ? '현재 현장의 우주 규모에 비해 장비 출력 규격이 낮습니다. 출력 규격 개조를 구매하면 위력과 장갑 관통이 정상화됩니다.'
+            : '구매한 출력 규격 개조가 전 장비·로봇·파견 외계인에 적용 중입니다.\n배율: ' +
+              formatCosmicMult(ownedScale) +
+              ' (' +
+              formatScientific(ownedScale) +
+              ')',
+        capped ? '출력 제한 중 · 과잉 철거 방지 조례' : underSpec ? '출력 규격 미달' : '보유 출력 규격',
+      );
+      root.append(scaleTag);
+    }
+    if (nextSpec && nextSpec.unlockLicenseLevel <= s.license.level) {
+      const card = hook(el('article', 'inventory-card upgrade-card'), 'upgrade');
+      card.dataset.id = COSMIC_OUTPUT_SPEC_ID;
+      card.style.borderColor = COSMIC_TIERS[nextSpec.tier - 1].accentHex;
+      const head = el('div', 'spread upgrade-head');
+      const titleWrap = el('div', 'upgrade-title-wrap');
+      titleWrap.append(upgradeIcon('global', COSMIC_OUTPUT_SPEC_ID, 'upgrade-icon'), el('b', '', nextSpec.nameKo + ' 개조'));
+      head.append(titleWrap, chip('본사 지원 ' + specLevel + ' / ' + COSMIC_SPEC_STEPS.length, COSMIC_TIERS[nextSpec.tier - 1].accentHex));
+      card.append(head);
+      const jump = nextSpec.scale / ownedScale;
+      card.append(
+        el(
+          'p',
+          'muted',
+          '전 장비·로봇·파견 외계인의 복셀 철거 출력 ' + formatCosmicMult(jump) + ' 도약 (' + formatCosmicMult(ownedScale) + ' → ' + formatCosmicMult(nextSpec.scale) + ').',
+        ),
+      );
+      const basePower = getToolStat(owner, 'power', s.upgradeLevels);
+      if (basePower !== undefined) {
+        const previewEl = el(
+          'small',
+          'cyan',
+          getTool(owner).nameKo + ' 위력 ' + formatHp(basePower * ownedScale) + ' → ' + formatHp(basePower * nextSpec.scale),
+        );
+        setTooltip(
+          previewEl,
+          '과학 표기: ' + formatScientific(basePower * ownedScale) + ' → ' + formatScientific(basePower * nextSpec.scale),
+          '개조 후 예상 위력',
+        );
+        card.append(previewEl);
+      }
+      const charges = el('div', 'chips');
+      charges.append(chip(priceLabel(nextSpec.costCredits) + ' Cr', '#f5b700'));
+      const buyBtn = button('출력 규격 개조', () => {
+        if (game.buyUpgrade(COSMIC_OUTPUT_SPEC_ID)) refresh();
+      }, 'primary', 'upgrade-buy');
+      buyBtn.dataset.id = COSMIC_OUTPUT_SPEC_ID;
+      charges.append(buyBtn);
+      card.append(charges);
+      updates.push((st) => {
+        buyBtn.disabled = st.credits < nextSpec.costCredits;
+      });
+      root.append(card);
+    }
+    const incoming = getToolSynergiesFor(owner, s.upgradeLevels, activeScale);
+    const outgoing = getOutgoingSynergiesFor(owner, s.upgradeLevels);
+    if (incoming.length || outgoing.length) {
       const box = el('div', 'synergy-box');
-      for (const syn of synergies) {
-        box.append(el('small', 'synergy-line', '🔗 ' + syn.bonusTextKo));
+      for (const syn of incoming) {
+        const active =
+          syn.def.mode === 'inherit_power' || syn.def.mode === 'inherit_carry' || syn.sourceLevel > 0;
+        box.append(el('small', active ? 'synergy-line' : 'synergy-line synergy-idle', '🔗 ' + syn.bonusTextKo));
+      }
+      for (const line of outgoing) {
+        box.append(el('small', 'synergy-line synergy-out', '↗ ' + line));
       }
       root.append(box);
     }
@@ -108,24 +211,47 @@ export function makeShop(
       row.append(pips);
     }
     row.append(el('p', 'muted', u.descKo));
-    const preview =
-      owner === 'global'
-        ? GLOBAL_UPGRADE_BY_ID[u.id].effects.map((e) => ({
-            key: e.stat, label: statNames[e.stat],
-            current: getGlobalStat(e.stat, s.upgradeLevels),
-            next: cost ? getGlobalStat(e.stat, { ...s.upgradeLevels, [u.id]: level + 1 }) : null,
-          }))
-        : getTool(owner)
-            .upgrades.filter((v) => v.id === u.id)
-            .map((v) => ({ key: v.stat, label: statNames[v.stat], ...previewToolUpgrade(owner, v, s.upgradeLevels) }));
-    for (const v of preview)
-      row.append(
-        el(
+    if (u.id === COSMIC_OUTPUT_SPEC_ID) {
+      const nextStep = level < COSMIC_SPEC_STEPS.length ? COSMIC_SPEC_STEPS[level] : null;
+      const specEl = el(
+        'small',
+        'cyan',
+        '출력 규격 ' +
+          formatCosmicMult(ownedScale) +
+          (nextStep ? ' → ' + formatCosmicMult(nextStep.scale) + ' (' + nextStep.nameKo + ')' : ' (최고 규격)'),
+      );
+      setTooltip(
+        specEl,
+        '과학 표기: ' + formatScientific(ownedScale) + (nextStep ? ' → ' + formatScientific(nextStep.scale) : ''),
+        '우주 규모 출력 규격',
+      );
+      row.append(specEl);
+    } else {
+      const preview =
+        owner === 'global'
+          ? GLOBAL_UPGRADE_BY_ID[u.id].effects.map((e) => ({
+              key: e.stat, label: statNames[e.stat],
+              current: getGlobalStat(e.stat, s.upgradeLevels),
+              next: cost ? getGlobalStat(e.stat, { ...s.upgradeLevels, [u.id]: level + 1 }) : null,
+            }))
+          : getTool(owner)
+              .upgrades.filter((v) => v.id === u.id)
+              .map((v) => ({ key: v.stat, label: statNames[v.stat], ...previewToolUpgrade(owner, v, s.upgradeLevels) }));
+      for (const v of preview) {
+        const scale = owner === 'global' ? 1 : activeScale;
+        const statEl = el(
           'small',
           'cyan',
-          v.label + ' ' + statValue(v.key, v.current) + (v.next == null ? '' : ' → ' + statValue(v.key, v.next)),
-        ),
-      );
+          v.label + ' ' + statValue(v.key, v.current, scale) + (v.next == null ? '' : ' → ' + statValue(v.key, v.next, scale)),
+        );
+        if (v.key === 'power' && v.current * scale >= 1e12) {
+          const curSci = formatScientific(v.current * scale);
+          const nextSci = v.next == null ? '' : ' → ' + formatScientific(v.next * scale);
+          setTooltip(statEl, '과학 표기: ' + curSci + nextSci, v.label);
+        }
+        row.append(statEl);
+      }
+    }
     if (cost) {
       const res = cost.resource,
         charges = el('div', 'chips');
@@ -151,7 +277,7 @@ export function makeShop(
       updates.push((st) => {
         const short = res ? Math.max(0, Math.ceil(res.amount - st.resources[res.category])) : 0;
         const required = Math.max(
-          u.unlockLicenseLevel,
+          getUpgradeRequiredLicense(u.id, level),
           owner === 'global' ? 0 : getTool(owner).unlockLicenseLevel,
         );
         const locked = required > st.license.level;

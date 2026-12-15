@@ -2,8 +2,10 @@ import {
   ALIEN_TRAIT_IDS,
   ALL_UPGRADES,
   CELESTIAL_BODIES,
+  CELESTIAL_BODY_BY_ID,
+  COSMIC_OUTPUT_SPEC_ID,
   CONTRACT_BOARD_SIZE, CONTRACT_MODIFIER_IDS, CORPORATE_POLICY_IDS, ACHIEVEMENTS, PRESTIGE_PERKS,
-  getPolicyStats, getLicenseLevelDef, getLicenseLevelForXp,
+  getCosmicSpecLevelForLicense, getPolicyStats, getLicenseLevelDef, getLicenseLevelForXp, getTierCosmicScale,
   LEGACY_SAVE_KEY,
   MATERIAL_CATEGORIES,
   MATERIAL_IDS,
@@ -184,7 +186,7 @@ function parseSavedSite(value: unknown): SavedSite | null {
 }
 export class SaveSystem {
   static export(state: GameState) {
-    return JSON.stringify({ ...state, licenseCurve: 2, version: 1, savedAt: Date.now() });
+    return JSON.stringify({ ...state, licenseCurve: 2, cosmicScaleRev: 2, version: 1, savedAt: Date.now() });
   }
   static parse(json: string): GameState | null {
     try {
@@ -278,7 +280,30 @@ export class SaveSystem {
       const market = record(raw.market);
       if (known(MATERIAL_CATEGORIES, market.category)) state.market.category = market.category;
       state.market.remainingSec = positive(market.remainingSec, state.market.remainingSec);
-      if (raw.activeSite !== undefined && raw.activeSite !== null) state.activeSite = parseSavedSite(raw.activeSite);
+      const cosmicRev = typeof raw.cosmicScaleRev === 'number' && Number.isFinite(raw.cosmicScaleRev) ? raw.cosmicScaleRev : 0;
+      const maxAllowedSpec = getCosmicSpecLevelForLicense(currentLevel);
+      if (cosmicRev < 2) {
+        if (maxAllowedSpec > 0) {
+          state.upgradeLevels[COSMIC_OUTPUT_SPEC_ID] = Math.max(
+            state.upgradeLevels[COSMIC_OUTPUT_SPEC_ID] ?? 0,
+            maxAllowedSpec,
+          );
+        }
+      } else if ((state.upgradeLevels[COSMIC_OUTPUT_SPEC_ID] ?? 0) > maxAllowedSpec) {
+        if (maxAllowedSpec > 0) state.upgradeLevels[COSMIC_OUTPUT_SPEC_ID] = maxAllowedSpec;
+        else delete state.upgradeLevels[COSMIC_OUTPUT_SPEC_ID];
+      }
+      if (raw.activeSite !== undefined && raw.activeSite !== null) {
+        const site = parseSavedSite(raw.activeSite);
+        if (site && cosmicRev < 1) {
+          const scale = getTierCosmicScale(CELESTIAL_BODY_BY_ID[site.templateId].tier);
+          if (scale !== 1) {
+            site.damaged = site.damaged.map(([idx, hp]) => [idx, hp * scale]);
+            if (site.added) site.added = site.added.map(([idx, id, hp]) => [idx, id, hp * scale]);
+          }
+        }
+        state.activeSite = site;
+      }
       return state;
     } catch {
       return null;

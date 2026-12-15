@@ -1,6 +1,21 @@
 import { setTooltip } from './Tooltip.ts';
 import { relocatable } from '../tools/ToolSystem.ts';
-import { UI_TEXT, TOOLS, formatTemp, getAlienTrait, getToolStat, getToolStats, getToolSynergiesFor, speciesStackKey } from '../data/index.ts';
+import {
+  UI_TEXT,
+  TOOLS,
+  formatCosmicMult,
+  formatHp,
+  formatTemp,
+  getAlienTrait,
+  getOwnedCosmicScale,
+  getOutgoingSynergiesFor,
+  getSiteCosmicScale,
+  getTierCosmicScale,
+  getToolStat,
+  getToolStats,
+  getToolSynergiesFor,
+  speciesStackKey,
+} from '../data/index.ts';
 import type { GlobalStatKey, ToolId, ToolStatKey } from '../data/index.ts';
 import type { Game } from '../core/Game.ts';
 import type { UiState } from './UiStore.ts';
@@ -92,12 +107,17 @@ export function makeToolbar(game: Game) {
     return { b, price, count, lock, wipe };
   });
   let levels = -1;
+  let lastTier = -1;
   return {
     root, cycle,
     update(s: UiState) {
       snapshot = s;
       root.hidden = !s.site;
       if (!s.site) return;
+      const siteTier = s.site.tier;
+      const ownedScale = getOwnedCosmicScale(s.upgradeLevels);
+      const cosmicScale = getSiteCosmicScale(s.upgradeLevels, siteTier);
+      const siteTierScale = getTierCosmicScale(siteTier);
       s.tools.forEach((t, i) => {
         const { b, price, count, lock, wipe } = refs[i];
         const tool = TOOLS[i];
@@ -105,14 +125,33 @@ export function makeToolbar(game: Game) {
         const locked = String(!t.unlocked);
         if (!t.unlocked) {
           setTooltip(b, '철거 면허 ' + tool.unlockLicenseLevel + '급 취득 시 취급 허가가 발급됩니다.', tool.nameKo + ' (면허 미달)');
-        } else if (s.upgradeVersion !== levels || b.dataset.locked !== locked) {
+        } else if (s.upgradeVersion !== levels || siteTier !== lastTier || b.dataset.locked !== locked) {
           const stats = Object.entries(getToolStats(t.id, s.upgradeLevels))
-            .map(([k, v]) => statNames[k] + ' ' + (k === 'floorTempK' ? formatTemp(v) : Number(v.toPrecision(3))))
+            .map(([k, v]) =>
+              statNames[k] +
+              ' ' +
+              (k === 'floorTempK'
+                ? formatTemp(v)
+                : k === 'power'
+                  ? formatHp(v * cosmicScale)
+                  : Math.abs(v) >= 1e5
+                    ? formatHp(v)
+                    : Number(v.toPrecision(3))),
+            )
             .join(' · ');
-          const syns = getToolSynergiesFor(t.id, s.upgradeLevels)
-            .filter((x) => x.sourceLevel > 0)
-            .map((x) => '🔗 ' + x.bonusTextKo);
-          setTooltip(b, [tool.taglineKo, ...tool.mechanicsKo, ...syns, stats].join('\n'), tool.nameKo);
+          const syns = [
+            ...getToolSynergiesFor(t.id, s.upgradeLevels, cosmicScale)
+              .filter((x) => x.def.mode === 'inherit_power' || x.def.mode === 'inherit_carry' || x.sourceLevel > 0)
+              .map((x) => '🔗 ' + x.bonusTextKo),
+            ...getOutgoingSynergiesFor(t.id, s.upgradeLevels).map((x) => '↗ ' + x),
+          ];
+          const specNote =
+            ownedScale > siteTierScale
+              ? ['※ 출력 제한 중 (' + formatCosmicMult(cosmicScale) + ') · 과잉 철거 방지 조례']
+              : ownedScale < siteTierScale
+                ? ['⚠ 출력 규격 미달 (' + formatCosmicMult(ownedScale) + ' / 필요 ' + formatCosmicMult(siteTierScale) + ') · 자재과 개조 필요']
+                : [];
+          setTooltip(b, [tool.taglineKo, ...tool.mechanicsKo, ...syns, ...specNote, stats].join('\n'), tool.nameKo);
         }
         b.dataset.selected = String(t.selected);
         b.dataset.locked = locked;
@@ -145,6 +184,7 @@ export function makeToolbar(game: Game) {
         else if (perTick) setTooltip(price, '');
       });
       levels = s.upgradeVersion;
+      lastTier = s.site.tier;
       mode.hidden = !s.tools.find((t) => t.id === 'abduction_beam')!.selected;
       mode.dataset.mode = s.abductionMode;
       stateButton(abduct, s.abductionMode === 'abduct');

@@ -14,12 +14,16 @@ import {
   getAvailableBodies,
   getContractReward,
   getGlobalStat,
+  getLicenseCosmicScale,
   getLicenseLevelDef,
   getLicenseLevelForXp,
   getMaxTierForLicense,
+  getOwnedCosmicScale,
   getPriceIndexForLicense,
   getResourceExchangePrice,
+  getTierCosmicScale,
   getUpgradeCost,
+  getUpgradeRequiredLicense,
   getVoxelMaxHp, resolvePhase,
   MARKET_INTERVAL_SEC,
   MARKET_SURGE_MULT,
@@ -235,6 +239,20 @@ export class Game {
     const buckets = [pool.filter(b => b.tier === tier), pool.filter(b => b.tier === tier - 1),
       pool.filter(b => b.tier < tier - 1)];
     const offers = [createOffer(buckets[0].pop()!, this.seed())];
+    // 출력 규격 개조가 상위 등급에 미달한 경우, 0 Cr에서도 복구할 수 있도록 현재 규격으로 처리 가능한 일감을 최소 1건 보장한다.
+    const ownedScale = getOwnedCosmicScale(this.state.upgradeLevels);
+    if (ownedScale < getLicenseCosmicScale(this.licenseLevel) && offers.length < this.boardSize) {
+      const clearable = pool.find(
+        (b) => getTierCosmicScale(b.tier) <= ownedScale && b.id !== offers[0].templateId,
+      );
+      if (clearable) {
+        for (const bucket of buckets) {
+          const idx = bucket.indexOf(clearable);
+          if (idx >= 0) bucket.splice(idx, 1);
+        }
+        offers.push(createOffer(clearable, this.seed()));
+      }
+    }
     while (offers.length < this.boardSize) {
       const roll = this.rng();
       const bucket = buckets[roll < 0.6 ? 0 : roll < 0.9 ? 1 : 2];
@@ -499,9 +517,10 @@ export class Game {
   }
   buyUpgrade(id: string) {
     const u = Object.hasOwn(UPGRADE_BY_ID, id) ? UPGRADE_BY_ID[id] : null;
-    if (!u || u.unlockLicenseLevel > this.licenseLevel) return false;
-    const level = this.state.upgradeLevels[id] ?? 0,
-      cost = getUpgradeCost(id, level);
+    if (!u) return false;
+    const level = this.state.upgradeLevels[id] ?? 0;
+    if (getUpgradeRequiredLicense(id, level) > this.licenseLevel) return false;
+    const cost = getUpgradeCost(id, level);
     if (!cost) return false;
     if (cost.resource && this.state.resources[cost.resource.category] < cost.resource.amount) {
       this.bus.emit('toast', { textKo: UI_TEXT.notEnoughResource, tone: 'bad' });
@@ -1003,8 +1022,9 @@ export class Game {
           phaseHistory.push([i, resolved, flash ? g.flashUntil[i] : 0]);
         }
       }
+      const roundSavedHp = (hp: number) => (hp >= 1e12 || hp < 0.01 ? hp : Number(hp.toFixed(3)));
       if (!s.initialMaterial[i]) {
-        if (m) added.push([i, m.id, Number(savedHp.toFixed(3))]);
+        if (m) added.push([i, m.id, roundSavedHp(savedHp)]);
         continue;
       }
       if (g.isEmpty(i)) {
@@ -1014,10 +1034,10 @@ export class Game {
       if (!m) continue;
       if (g.material[i] !== s.initialMaterial[i]) {
         cleared.push(i);
-        added.push([i, m.id, Number(savedHp.toFixed(3))]);
+        added.push([i, m.id, roundSavedHp(savedHp)]);
         continue;
       }
-      if (savedHp < savedMaxHp - 1e-4) damaged.push([i, Number(savedHp.toFixed(3))]);
+      if (savedHp < savedMaxHp - Math.max(1e-4, savedMaxHp * Number.EPSILON * 16)) damaged.push([i, roundSavedHp(savedHp)]);
     }
     return {
       templateId: s.template.id,

@@ -1,5 +1,5 @@
 import type { Vec3 } from '../../core/rng.ts';
-import { getTool, getToolStat, requireToolStat } from '../../data/index.ts';
+import { getTool, getToolStat, getToolStrikeStats, requireToolStat } from '../../data/index.ts';
 import type { ToolId } from '../../data/index.ts';
 import { applyDamage } from '../../world/damage.ts';
 import type { DamageSource } from '../../world/damage.ts';
@@ -47,9 +47,10 @@ export function source(s: Site, toolId: ToolId): DamageSource {
 }
 export function swing(s: Site, index: number, mult = 1, by: ToolId | null = 'pickaxe') {
   const levels = s.account.upgradeLevels,
-    src = { ...source(s, 'pickaxe'), toolId: by };
-  let power = requireToolStat('pickaxe', 'power', levels) * mult;
-  const carry = requireToolStat('pickaxe', 'carryVoxels', levels);
+    src = { ...source(s, 'pickaxe'), toolId: by },
+    strike = getToolStrikeStats(by ?? 'pickaxe', levels);
+  let power = strike.power * mult;
+  const carry = strike.carryVoxels;
   const center = s.gravityCenterAt(s.grid.worldOf(index));
   for (let n = 0; n <= carry && index >= 0; n++) {
     const result = applyDamage(s, index, power, n ? { ...src, carry: true } : src, n === 0 ? s.damageMult : 1);
